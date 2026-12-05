@@ -1,0 +1,19 @@
+// ts2vault game logic — this file is compiled to encrypted bytecode at build
+// time and runs inside the Wasm VM. It never ships to the browser as source.
+//
+// One tick = the player attacks the enemy, then the enemy counterattacks if
+// still alive. All numbers live in the VM; React only sees the state slots.
+
+state playerHp, enemyHp, playerAtk, enemyAtk, playerDef, enemyDef, over
+
+// player hits enemy: damage is attack minus defense, min 1
+enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0)
+
+// enemy counterattacks only if it survived
+if (enemyHp > 0) {
+  playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0)
+}
+
+// flag the end of the fight
+if (playerHp <= 0) { over = 1 }
+if (enemyHp <= 0) { over = 2 }

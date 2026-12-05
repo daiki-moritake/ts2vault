@@ -1,0 +1,164 @@
+//! ts2vault VM — wasm32 entry points.
+//!
+//! The exported ABI is deliberately minimal and opaque. Names are single
+//! letters (`a`, `b`, `c`, ...) so a reverse engineer reading the wasm import
+//! table sees no `loadModule` / `calculateDamage` hints. All data crosses the
+//! boundary as raw bytes in the wasm linear memory; JS gets back only integers
+//! (pointers / counts) and reads/writes the state window directly.
+//!
+//! Boundary protocol (see packages/runtime):
+//!   1. JS calls `c(len)` to reserve a `len`-byte input region, gets a pointer.
+//!   2. JS copies the encrypted `.b2v` bytes into memory at that pointer.
+//!   3. JS calls `d(ptr, len, seed)` to load+decrypt+parse. Returns state ptr,
+//!      or 0 on failure. The number of state slots is read via `e()`.
+//!   4. JS reads/writes i32 state slots at the returned pointer.
+//!   5. JS calls `f()` to run one tick. Returns 0 on success, nonzero trap code.
+
+#![allow(clippy::missing_safety_doc)]
+
+mod crypto;
+mod opcodes;
+mod vm;
+
+use vm::{Module, Trap, Vm};
+
+/// Single global VM instance. A game has one logic module; keeping it in a
+/// static avoids handing opaque handles across the boundary.
+static mut VM: Option<Vm> = None;
+
+/// Scratch buffer that JS writes the incoming (encrypted) module into.
+static mut INBUF: Vec<u8> = Vec::new();
+
+/// Map a trap to a small nonzero code for the JS side (0 = ok).
+fn trap_code(t: &Trap) -> i32 {
+    match t {
+        Trap::BadMagic => 1,
+        Trap::BadVersion => 2,
+        Trap::Truncated => 3,
+        Trap::StackUnderflow => 4,
+        Trap::StackOverflow => 5,
+        Trap::BadGlobal => 6,
+        Trap::BadConst => 7,
+        Trap::BadJump => 8,
+        Trap::DivByZero => 9,
+        Trap::UnknownOpcode(_) => 10,
+        Trap::StepLimit => 11,
+    }
+}
+
+/// `c(len)` — reserve `len` bytes of input scratch, return a pointer into it.
+#[no_mangle]
+pub extern "C" fn c(len: usize) -> *mut u8 {
+    unsafe {
+        let buf = &mut *core::ptr::addr_of_mut!(INBUF);
+        buf.clear();
+        buf.resize(len, 0);
+        buf.as_mut_ptr()
+    }
+}
+
+/// `d(ptr, len, seed)` — decrypt (XOR keystream from `seed`) the `len` bytes at
+/// `ptr`, parse as a module, build the VM. Returns a pointer to the i32 state
+/// window on success, or 0 on failure.
+#[no_mangle]
+pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32) -> *mut i32 {
+    unsafe {
+        if ptr.is_null() || len == 0 {
+            return core::ptr::null_mut();
+        }
+        let mut bytes = core::slice::from_raw_parts(ptr, len).to_vec();
+        crypto::xor_in_place(seed, &mut bytes);
+
+        match Module::parse(&bytes) {
+            Ok(module) => {
+                let vm = Vm::new(module);
+                let vmref = &mut *core::ptr::addr_of_mut!(VM);
+                *vmref = Some(vm);
+                state_ptr()
+            }
+            Err(_) => core::ptr::null_mut(),
+        }
+    }
+}
+
+/// `e()` — number of i32 state slots in the loaded module (0 if none loaded).
+#[no_mangle]
+pub extern "C" fn e() -> usize {
+    unsafe {
+        match &*core::ptr::addr_of!(VM) {
+            Some(vm) => vm.num_globals(),
+            None => 0,
+        }
+    }
+}
+
+/// `f()` — run one tick. Returns 0 on success, trap code (1..=11) otherwise,
+/// or -1 if no module is loaded.
+#[no_mangle]
+pub extern "C" fn f() -> i32 {
+    unsafe {
+        let vmref = &mut *core::ptr::addr_of_mut!(VM);
+        match vmref {
+            Some(vm) => match vm.tick() {
+                Ok(()) => {
+                    sync_state_out(vm);
+                    0
+                }
+                Err(t) => trap_code(&t),
+            },
+            None => -1,
+        }
+    }
+}
+
+/// Mirror of the VM globals exposed in linear memory. JS reads/writes this.
+/// Kept as a separate contiguous buffer so the pointer is stable for JS even
+/// if the VM's internal Vec reallocates.
+static mut STATE: Vec<i32> = Vec::new();
+
+unsafe fn state_ptr() -> *mut i32 {
+    let vmref = &*core::ptr::addr_of!(VM);
+    if let Some(vm) = vmref {
+        let st = &mut *core::ptr::addr_of_mut!(STATE);
+        st.clear();
+        st.resize(vm.num_globals(), 0);
+        for i in 0..vm.num_globals() {
+            st[i] = vm.get_global(i);
+        }
+        st.as_mut_ptr()
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+/// Copy the JS-visible STATE window into the VM before a tick.
+unsafe fn sync_state_in(vm: &mut Vm) {
+    let st = &*core::ptr::addr_of!(STATE);
+    for (i, v) in st.iter().enumerate() {
+        vm.set_global(i, *v);
+    }
+}
+
+/// Copy the VM globals back out into the JS-visible STATE window after a tick.
+unsafe fn sync_state_out(vm: &Vm) {
+    let st = &mut *core::ptr::addr_of_mut!(STATE);
+    for i in 0..st.len() {
+        st[i] = vm.get_global(i);
+    }
+}
+
+/// `g()` — pull the current STATE window into the VM (call after JS writes
+/// inputs, before `f()`). Returns the state pointer so JS can re-locate it.
+#[no_mangle]
+pub extern "C" fn g() -> *mut i32 {
+    unsafe {
+        let vmref = &mut *core::ptr::addr_of_mut!(VM);
+        if let Some(vm) = vmref {
+            sync_state_in(vm);
+            let st = &mut *core::ptr::addr_of_mut!(STATE);
+            st.as_mut_ptr()
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+}

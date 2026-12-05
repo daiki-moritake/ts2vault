@@ -1,0 +1,17 @@
+[package]
+name = "ts2vault-vm"
+version = "0.0.1"
+edition = "2021"
+description = "ts2vault custom-bytecode virtual machine, compiled to wasm32"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "z"     # size: VM core should be small
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true

@@ -1,0 +1,15 @@
+{
+  "name": "@ts2vault/compiler",
+  "version": "0.0.1",
+  "description": "Compiles a TypeScript-subset logic module into encrypted ts2vault bytecode (.b2v)",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "private": true
+}

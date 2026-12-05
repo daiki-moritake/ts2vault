@@ -1,0 +1,15 @@
+{
+  "name": "@ts2vault/runtime",
+  "version": "0.0.1",
+  "description": "Loads the ts2vault VM wasm and bridges React to it over raw linear memory",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "private": true
+}
