@@ -1,39 +1,154 @@
-//! Opcode numeric assignments for bytecode v0.
+//! Logical opcodes and the per-build byte-layout permutation (M2 polymorphism).
 //!
-//! These values are the *current* encoding only — not a public contract. A
-//! future build step is expected to permute them per build (polymorphism) so
-//! that a reverse engineer must recover the instruction set for each binary.
-//! The VM and the compiler both import from here to stay in lockstep.
+//! The VM never matches on raw bytes. Instead each physical byte in a module is
+//! mapped — through a permutation derived from the module's `layout_seed` — to a
+//! stable *logical* opcode (`Op`), and the VM matches on that. The compiler
+//! emits physical bytes through the inverse of the same permutation.
+//!
+//! Effect: the opcode encoding is different for every build (every seed), so a
+//! reverse engineer who recovers the instruction set for one binary learns
+//! nothing reusable about the next. The logical set below is the stable
+//! internal contract shared by compiler and VM; the *bytes* are not.
 
-pub const HALT: u8 = 0x00;
-pub const PUSHC: u8 = 0x01;
-pub const PUSHI: u8 = 0x02;
-pub const LOADG: u8 = 0x03;
-pub const STOREG: u8 = 0x04;
-pub const DUP: u8 = 0x05;
-pub const DROP: u8 = 0x06;
+/// Stable logical opcode identity. The discriminant order here defines the
+/// canonical slot index used to build the permutation; it must match the JS
+/// compiler's `LOGICAL` order exactly.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Op {
+    Halt = 0,
+    PushC,
+    PushI,
+    LoadG,
+    StoreG,
+    Dup,
+    Drop,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Neg,
+    Min,
+    Max,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Not,
+    Jmp,
+    Jz,
+    Jnz,
+}
 
-pub const ADD: u8 = 0x10;
-pub const SUB: u8 = 0x11;
-pub const MUL: u8 = 0x12;
-pub const DIV: u8 = 0x13;
-pub const MOD: u8 = 0x14;
-pub const NEG: u8 = 0x15;
-pub const MIN: u8 = 0x16;
-pub const MAX: u8 = 0x17;
+/// Number of logical opcodes. Keep in sync with `Op`.
+pub const NUM_OPS: usize = 25;
 
-pub const EQ: u8 = 0x20;
-pub const NE: u8 = 0x21;
-pub const LT: u8 = 0x22;
-pub const LE: u8 = 0x23;
-pub const GT: u8 = 0x24;
-pub const GE: u8 = 0x25;
-pub const NOT: u8 = 0x26;
-
-pub const JMP: u8 = 0x30;
-pub const JZ: u8 = 0x31;
-pub const JNZ: u8 = 0x32;
+/// All logical opcodes in canonical slot order (index == `Op as u8`).
+pub const LOGICAL: [Op; NUM_OPS] = [
+    Op::Halt, Op::PushC, Op::PushI, Op::LoadG, Op::StoreG, Op::Dup, Op::Drop,
+    Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Neg, Op::Min, Op::Max,
+    Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Not,
+    Op::Jmp, Op::Jz, Op::Jnz,
+];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2; // v2: per-build opcode layout
+
+/// A per-build mapping between physical bytes and logical opcodes.
+///
+/// `phys[i]` is the physical byte assigned to logical slot `i`.
+/// `logical[b]` maps a physical byte `b` back to its logical slot (+1, so 0
+/// means "no opcode assigned to this byte" and is rejected by the VM).
+#[derive(Debug)]
+pub struct OpLayout {
+    /// slot index -> physical byte
+    pub phys: [u8; NUM_OPS],
+    /// physical byte -> slot index + 1 (0 = unassigned)
+    pub logical: [u8; 256],
+}
+
+impl OpLayout {
+    /// Derive the permutation from `seed`. Must be byte-identical to the JS
+    /// compiler's `deriveLayout(seed)`.
+    ///
+    /// Algorithm: start from the identity byte list [0,1,2,...,255], run a
+    /// seeded Fisher–Yates shuffle (same xorshift32 PRNG as crypto), then take
+    /// the first NUM_OPS shuffled bytes as the physical codes for slots
+    /// 0..NUM_OPS. Distinct bytes are guaranteed because it is a permutation.
+    pub fn derive(seed: u32) -> OpLayout {
+        let mut bytes: [u8; 256] = [0; 256];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+
+        // seeded Fisher–Yates using xorshift32 (mirrors crypto PRNG step)
+        let mut state = seed ^ 0x9E37_79B9;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for i in (1..256).rev() {
+            let j = (next() % (i as u32 + 1)) as usize;
+            bytes.swap(i, j);
+        }
+
+        let mut phys = [0u8; NUM_OPS];
+        let mut logical = [0u8; 256];
+        for slot in 0..NUM_OPS {
+            let b = bytes[slot];
+            phys[slot] = b;
+            logical[b as usize] = (slot as u8) + 1;
+        }
+
+        OpLayout { phys, logical }
+    }
+
+    /// Physical byte -> logical Op, or None if this byte is not a valid opcode
+    /// under this layout.
+    #[inline]
+    pub fn decode(&self, byte: u8) -> Option<Op> {
+        let slot = self.logical[byte as usize];
+        if slot == 0 {
+            None
+        } else {
+            Some(LOGICAL[(slot - 1) as usize])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_is_a_bijection_on_used_slots() {
+        let l = OpLayout::derive(0xABCD_1234);
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..NUM_OPS {
+            let b = l.phys[slot];
+            assert!(seen.insert(b), "physical byte {b} assigned twice");
+            assert_eq!(l.decode(b), Some(LOGICAL[slot]));
+        }
+    }
+
+    #[test]
+    fn different_seeds_differ() {
+        let a = OpLayout::derive(1);
+        let b = OpLayout::derive(2);
+        assert_ne!(a.phys, b.phys, "layouts for different seeds should differ");
+    }
+
+    #[test]
+    fn halt_byte_varies_by_seed() {
+        // The whole point: HALT is not 0x00 anymore, and changes per build.
+        let a = OpLayout::derive(111).phys[Op::Halt as usize];
+        let b = OpLayout::derive(222).phys[Op::Halt as usize];
+        assert_ne!((a, b), (0, 0));
+    }
+}

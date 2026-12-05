@@ -5,7 +5,7 @@
 //! to HALT) per `tick()` call. Globals are the only state the JS boundary ever
 //! touches; the operand stack lives entirely inside the VM.
 
-use crate::opcodes as op;
+use crate::opcodes::{self as op, Op, OpLayout};
 
 /// Why a tick stopped other than reaching HALT.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,12 +33,16 @@ pub struct Module {
     pub num_globals: usize,
     consts: Vec<i32>,
     code: Vec<u8>,
+    layout: OpLayout,
 }
 
 impl Module {
-    /// Parse a *decrypted* module buffer. Validates header and bounds.
+    /// Parse a *decrypted* module buffer. Validates header and bounds, and
+    /// derives the per-build opcode layout from the header's `layout_seed`.
     pub fn parse(buf: &[u8]) -> Result<Module, Trap> {
-        if buf.len() < 10 {
+        // header is 14 bytes in v2 (adds a u32 layout_seed at offset 10)
+        const HEADER: usize = 14;
+        if buf.len() < HEADER {
             return Err(Trap::Truncated);
         }
         if buf[0..4] != op::MAGIC {
@@ -50,8 +54,9 @@ impl Module {
         }
         let num_globals = u16::from_le_bytes([buf[6], buf[7]]) as usize;
         let num_consts = u16::from_le_bytes([buf[8], buf[9]]) as usize;
+        let layout_seed = u32::from_le_bytes([buf[10], buf[11], buf[12], buf[13]]);
 
-        let consts_start: usize = 10;
+        let consts_start: usize = HEADER;
         let consts_bytes = num_consts
             .checked_mul(4)
             .ok_or(Trap::Truncated)?;
@@ -72,6 +77,7 @@ impl Module {
             num_globals,
             consts,
             code: buf[code_start..].to_vec(),
+            layout: OpLayout::derive(layout_seed),
         })
     }
 }
@@ -113,6 +119,7 @@ impl Vm {
     #[allow(unused_assignments)] // pc advances are not read on the HALT/trap exit paths
     pub fn tick(&mut self) -> Result<(), Trap> {
         let code = &self.module.code;
+        let layout = &self.module.layout;
         let mut pc: usize = 0;
         let mut steps: u32 = 0;
         self.stack.clear();
@@ -160,70 +167,73 @@ impl Vm {
             if pc >= code.len() {
                 return Err(Trap::Truncated);
             }
-            let opcode = code[pc];
+            let raw = code[pc];
             pc += 1;
+            // Decode the physical byte to a logical opcode via the per-build
+            // layout. An unmapped byte is an invalid instruction for this build.
+            let opcode = layout.decode(raw).ok_or(Trap::UnknownOpcode(raw))?;
 
             match opcode {
-                op::HALT => return Ok(()),
+                Op::Halt => return Ok(()),
 
-                op::PUSHC => {
+                Op::PushC => {
                     let idx = u16op!();
                     let c = *self.module.consts.get(idx).ok_or(Trap::BadConst)?;
                     push!(c);
                 }
-                op::PUSHI => {
+                Op::PushI => {
                     let v = i32op!();
                     push!(v);
                 }
-                op::LOADG => {
+                Op::LoadG => {
                     let idx = u16op!();
                     let v = *self.globals.get(idx).ok_or(Trap::BadGlobal)?;
                     push!(v);
                 }
-                op::STOREG => {
+                Op::StoreG => {
                     let idx = u16op!();
                     let v = pop!();
                     *self.globals.get_mut(idx).ok_or(Trap::BadGlobal)? = v;
                 }
-                op::DUP => {
+                Op::Dup => {
                     let v = *self.stack.last().ok_or(Trap::StackUnderflow)?;
                     push!(v);
                 }
-                op::DROP => {
+                Op::Drop => {
                     pop!();
                 }
 
-                op::ADD => { let b = pop!(); let a = pop!(); push!(a.wrapping_add(b)); }
-                op::SUB => { let b = pop!(); let a = pop!(); push!(a.wrapping_sub(b)); }
-                op::MUL => { let b = pop!(); let a = pop!(); push!(a.wrapping_mul(b)); }
-                op::DIV => {
+                Op::Add => { let b = pop!(); let a = pop!(); push!(a.wrapping_add(b)); }
+                Op::Sub => { let b = pop!(); let a = pop!(); push!(a.wrapping_sub(b)); }
+                Op::Mul => { let b = pop!(); let a = pop!(); push!(a.wrapping_mul(b)); }
+                Op::Div => {
                     let b = pop!(); let a = pop!();
                     if b == 0 { return Err(Trap::DivByZero); }
                     push!(a.wrapping_div(b));
                 }
-                op::MOD => {
+                Op::Mod => {
                     let b = pop!(); let a = pop!();
                     if b == 0 { return Err(Trap::DivByZero); }
                     push!(a.wrapping_rem(b));
                 }
-                op::NEG => { let a = pop!(); push!(a.wrapping_neg()); }
-                op::MIN => { let b = pop!(); let a = pop!(); push!(a.min(b)); }
-                op::MAX => { let b = pop!(); let a = pop!(); push!(a.max(b)); }
+                Op::Neg => { let a = pop!(); push!(a.wrapping_neg()); }
+                Op::Min => { let b = pop!(); let a = pop!(); push!(a.min(b)); }
+                Op::Max => { let b = pop!(); let a = pop!(); push!(a.max(b)); }
 
-                op::EQ => { let b = pop!(); let a = pop!(); push!((a == b) as i32); }
-                op::NE => { let b = pop!(); let a = pop!(); push!((a != b) as i32); }
-                op::LT => { let b = pop!(); let a = pop!(); push!((a < b) as i32); }
-                op::LE => { let b = pop!(); let a = pop!(); push!((a <= b) as i32); }
-                op::GT => { let b = pop!(); let a = pop!(); push!((a > b) as i32); }
-                op::GE => { let b = pop!(); let a = pop!(); push!((a >= b) as i32); }
-                op::NOT => { let a = pop!(); push!((a == 0) as i32); }
+                Op::Eq => { let b = pop!(); let a = pop!(); push!((a == b) as i32); }
+                Op::Ne => { let b = pop!(); let a = pop!(); push!((a != b) as i32); }
+                Op::Lt => { let b = pop!(); let a = pop!(); push!((a < b) as i32); }
+                Op::Le => { let b = pop!(); let a = pop!(); push!((a <= b) as i32); }
+                Op::Gt => { let b = pop!(); let a = pop!(); push!((a > b) as i32); }
+                Op::Ge => { let b = pop!(); let a = pop!(); push!((a >= b) as i32); }
+                Op::Not => { let a = pop!(); push!((a == 0) as i32); }
 
-                op::JMP => {
+                Op::Jmp => {
                     let addr = u16op!();
                     if addr >= code.len() { return Err(Trap::BadJump); }
                     pc = addr;
                 }
-                op::JZ => {
+                Op::Jz => {
                     let addr = u16op!();
                     let v = pop!();
                     if v == 0 {
@@ -231,7 +241,7 @@ impl Vm {
                         pc = addr;
                     }
                 }
-                op::JNZ => {
+                Op::Jnz => {
                     let addr = u16op!();
                     let v = pop!();
                     if v != 0 {
@@ -239,8 +249,6 @@ impl Vm {
                         pc = addr;
                     }
                 }
-
-                other => return Err(Trap::UnknownOpcode(other)),
             }
         }
     }
@@ -249,27 +257,39 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::opcodes as op;
+    use crate::opcodes::Op;
 
-    // Hand-assemble a tiny module: global[0] = (global[0] - 20).max(0)
-    // i.e. take 20 damage, clamp at zero.
-    fn damage_module() -> Vec<u8> {
-        let mut code = Vec::new();
-        code.push(op::LOADG); code.extend_from_slice(&0u16.to_le_bytes()); // hp
-        code.push(op::PUSHI); code.extend_from_slice(&20i32.to_le_bytes()); // dmg
-        code.push(op::SUB);                                                // hp-dmg
-        code.push(op::PUSHI); code.extend_from_slice(&0i32.to_le_bytes());  // 0
-        code.push(op::MAX);                                                // max(.,0)
-        code.push(op::STOREG); code.extend_from_slice(&0u16.to_le_bytes()); // hp=
-        code.push(op::HALT);
+    const TEST_SEED: u32 = 0xC0FF_EE42;
 
+    // Emit the physical byte for a logical op under the test layout.
+    fn b(layout: &OpLayout, o: Op) -> u8 {
+        layout.phys[o as usize]
+    }
+
+    // Wrap code bytes in a v2 header carrying the layout seed.
+    fn module_bytes(num_globals: u16, code: Vec<u8>) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(&op::MAGIC);
         buf.extend_from_slice(&op::VERSION.to_le_bytes());
-        buf.extend_from_slice(&1u16.to_le_bytes()); // num_globals
+        buf.extend_from_slice(&num_globals.to_le_bytes());
         buf.extend_from_slice(&0u16.to_le_bytes()); // num_consts
+        buf.extend_from_slice(&TEST_SEED.to_le_bytes()); // layout_seed
         buf.extend_from_slice(&code);
         buf
+    }
+
+    // global[0] = (global[0] - 20).max(0): take 20 damage, clamp at zero.
+    fn damage_module() -> Vec<u8> {
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::LoadG)); code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::PushI)); code.extend_from_slice(&20i32.to_le_bytes());
+        code.push(b(&l, Op::Sub));
+        code.push(b(&l, Op::PushI)); code.extend_from_slice(&0i32.to_le_bytes());
+        code.push(b(&l, Op::Max));
+        code.push(b(&l, Op::StoreG)); code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::Halt));
+        module_bytes(1, code)
     }
 
     #[test]
@@ -294,19 +314,31 @@ mod tests {
 
     #[test]
     fn div_by_zero_traps() {
+        let l = OpLayout::derive(TEST_SEED);
         let mut code = Vec::new();
-        code.push(op::PUSHI); code.extend_from_slice(&10i32.to_le_bytes());
-        code.push(op::PUSHI); code.extend_from_slice(&0i32.to_le_bytes());
-        code.push(op::DIV);
-        code.push(op::HALT);
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&op::MAGIC);
-        buf.extend_from_slice(&op::VERSION.to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes());
-        buf.extend_from_slice(&code);
-        let m = Module::parse(&buf).unwrap();
+        code.push(b(&l, Op::PushI)); code.extend_from_slice(&10i32.to_le_bytes());
+        code.push(b(&l, Op::PushI)); code.extend_from_slice(&0i32.to_le_bytes());
+        code.push(b(&l, Op::Div));
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::DivByZero);
+    }
+
+    #[test]
+    fn wrong_layout_seed_misreads_the_program() {
+        // Same code bytes, but a module header claiming a different layout seed
+        // decodes the bytes as different (or invalid) instructions — proving the
+        // opcode encoding is per-build.
+        let mut buf = damage_module();
+        // corrupt the layout_seed field (offset 10..14) to a different value
+        buf[10] ^= 0xFF;
+        let m = Module::parse(&buf).unwrap();
+        let mut vm = Vm::new(m);
+        vm.set_global(0, 50);
+        // Overwhelmingly likely to trap or compute something other than 30.
+        let r = vm.tick();
+        let wrong = r.is_err() || vm.get_global(0) != 30;
+        assert!(wrong, "a different layout seed must not reproduce the logic");
     }
 }

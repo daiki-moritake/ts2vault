@@ -1,8 +1,10 @@
 // Assembler: turns an instruction list into the .b2v byte layout, resolves
-// jump labels to absolute code offsets, interns constants, and writes the
-// module header. Produces the *plaintext* module; encryption is a later step.
+// jump labels to absolute code offsets, interns constants, writes the v2 header
+// (including the opcode layout_seed), and emits every opcode as its *physical*
+// byte under the per-build layout. Produces the plaintext module; encryption is
+// a later step.
 
-import { OP, MAGIC, VERSION } from "./opcodes.js";
+import { OP, MAGIC, VERSION, deriveLayout } from "./opcodes.js";
 
 /**
  * An instruction is one of:
@@ -15,10 +17,22 @@ import { OP, MAGIC, VERSION } from "./opcodes.js";
  */
 
 export class Assembler {
-  constructor(numGlobals) {
+  /**
+   * @param {number} numGlobals
+   * @param {number} layoutSeed  per-build opcode permutation seed (u32)
+   */
+  constructor(numGlobals, layoutSeed) {
     this.numGlobals = numGlobals >>> 0;
-    this.instrs = [];
+    this.layoutSeed = layoutSeed >>> 0;
+    this.layout = deriveLayout(this.layoutSeed);
     this.consts = []; // interned i32 values
+  }
+
+  /** Physical byte for a logical op name ("ADD", "PUSHI", ...). */
+  physByte(opName) {
+    const slot = OP[opName];
+    if (slot === undefined) throw new Error(`unknown op: ${opName}`);
+    return this.layout.phys[slot];
   }
 
   internConst(value) {
@@ -49,13 +63,11 @@ export class Assembler {
       throw new Error(`code too large for u16 jump targets: ${codeLen} bytes`);
     }
 
-    // --- Pass 2: emit bytes ---
+    // --- Pass 2: emit bytes (opcodes as physical bytes) ---
     const code = [];
     for (const ins of instrs) {
       if (ins.label !== undefined && ins.op === undefined) continue;
-      const opcode = OP[ins.op];
-      if (opcode === undefined) throw new Error(`unknown op: ${ins.op}`);
-      code.push(opcode);
+      code.push(this.physByte(ins.op));
 
       switch (ins.op) {
         case "PUSHI": {
@@ -91,12 +103,13 @@ export class Assembler {
       }
     }
 
-    // --- Header + consts + code ---
+    // --- Header (v2, 14 bytes) + consts + code ---
     const out = [];
     out.push(...MAGIC);
     pushU16(out, VERSION);
     pushU16(out, this.numGlobals);
     pushU16(out, this.consts.length);
+    pushU32(out, this.layoutSeed);
     for (const c of this.consts) pushI32(out, c);
     out.push(...code);
 
@@ -123,6 +136,10 @@ function instrSize(op) {
 
 function pushU16(arr, v) {
   arr.push(v & 0xff, (v >>> 8) & 0xff);
+}
+
+function pushU32(arr, v) {
+  arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
 }
 
 function pushI32(arr, v) {

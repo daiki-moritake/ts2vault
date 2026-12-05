@@ -70,6 +70,33 @@ test("wrong seed fails to load (crypto is load-bearing)", async () => {
   );
 });
 
+test("JS layout matches Rust layout across many seeds (parity)", async () => {
+  // If deriveLayout (JS) and OpLayout::derive (Rust) ever diverge, a module
+  // built with one won't decode in the other and this fails. Exercise a spread
+  // of layout seeds and every opcode category.
+  const src = `
+    state a, b, c, flag
+    c = (a + b) * 2 - a / 2 % 3
+    c = max(min(c, 100), 0)
+    flag = c >= 50
+    if (flag != 0) { c = c - 1 } else { c = c + 1 }
+  `;
+  for (const layoutSeed of [1, 2, 7, 255, 65537, 0x9e3779b9, 0xffffffff]) {
+    const { module, seed, globalIndex } = compile(src, { layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("a", 40).set("b", 30).set("c", 0).set("flag", 0);
+    assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} should run`);
+    // reference computation
+    let c = (40 + 30) * 2 - ((40 / 2) | 0) % 3; // 140 - 20%3(=2) = 138
+    c = Math.max(Math.min(c, 100), 0); // 100
+    const flag = c >= 50 ? 1 : 0; // 1
+    c = flag !== 0 ? c - 1 : c + 1; // 99
+    assert.equal(m.get("c"), c, `layoutSeed=${layoutSeed} wrong result`);
+    assert.equal(m.get("flag"), flag);
+  }
+});
+
 test("a multi-op tick computes correctly", async () => {
   // dmg = max(atk - def, 1); hp = max(hp - dmg, 0)
   const src = `
