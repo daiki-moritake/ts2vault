@@ -66,10 +66,18 @@ pub const VERSION: u16 = 2; // v2: per-build opcode layout
 /// means "no opcode assigned to this byte" and is rejected by the VM).
 #[derive(Debug)]
 pub struct OpLayout {
-    /// slot index -> physical byte
+    /// slot index -> physical byte. Used by the compiler/test side to emit
+    /// bytecode; the VM decodes via `logical`, so it is dead in a lib-only build.
+    #[allow(dead_code)]
     pub phys: [u8; NUM_OPS],
     /// physical byte -> slot index + 1 (0 = unassigned)
     pub logical: [u8; 256],
+    /// logical slot -> index into the VM's handler table. A per-build
+    /// permutation so the handler dispatch table is not stored in logical
+    /// order: `handler_table[dispatch[slot]]` runs opcode `slot`. Derived from
+    /// the same seed (tweaked) so it is runtime data, which prevents LLVM from
+    /// devirtualizing the indirect call back into a static jump table.
+    pub dispatch: [u8; NUM_OPS],
 }
 
 impl OpLayout {
@@ -107,7 +115,32 @@ impl OpLayout {
             logical[b as usize] = (slot as u8) + 1;
         }
 
-        OpLayout { phys, logical }
+        // A second, independent permutation of the NUM_OPS slot indices for the
+        // handler dispatch table. Seeded from a tweaked seed and shuffled with
+        // the same xorshift32 step.
+        let mut order: [u8; NUM_OPS] = [0; NUM_OPS];
+        for (i, o) in order.iter_mut().enumerate() {
+            *o = i as u8;
+        }
+        let mut s2 = seed.rotate_left(16) ^ 0x1234_5678;
+        let mut next2 = || {
+            s2 ^= s2 << 13;
+            s2 ^= s2 >> 17;
+            s2 ^= s2 << 5;
+            s2
+        };
+        for i in (1..NUM_OPS).rev() {
+            let j = (next2() % (i as u32 + 1)) as usize;
+            order.swap(i, j);
+        }
+        // order[k] is the slot placed at table position k; invert to get
+        // dispatch[slot] = table position of that slot's handler.
+        let mut dispatch = [0u8; NUM_OPS];
+        for (pos, &slot) in order.iter().enumerate() {
+            dispatch[slot as usize] = pos as u8;
+        }
+
+        OpLayout { phys, logical, dispatch }
     }
 
     /// Physical byte -> logical Op, or None if this byte is not a valid opcode
@@ -151,5 +184,25 @@ mod tests {
         let a = OpLayout::derive(111).phys[Op::Halt as usize];
         let b = OpLayout::derive(222).phys[Op::Halt as usize];
         assert_ne!((a, b), (0, 0));
+    }
+
+    #[test]
+    fn dispatch_is_a_permutation() {
+        let l = OpLayout::derive(0x5EED_1234);
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..NUM_OPS {
+            let pos = l.dispatch[slot] as usize;
+            assert!(pos < NUM_OPS);
+            assert!(seen.insert(pos), "dispatch position {pos} used twice");
+        }
+    }
+
+    #[test]
+    fn dispatch_order_varies_by_seed() {
+        // Handler table order is seed-dependent, so a decompiler can't label
+        // table slots without reconstructing the per-build permutation.
+        let a = OpLayout::derive(1).dispatch;
+        let b = OpLayout::derive(2).dispatch;
+        assert_ne!(a, b, "dispatch order should differ per seed");
     }
 }

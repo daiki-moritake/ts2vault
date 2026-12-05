@@ -5,7 +5,7 @@
 //! to HALT) per `tick()` call. Globals are the only state the JS boundary ever
 //! touches; the operand stack lives entirely inside the VM.
 
-use crate::opcodes::{self as op, Op, OpLayout};
+use crate::opcodes::{self as op, OpLayout};
 
 /// Why a tick stopped other than reaching HALT.
 #[derive(Debug, PartialEq, Eq)]
@@ -85,6 +85,17 @@ impl Module {
     }
 }
 
+/// What a handler tells the dispatch loop to do next.
+enum Cont {
+    Go,
+    Halt,
+}
+
+/// A bytecode handler. Takes the VM and a mutable program counter (already past
+/// the opcode byte), reads any operand, mutates VM state, and returns control
+/// flow. Jumps set `*pc` directly.
+type Handler = fn(&mut Vm, &mut usize) -> Result<Cont, Trap>;
+
 pub struct Vm {
     module: Module,
     globals: Vec<i32>,
@@ -92,17 +103,55 @@ pub struct Vm {
     /// Draw commands appended by EMIT during a tick; read by the host after.
     /// Each command is `[tag, arg0, arg1, ...]`; the VM is agnostic to meaning.
     draw: Vec<i32>,
+    /// Indirect dispatch table, filled at construction from the module's
+    /// per-build `dispatch` permutation. `handlers[layout.dispatch[slot]]` is
+    /// the handler for logical opcode `slot`. Because the table is populated
+    /// from runtime (seed-derived) data, the compiler cannot fold the indirect
+    /// call back into a static jump table — a decompiler sees `call_indirect`
+    /// through a runtime-built table, not a labelled `br_table`.
+    handlers: [Handler; op::NUM_OPS],
 }
 
 impl Vm {
     pub fn new(module: Module) -> Vm {
         let g = module.num_globals;
+
+        // Handlers in canonical (logical slot) order, then scattered into the
+        // table at their per-build positions.
+        let canonical: [Handler; op::NUM_OPS] = [
+            h_halt, h_pushc, h_pushi, h_loadg, h_storeg, h_dup, h_drop,
+            h_add, h_sub, h_mul, h_div, h_mod, h_neg, h_min, h_max,
+            h_eq, h_ne, h_lt, h_le, h_gt, h_ge, h_not,
+            h_jmp, h_jz, h_jnz, h_emit,
+        ];
+        let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
+        for slot in 0..op::NUM_OPS {
+            handlers[module.layout.dispatch[slot] as usize] = canonical[slot];
+        }
+
         Vm {
             module,
             globals: vec![0; g],
             stack: Vec::with_capacity(64),
             draw: Vec::new(),
+            handlers,
         }
+    }
+
+    // --- stack helpers used by handlers ---
+
+    #[inline]
+    fn push(&mut self, v: i32) -> Result<(), Trap> {
+        if self.stack.len() >= STACK_CAP {
+            return Err(Trap::StackOverflow);
+        }
+        self.stack.push(v);
+        Ok(())
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Result<i32, Trap> {
+        self.stack.pop().ok_or(Trap::StackUnderflow)
     }
 
     /// The draw-command buffer produced by the most recent tick.
@@ -129,170 +178,225 @@ impl Vm {
     }
 
     /// Run the code from offset 0 until HALT, a trap, or the step limit.
-    #[allow(unused_assignments)] // pc advances are not read on the HALT/trap exit paths
+    ///
+    /// Dispatch is indirect: each physical byte is decoded to a logical slot,
+    /// mapped through the per-build `dispatch` permutation to a table index,
+    /// and the handler is called via a function pointer. There is no `match`
+    /// on the opcode, so the emitted wasm has no opcode-keyed `br_table`.
     pub fn tick(&mut self) -> Result<(), Trap> {
-        let code = &self.module.code;
-        let layout = &self.module.layout;
         let mut pc: usize = 0;
         let mut steps: u32 = 0;
         self.stack.clear();
         self.draw.clear();
-
-        macro_rules! pop {
-            () => {
-                self.stack.pop().ok_or(Trap::StackUnderflow)?
-            };
-        }
-        macro_rules! push {
-            ($v:expr) => {{
-                if self.stack.len() >= STACK_CAP {
-                    return Err(Trap::StackOverflow);
-                }
-                self.stack.push($v);
-            }};
-        }
-        // Read a little-endian u16 operand at pc, advancing pc.
-        macro_rules! u16op {
-            () => {{
-                if pc + 2 > code.len() {
-                    return Err(Trap::Truncated);
-                }
-                let v = u16::from_le_bytes([code[pc], code[pc + 1]]);
-                pc += 2;
-                v as usize
-            }};
-        }
-        macro_rules! i32op {
-            () => {{
-                if pc + 4 > code.len() {
-                    return Err(Trap::Truncated);
-                }
-                let v = i32::from_le_bytes([code[pc], code[pc + 1], code[pc + 2], code[pc + 3]]);
-                pc += 4;
-                v
-            }};
-        }
-        // Read a single-byte operand at pc, advancing pc.
-        macro_rules! u8op {
-            () => {{
-                if pc + 1 > code.len() {
-                    return Err(Trap::Truncated);
-                }
-                let v = code[pc];
-                pc += 1;
-                v as usize
-            }};
-        }
 
         loop {
             steps += 1;
             if steps > STEP_LIMIT {
                 return Err(Trap::StepLimit);
             }
-            if pc >= code.len() {
+            let code_len = self.module.code.len();
+            if pc >= code_len {
                 return Err(Trap::Truncated);
             }
-            let raw = code[pc];
+            let raw = self.module.code[pc];
             pc += 1;
-            // Decode the physical byte to a logical opcode via the per-build
-            // layout. An unmapped byte is an invalid instruction for this build.
-            let opcode = layout.decode(raw).ok_or(Trap::UnknownOpcode(raw))?;
-
-            match opcode {
-                Op::Halt => return Ok(()),
-
-                Op::PushC => {
-                    let idx = u16op!();
-                    let c = *self.module.consts.get(idx).ok_or(Trap::BadConst)?;
-                    push!(c);
-                }
-                Op::PushI => {
-                    let v = i32op!();
-                    push!(v);
-                }
-                Op::LoadG => {
-                    let idx = u16op!();
-                    let v = *self.globals.get(idx).ok_or(Trap::BadGlobal)?;
-                    push!(v);
-                }
-                Op::StoreG => {
-                    let idx = u16op!();
-                    let v = pop!();
-                    *self.globals.get_mut(idx).ok_or(Trap::BadGlobal)? = v;
-                }
-                Op::Dup => {
-                    let v = *self.stack.last().ok_or(Trap::StackUnderflow)?;
-                    push!(v);
-                }
-                Op::Drop => {
-                    pop!();
-                }
-
-                Op::Emit => {
-                    // Pop `argc` values (top = last pushed) and append them to the
-                    // draw buffer in push order: [v0, v1, ..., v_{argc-1}].
-                    let argc = u8op!();
-                    if self.draw.len() + argc > DRAW_CAP {
-                        return Err(Trap::DrawOverflow);
-                    }
-                    let base = self.draw.len();
-                    // reserve, then fill from the back as we pop
-                    self.draw.resize(base + argc, 0);
-                    for k in (0..argc).rev() {
-                        let v = pop!();
-                        self.draw[base + k] = v;
-                    }
-                }
-
-                Op::Add => { let b = pop!(); let a = pop!(); push!(a.wrapping_add(b)); }
-                Op::Sub => { let b = pop!(); let a = pop!(); push!(a.wrapping_sub(b)); }
-                Op::Mul => { let b = pop!(); let a = pop!(); push!(a.wrapping_mul(b)); }
-                Op::Div => {
-                    let b = pop!(); let a = pop!();
-                    if b == 0 { return Err(Trap::DivByZero); }
-                    push!(a.wrapping_div(b));
-                }
-                Op::Mod => {
-                    let b = pop!(); let a = pop!();
-                    if b == 0 { return Err(Trap::DivByZero); }
-                    push!(a.wrapping_rem(b));
-                }
-                Op::Neg => { let a = pop!(); push!(a.wrapping_neg()); }
-                Op::Min => { let b = pop!(); let a = pop!(); push!(a.min(b)); }
-                Op::Max => { let b = pop!(); let a = pop!(); push!(a.max(b)); }
-
-                Op::Eq => { let b = pop!(); let a = pop!(); push!((a == b) as i32); }
-                Op::Ne => { let b = pop!(); let a = pop!(); push!((a != b) as i32); }
-                Op::Lt => { let b = pop!(); let a = pop!(); push!((a < b) as i32); }
-                Op::Le => { let b = pop!(); let a = pop!(); push!((a <= b) as i32); }
-                Op::Gt => { let b = pop!(); let a = pop!(); push!((a > b) as i32); }
-                Op::Ge => { let b = pop!(); let a = pop!(); push!((a >= b) as i32); }
-                Op::Not => { let a = pop!(); push!((a == 0) as i32); }
-
-                Op::Jmp => {
-                    let addr = u16op!();
-                    if addr >= code.len() { return Err(Trap::BadJump); }
-                    pc = addr;
-                }
-                Op::Jz => {
-                    let addr = u16op!();
-                    let v = pop!();
-                    if v == 0 {
-                        if addr >= code.len() { return Err(Trap::BadJump); }
-                        pc = addr;
-                    }
-                }
-                Op::Jnz => {
-                    let addr = u16op!();
-                    let v = pop!();
-                    if v != 0 {
-                        if addr >= code.len() { return Err(Trap::BadJump); }
-                        pc = addr;
-                    }
-                }
+            // physical byte -> logical slot -> table index -> handler
+            let slot = match self.module.layout.decode(raw) {
+                Some(logical_op) => logical_op as usize,
+                None => return Err(Trap::UnknownOpcode(raw)),
+            };
+            let idx = self.module.layout.dispatch[slot] as usize;
+            let handler = self.handlers[idx]; // fn pointer (Copy), borrow ends here
+            match handler(self, &mut pc)? {
+                Cont::Go => {}
+                Cont::Halt => return Ok(()),
             }
         }
     }
+}
+
+// --- operand readers (free fns so handlers stay small) ---
+
+#[inline]
+fn read_u16(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
+    let code = &vm.module.code;
+    if *pc + 2 > code.len() {
+        return Err(Trap::Truncated);
+    }
+    let v = u16::from_le_bytes([code[*pc], code[*pc + 1]]);
+    *pc += 2;
+    Ok(v as usize)
+}
+
+#[inline]
+fn read_i32(vm: &Vm, pc: &mut usize) -> Result<i32, Trap> {
+    let code = &vm.module.code;
+    if *pc + 4 > code.len() {
+        return Err(Trap::Truncated);
+    }
+    let v = i32::from_le_bytes([code[*pc], code[*pc + 1], code[*pc + 2], code[*pc + 3]]);
+    *pc += 4;
+    Ok(v)
+}
+
+#[inline]
+fn read_u8(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
+    let code = &vm.module.code;
+    if *pc + 1 > code.len() {
+        return Err(Trap::Truncated);
+    }
+    let v = code[*pc];
+    *pc += 1;
+    Ok(v as usize)
+}
+
+// --- opcode handlers ---
+// Each handler's address is taken into the dispatch table, so they survive as
+// distinct functions reached via call_indirect rather than inlined switch arms.
+
+fn h_halt(_vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    Ok(Cont::Halt)
+}
+
+fn h_pushc(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = read_u16(vm, pc)?;
+    let c = *vm.module.consts.get(idx).ok_or(Trap::BadConst)?;
+    vm.push(c)?;
+    Ok(Cont::Go)
+}
+
+fn h_pushi(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let v = read_i32(vm, pc)?;
+    vm.push(v)?;
+    Ok(Cont::Go)
+}
+
+fn h_loadg(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = read_u16(vm, pc)?;
+    let v = *vm.globals.get(idx).ok_or(Trap::BadGlobal)?;
+    vm.push(v)?;
+    Ok(Cont::Go)
+}
+
+fn h_storeg(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = read_u16(vm, pc)?;
+    let v = vm.pop()?;
+    *vm.globals.get_mut(idx).ok_or(Trap::BadGlobal)? = v;
+    Ok(Cont::Go)
+}
+
+fn h_dup(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let v = *vm.stack.last().ok_or(Trap::StackUnderflow)?;
+    vm.push(v)?;
+    Ok(Cont::Go)
+}
+
+fn h_drop(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    vm.pop()?;
+    Ok(Cont::Go)
+}
+
+fn h_emit(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let argc = read_u8(vm, pc)?;
+    if vm.draw.len() + argc > DRAW_CAP {
+        return Err(Trap::DrawOverflow);
+    }
+    let base = vm.draw.len();
+    vm.draw.resize(base + argc, 0);
+    for k in (0..argc).rev() {
+        let v = vm.pop()?;
+        vm.draw[base + k] = v;
+    }
+    Ok(Cont::Go)
+}
+
+// binary-op handler bodies share this shape
+macro_rules! binop {
+    ($name:ident, |$a:ident, $b:ident| $body:expr) => {
+        fn $name(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+            let $b = vm.pop()?;
+            let $a = vm.pop()?;
+            vm.push($body)?;
+            Ok(Cont::Go)
+        }
+    };
+}
+
+binop!(h_add, |a, b| a.wrapping_add(b));
+binop!(h_sub, |a, b| a.wrapping_sub(b));
+binop!(h_mul, |a, b| a.wrapping_mul(b));
+binop!(h_min, |a, b| a.min(b));
+binop!(h_max, |a, b| a.max(b));
+binop!(h_eq, |a, b| (a == b) as i32);
+binop!(h_ne, |a, b| (a != b) as i32);
+binop!(h_lt, |a, b| (a < b) as i32);
+binop!(h_le, |a, b| (a <= b) as i32);
+binop!(h_gt, |a, b| (a > b) as i32);
+binop!(h_ge, |a, b| (a >= b) as i32);
+
+fn h_div(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let b = vm.pop()?;
+    let a = vm.pop()?;
+    if b == 0 {
+        return Err(Trap::DivByZero);
+    }
+    vm.push(a.wrapping_div(b))?;
+    Ok(Cont::Go)
+}
+
+fn h_mod(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let b = vm.pop()?;
+    let a = vm.pop()?;
+    if b == 0 {
+        return Err(Trap::DivByZero);
+    }
+    vm.push(a.wrapping_rem(b))?;
+    Ok(Cont::Go)
+}
+
+fn h_neg(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let a = vm.pop()?;
+    vm.push(a.wrapping_neg())?;
+    Ok(Cont::Go)
+}
+
+fn h_not(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let a = vm.pop()?;
+    vm.push((a == 0) as i32)?;
+    Ok(Cont::Go)
+}
+
+fn h_jmp(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let addr = read_u16(vm, pc)?;
+    if addr >= vm.module.code.len() {
+        return Err(Trap::BadJump);
+    }
+    *pc = addr;
+    Ok(Cont::Go)
+}
+
+fn h_jz(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let addr = read_u16(vm, pc)?;
+    let v = vm.pop()?;
+    if v == 0 {
+        if addr >= vm.module.code.len() {
+            return Err(Trap::BadJump);
+        }
+        *pc = addr;
+    }
+    Ok(Cont::Go)
+}
+
+fn h_jnz(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let addr = read_u16(vm, pc)?;
+    let v = vm.pop()?;
+    if v != 0 {
+        if addr >= vm.module.code.len() {
+            return Err(Trap::BadJump);
+        }
+        *pc = addr;
+    }
+    Ok(Cont::Go)
 }
 
 #[cfg(test)]
