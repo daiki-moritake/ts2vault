@@ -31,9 +31,18 @@ export const OP = {
   JMP: 22,
   JZ: 23,
   JNZ: 24,
+  EMIT: 25,
 };
 
-export const NUM_OPS = 25;
+export const NUM_OPS = 26;
+
+// Draw-command tags: the convention shared by the compiler's draw intrinsics
+// and the runtime canvas driver. The VM itself is agnostic to these.
+export const DRAW = {
+  CLEAR: 1, // [CLEAR, color]
+  RECT: 2, // [RECT, x, y, w, h, color]
+  NUMBER: 3, // [NUMBER, x, y, value, color]
+};
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
 export const VERSION = 2; // v2: per-build opcode layout

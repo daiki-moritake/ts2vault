@@ -43,6 +43,7 @@ fn trap_code(t: &Trap) -> i32 {
         Trap::DivByZero => 9,
         Trap::UnknownOpcode(_) => 10,
         Trap::StepLimit => 11,
+        Trap::DrawOverflow => 12,
     }
 }
 
@@ -102,6 +103,7 @@ pub extern "C" fn f() -> i32 {
             Some(vm) => match vm.tick() {
                 Ok(()) => {
                     sync_state_out(vm);
+                    sync_draw_out(vm);
                     0
                 }
                 Err(t) => trap_code(&t),
@@ -115,6 +117,31 @@ pub extern "C" fn f() -> i32 {
 /// Kept as a separate contiguous buffer so the pointer is stable for JS even
 /// if the VM's internal Vec reallocates.
 static mut STATE: Vec<i32> = Vec::new();
+
+/// Stable copy of the last tick's draw-command buffer, exposed to JS.
+static mut DRAW: Vec<i32> = Vec::new();
+
+/// Copy the VM's draw buffer into the JS-visible DRAW window after a tick.
+unsafe fn sync_draw_out(vm: &Vm) {
+    let d = &mut *core::ptr::addr_of_mut!(DRAW);
+    d.clear();
+    d.extend_from_slice(vm.draw_buffer());
+}
+
+/// `h()` — pointer to the draw-command buffer (i32 entries) from the last tick.
+#[no_mangle]
+pub extern "C" fn h() -> *mut i32 {
+    unsafe {
+        let d = &mut *core::ptr::addr_of_mut!(DRAW);
+        d.as_mut_ptr()
+    }
+}
+
+/// `i()` — number of i32 entries in the draw-command buffer.
+#[no_mangle]
+pub extern "C" fn i() -> usize {
+    unsafe { (*core::ptr::addr_of!(DRAW)).len() }
+}
 
 unsafe fn state_ptr() -> *mut i32 {
     let vmref = &*core::ptr::addr_of!(VM);

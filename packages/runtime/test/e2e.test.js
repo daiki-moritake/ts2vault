@@ -108,6 +108,41 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
   }
 });
 
+test("draw intrinsics emit a draw-command buffer through the real VM", async () => {
+  // The logic draws a background, an HP bar whose width tracks hp, and the hp
+  // value as a number. The VM copies the [tag, ...args] records verbatim.
+  const src = `
+    let hp: i32;
+    export function tick(): void {
+      clear(0x101828FF);
+      rect(10, 10, hp, 8, 0x60A5FAFF);
+      number(10, 24, hp, 0xE2E8F0FF);
+    }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+
+  m.set("hp", 75);
+  assert.equal(m.tick(), "ok");
+  const cmds = Array.from(m.drawCommands());
+
+  // CLEAR=1, RECT=2, NUMBER=3; colors round-trip as i32 bit patterns.
+  assert.deepEqual(cmds, [
+    1, 0x101828ff | 0,
+    2, 10, 10, 75, 8, 0x60a5fa_ff | 0,
+    3, 10, 24, 75, 0xe2e8f0ff | 0,
+  ]);
+
+  // Next tick with new hp updates the bar width and number.
+  m.set("hp", 40);
+  m.tick();
+  const cmds2 = Array.from(m.drawCommands());
+  // layout: [CLEAR,c, RECT,x,y,w,h,c, NUMBER,x,y,value,c]
+  assert.equal(cmds2[5], 40, "rect width (index 5) tracks hp");
+  assert.equal(cmds2[11], 40, "number value (index 11) tracks hp");
+});
+
 test("a multi-op tick computes correctly", async () => {
   // dmg = max(atk - def, 1); hp = max(hp - dmg, 0)
   const src = `

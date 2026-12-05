@@ -21,12 +21,15 @@ pub enum Trap {
     DivByZero,
     UnknownOpcode(u8),
     StepLimit,
+    DrawOverflow,
 }
 
 /// Hard cap on executed instructions per tick — stops a crafted/corrupt module
 /// from spinning forever. Generous for real game-logic ticks.
 const STEP_LIMIT: u32 = 1_000_000;
 const STACK_CAP: usize = 1024;
+/// Max i32 entries in the per-tick draw-command buffer.
+const DRAW_CAP: usize = 65_536;
 
 #[derive(Debug)]
 pub struct Module {
@@ -86,6 +89,9 @@ pub struct Vm {
     module: Module,
     globals: Vec<i32>,
     stack: Vec<i32>,
+    /// Draw commands appended by EMIT during a tick; read by the host after.
+    /// Each command is `[tag, arg0, arg1, ...]`; the VM is agnostic to meaning.
+    draw: Vec<i32>,
 }
 
 impl Vm {
@@ -95,7 +101,14 @@ impl Vm {
             module,
             globals: vec![0; g],
             stack: Vec::with_capacity(64),
+            draw: Vec::new(),
         }
+    }
+
+    /// The draw-command buffer produced by the most recent tick.
+    #[inline]
+    pub fn draw_buffer(&self) -> &[i32] {
+        &self.draw
     }
 
     #[inline]
@@ -123,6 +136,7 @@ impl Vm {
         let mut pc: usize = 0;
         let mut steps: u32 = 0;
         self.stack.clear();
+        self.draw.clear();
 
         macro_rules! pop {
             () => {
@@ -156,6 +170,17 @@ impl Vm {
                 let v = i32::from_le_bytes([code[pc], code[pc + 1], code[pc + 2], code[pc + 3]]);
                 pc += 4;
                 v
+            }};
+        }
+        // Read a single-byte operand at pc, advancing pc.
+        macro_rules! u8op {
+            () => {{
+                if pc + 1 > code.len() {
+                    return Err(Trap::Truncated);
+                }
+                let v = code[pc];
+                pc += 1;
+                v as usize
             }};
         }
 
@@ -201,6 +226,22 @@ impl Vm {
                 }
                 Op::Drop => {
                     pop!();
+                }
+
+                Op::Emit => {
+                    // Pop `argc` values (top = last pushed) and append them to the
+                    // draw buffer in push order: [v0, v1, ..., v_{argc-1}].
+                    let argc = u8op!();
+                    if self.draw.len() + argc > DRAW_CAP {
+                        return Err(Trap::DrawOverflow);
+                    }
+                    let base = self.draw.len();
+                    // reserve, then fill from the back as we pop
+                    self.draw.resize(base + argc, 0);
+                    for k in (0..argc).rev() {
+                        let v = pop!();
+                        self.draw[base + k] = v;
+                    }
                 }
 
                 Op::Add => { let b = pop!(); let a = pop!(); push!(a.wrapping_add(b)); }
@@ -323,6 +364,33 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::DivByZero);
+    }
+
+    #[test]
+    fn emit_appends_draw_commands_in_push_order() {
+        let l = OpLayout::derive(TEST_SEED);
+        // emit [7, 11, 13] then [99]
+        let mut code = Vec::new();
+        for v in [7i32, 11, 13] {
+            code.push(b(&l, Op::PushI));
+            code.extend_from_slice(&v.to_le_bytes());
+        }
+        code.push(b(&l, Op::Emit));
+        code.push(3u8);
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&99i32.to_le_bytes());
+        code.push(b(&l, Op::Emit));
+        code.push(1u8);
+        code.push(b(&l, Op::Halt));
+
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.draw_buffer(), &[7, 11, 13, 99]);
+
+        // a second tick clears the buffer first
+        vm.tick().unwrap();
+        assert_eq!(vm.draw_buffer(), &[7, 11, 13, 99]);
     }
 
     #[test]

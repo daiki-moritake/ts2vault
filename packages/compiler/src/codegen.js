@@ -36,6 +36,14 @@ export function generate(program) {
         emitExpr(node.expr);
         instrs.push({ op: "STOREG", g: node.g });
         break;
+      case "emit": {
+        // push [tag, ...args] then EMIT the total count; the VM copies them
+        // verbatim into the draw buffer in push order.
+        instrs.push({ op: "PUSHI", i: node.tag | 0 });
+        for (const a of node.args) emitExpr(a);
+        instrs.push({ op: "EMIT", n: node.args.length + 1 });
+        break;
+      }
       case "block":
         for (const s of node.stmts) emitStmt(s);
         break;

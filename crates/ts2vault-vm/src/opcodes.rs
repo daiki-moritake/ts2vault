@@ -41,17 +41,18 @@ pub enum Op {
     Jmp,
     Jz,
     Jnz,
+    Emit,
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 25;
+pub const NUM_OPS: usize = 26;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Halt, Op::PushC, Op::PushI, Op::LoadG, Op::StoreG, Op::Dup, Op::Drop,
     Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Neg, Op::Min, Op::Max,
     Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Not,
-    Op::Jmp, Op::Jz, Op::Jnz,
+    Op::Jmp, Op::Jz, Op::Jnz, Op::Emit,
 ];
 
 /// Magic header bytes: "B2V\0"

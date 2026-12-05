@@ -82,5 +82,8 @@ v0 は「動く最小核」。将来の拡張:
       — 本物の TS サブセット（`let x: i32;` + `tick()`）を AST 解析。
       サブセット外（any/union/float/`&&`/未宣言）はビルドエラー。
       IR は従来と同一なので codegen/assembler は不変。
-- [ ] M3: `<canvas>` 描画ドライバ
+- [x] M3: `<canvas>` 描画ドライバ
+      — 汎用 `EMIT` 命令 + draw バッファ。`clear/rect/number` 組み込みで
+      tick が描画コマンドを emit し、JS ドライバが canvas に描く。数字は
+      内蔵 3×5 ビットマップフォント。DOM にはゲーム内容が一切出ない。
 - [ ] M3: LLVM IR 経路 + OLLVM 統合（VM インタプリタ自体を難読化）

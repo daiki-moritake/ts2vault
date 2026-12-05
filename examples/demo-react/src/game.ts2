@@ -1,35 +1,62 @@
-// ts2vault game logic — a strict, Wasm-friendly TypeScript subset. Compiled to
-// encrypted, polymorphic bytecode at build time and run inside the Wasm VM.
-// It never ships to the browser as source.
+// ts2vault game logic — strict TypeScript subset, compiled to encrypted,
+// polymorphic bytecode and run inside the Wasm VM. It never ships as source.
 //
-// Module-level `let x: i32;` declare state slots (the only thing React sees,
-// over linear memory). `tick()` is one step of game logic.
+// This version renders itself: tick() both advances the battle and emits draw
+// commands (clear/rect/number) consumed by the canvas driver. The browser's
+// element inspector shows only a <canvas> — no HP bars, numbers, or state as
+// DOM.
 //
-// One tick = the player attacks the enemy, then the enemy counterattacks if
-// still alive, then the fight-over flag is updated.
+// State slots (the only thing the host sees, over linear memory):
 
 let playerHp: i32;
 let enemyHp: i32;
+let playerMax: i32;
+let enemyMax: i32;
 let playerAtk: i32;
 let enemyAtk: i32;
 let playerDef: i32;
 let enemyDef: i32;
-let over: i32;
+let over: i32; // 0 = fighting, 1 = player down, 2 = enemy down
+let attack: i32; // host sets to 1 to request one attack exchange
 
 export function tick(): void {
-  // player hits enemy: damage is attack minus defense, min 1
-  enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0);
-
-  // enemy counterattacks only if it survived
-  if (enemyHp > 0) {
-    playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0);
+  // --- simulate: only when the host requested an attack and fight is live ---
+  if (over == 0) {
+    if (attack != 0) {
+      enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0);
+      if (enemyHp > 0) {
+        playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0);
+      }
+      if (playerHp <= 0) {
+        over = 1;
+      }
+      if (enemyHp <= 0) {
+        over = 2;
+      }
+    }
   }
+  attack = 0; // consume the request
 
-  // flag the end of the fight (1 = player down, 2 = enemy down)
-  if (playerHp <= 0) {
-    over = 1;
+  // --- render the scene to the canvas (logical 320x180) ---
+  clear(0x0F172AFF);
+
+  // player panel
+  number(16, 14, playerHp, 0x60A5FAFF);
+  rect(16, 30, 120, 10, 0x1E293BFF);
+  rect(16, 30, playerHp * 120 / playerMax, 10, 0x60A5FAFF);
+  rect(16, 60, 48, 48, 0x60A5FAFF);
+
+  // enemy panel
+  number(240, 14, enemyHp, 0xF87171FF);
+  rect(184, 30, 120, 10, 0x1E293BFF);
+  rect(184, 30, enemyHp * 120 / enemyMax, 10, 0xF87171FF);
+  rect(256, 60, 48, 48, 0xF87171FF);
+
+  // outcome banner strip at the bottom
+  if (over == 1) {
+    rect(0, 168, 320, 12, 0xF87171FF);
   }
-  if (enemyHp <= 0) {
-    over = 2;
+  if (over == 2) {
+    rect(0, 168, 320, 12, 0x4ADE80FF);
   }
 }

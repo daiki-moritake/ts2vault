@@ -20,6 +20,14 @@
 //   && || ! ~, member access, loops, return values, user functions besides tick.
 
 import ts from "typescript";
+import { DRAW } from "./opcodes.js";
+
+// Draw intrinsics usable as statements: name -> { tag, argc }.
+const DRAW_FNS = {
+  clear: { tag: DRAW.CLEAR, argc: 1 }, // clear(color)
+  rect: { tag: DRAW.RECT, argc: 5 }, //   rect(x, y, w, h, color)
+  number: { tag: DRAW.NUMBER, argc: 4 }, // number(x, y, value, color)
+};
 
 export class CompileError extends Error {
   constructor(msg, line) {
@@ -152,15 +160,34 @@ class Builder {
   // --- statements ---
 
   stmt(node) {
-    if (ts.isExpressionStatement(node)) return this.assign(node);
+    if (ts.isExpressionStatement(node)) return this.exprStmt(node);
     if (ts.isIfStatement(node)) return this.ifStmt(node);
     if (ts.isBlock(node)) {
       return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
     }
     throw this.err(
       node,
-      "only assignments, `if`/`else`, and blocks are allowed in tick()"
+      "only assignments, draw calls, `if`/`else`, and blocks are allowed in tick()"
     );
+  }
+
+  // An expression statement is either an assignment or a draw-intrinsic call.
+  exprStmt(node) {
+    const e = node.expression;
+    if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) &&
+        DRAW_FNS[e.expression.text]) {
+      return this.drawCall(node, e);
+    }
+    return this.assign(node);
+  }
+
+  drawCall(stmtNode, call) {
+    const name = call.expression.text;
+    const { tag, argc } = DRAW_FNS[name];
+    if (call.arguments.length !== argc) {
+      throw this.err(stmtNode, `${name}() takes exactly ${argc} arguments`);
+    }
+    return { kind: "emit", tag, args: call.arguments.map((a) => this.expr(a)) };
   }
 
   assign(node) {
@@ -169,7 +196,7 @@ class Builder {
       !ts.isBinaryExpression(e) ||
       e.operatorToken.kind !== ts.SyntaxKind.EqualsToken
     ) {
-      throw this.err(node, "expected an assignment `name = expr;`");
+      throw this.err(node, "expected an assignment `name = expr;` or a draw call");
     }
     if (!ts.isIdentifier(e.left)) {
       throw this.err(e.left, "left side of assignment must be a state slot");
@@ -260,8 +287,10 @@ class Builder {
       throw this.err(node, "only integer literals are allowed (no floats)");
     }
     const n = Number(text.replace(/_/g, ""));
-    if (!Number.isInteger(n) || Math.abs(n) > 2147483648) {
-      throw this.err(node, `integer literal out of i32 range: ${text}`);
+    // Accept signed i32 and unsigned u32 (e.g. 0xRRGGBBAA color constants);
+    // both are stored as the i32 bit pattern.
+    if (!Number.isInteger(n) || n < -2147483648 || n > 4294967295) {
+      throw this.err(node, `integer literal out of 32-bit range: ${text}`);
     }
     return n | 0;
   }

@@ -97,6 +97,13 @@ export class Assembler {
           pushU16(code, target);
           break;
         }
+        case "EMIT": {
+          if (ins.n < 0 || ins.n > 255) {
+            throw new Error(`EMIT count out of range: ${ins.n}`);
+          }
+          code.push(ins.n & 0xff);
+          break;
+        }
         default:
           // operand-less op
           break;
@@ -129,6 +136,8 @@ function instrSize(op) {
     case "JZ":
     case "JNZ":
       return 1 + 2;
+    case "EMIT":
+      return 1 + 1;
     default:
       return 1;
   }

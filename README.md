@@ -66,6 +66,34 @@ export function tick(): void {
 ビルド時に TypeScript Compiler API が AST を解析し、サブセット外の記述
 （`any`・union・浮動小数・`&&`・未宣言変数など）は**ビルドエラー**になります。
 
+### canvas 描画（DOM 隠蔽）
+
+`tick()` 内で描画組み込み `clear/rect/number` を呼ぶと、VM が描画コマンドを
+線形メモリに emit し、ランタイムの canvas ドライバが `<canvas>` に描きます。
+数字は内蔵の 3×5 ビットマップフォントで描かれるため、**HP バー・数字・状態は
+DOM として一切存在しません**（要素検証タブには `<canvas>` が 1 枚あるだけ）。
+
+```ts
+let hp: i32;
+export function tick(): void {
+  clear(0x0F172AFF);            // 背景
+  rect(16, 30, hp, 10, 0x60A5FAFF); // HP バー（幅が hp に追従）
+  number(16, 14, hp, 0xE2E8F0FF);   // HP の数値
+}
+```
+
+React 側は `useVaultCanvas` で canvas を 1 枚マウントするだけ:
+
+```jsx
+import { useVaultCanvas } from "@ts2vault/runtime/react";
+const { canvasRef, set } = useVaultCanvas({
+  wasm: fetch(wasmUrl), module: logic.module, seed: logic.seed,
+  globalIndex: logic.globalIndex, width: 320, height: 180,
+  initial: { hp: 100 },
+});
+// <canvas ref={canvasRef} onClick={() => set("attack", 1)} />
+```
+
 Vite プラグインがビルド時にこれを暗号化バイトコードへコンパイルし、React からは
 名前付きスロットとして読み書きするだけ:
 
@@ -85,7 +113,8 @@ const { state, tick, set } = useVault({
 - [x] M1: 独自 VM（スタックマシン）/ 暗号化バイトコード / 最小コンパイラ / React デモ
 - [x] M2: オペコードのビルドごとランダム化（多態化）
 - [x] M2: 前段を TypeScript Compiler API（本物の `.ts2` AST）に置換
-- [ ] M3: `<canvas>`（WebGL/WebGPU）描画ドライバ
+- [x] M3: `<canvas>` 描画ドライバ（`EMIT` + draw バッファ + `clear/rect/number`）
+- [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 - [ ] M3: LLVM IR 経路 + OLLVM / Tigress で VM インタプリタ自体を難読化
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
