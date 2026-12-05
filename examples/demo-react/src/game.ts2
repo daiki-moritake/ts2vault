@@ -1,19 +1,35 @@
-// ts2vault game logic — this file is compiled to encrypted bytecode at build
-// time and runs inside the Wasm VM. It never ships to the browser as source.
+// ts2vault game logic — a strict, Wasm-friendly TypeScript subset. Compiled to
+// encrypted, polymorphic bytecode at build time and run inside the Wasm VM.
+// It never ships to the browser as source.
+//
+// Module-level `let x: i32;` declare state slots (the only thing React sees,
+// over linear memory). `tick()` is one step of game logic.
 //
 // One tick = the player attacks the enemy, then the enemy counterattacks if
-// still alive. All numbers live in the VM; React only sees the state slots.
+// still alive, then the fight-over flag is updated.
 
-state playerHp, enemyHp, playerAtk, enemyAtk, playerDef, enemyDef, over
+let playerHp: i32;
+let enemyHp: i32;
+let playerAtk: i32;
+let enemyAtk: i32;
+let playerDef: i32;
+let enemyDef: i32;
+let over: i32;
 
-// player hits enemy: damage is attack minus defense, min 1
-enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0)
+export function tick(): void {
+  // player hits enemy: damage is attack minus defense, min 1
+  enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0);
 
-// enemy counterattacks only if it survived
-if (enemyHp > 0) {
-  playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0)
+  // enemy counterattacks only if it survived
+  if (enemyHp > 0) {
+    playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0);
+  }
+
+  // flag the end of the fight (1 = player down, 2 = enemy down)
+  if (playerHp <= 0) {
+    over = 1;
+  }
+  if (enemyHp <= 0) {
+    over = 2;
+  }
 }
-
-// flag the end of the fight
-if (playerHp <= 0) { over = 1 }
-if (enemyHp <= 0) { over = 2 }

@@ -1,0 +1,293 @@
+// TypeScript-subset front-end (M2).
+//
+// Replaces the hand-written parser: developers write a strict, Wasm-friendly
+// subset of real TypeScript in a `.ts2` file, and this walks the TypeScript
+// Compiler API's AST to produce the same IR the code generator consumes
+// (`{ globals, globalIndex, stmts }`). Anything outside the subset is a
+// CompileError — the point is that only statically-typed, i32-shaped logic
+// compiles, so the output can run on the integer stack VM.
+//
+// Subset:
+//   let hp: i32;                       // module-level state slots (declaration
+//   let atk: i32;                      //   order = global index order)
+//   export function tick(): void {     // exactly one entry function named tick
+//     hp = max(hp - atk, 0);           // assignment to a state slot
+//     if (hp <= 0) { ... } else { ... }
+//   }
+// Expressions: + - * / %, unary -, comparisons (== === != !== < <= > >=),
+//   min(a,b), max(a,b), integer literals, state identifiers, parentheses.
+// Not supported (clear error): other types, any/unions, floats, strings,
+//   && || ! ~, member access, loops, return values, user functions besides tick.
+
+import ts from "typescript";
+
+export class CompileError extends Error {
+  constructor(msg, line) {
+    super(line ? `ts2vault: ${msg} (line ${line})` : `ts2vault: ${msg}`);
+    this.name = "CompileError";
+    this.line = line;
+  }
+}
+
+/**
+ * Parse ts2vault TypeScript-subset source into the IR.
+ * @param {string} src
+ * @returns {{ globals: string[], globalIndex: Map<string,number>, stmts: any[] }}
+ */
+export function compileSource(src) {
+  const sf = ts.createSourceFile(
+    "game.ts2",
+    src,
+    ts.ScriptTarget.Latest,
+    /*setParentNodes*/ true,
+    ts.ScriptKind.TS
+  );
+
+  // Surface hard syntax errors (unbalanced braces, etc.) rather than silently
+  // walking a broken tree. parseDiagnostics is not in the public .d.ts but is
+  // stable in practice; guard defensively.
+  const diags = sf.parseDiagnostics;
+  if (diags && diags.length) {
+    const d = diags[0];
+    const line = d.start != null ? lineOf(sf, d.start) : undefined;
+    throw new CompileError(
+      ts.flattenDiagnosticMessageText(d.messageText, "\n"),
+      line
+    );
+  }
+
+  const b = new Builder(sf);
+  b.run();
+  return { globals: b.globals, globalIndex: b.globalIndex, stmts: b.stmts };
+}
+
+function lineOf(sf, pos) {
+  return sf.getLineAndCharacterOfPosition(pos).line + 1;
+}
+
+class Builder {
+  constructor(sf) {
+    this.sf = sf;
+    this.globals = [];
+    this.globalIndex = new Map();
+    this.stmts = [];
+    this.tickSeen = false;
+  }
+
+  err(node, msg) {
+    return new CompileError(msg, lineOf(this.sf, node.getStart(this.sf)));
+  }
+
+  run() {
+    // Pass 1: collect all top-level state declarations (any order).
+    for (const st of this.sf.statements) {
+      if (ts.isVariableStatement(st)) this.collectState(st);
+    }
+    // Pass 2: find and walk the single tick() function.
+    for (const st of this.sf.statements) {
+      if (ts.isVariableStatement(st)) continue; // handled
+      if (ts.isFunctionDeclaration(st)) {
+        this.collectTick(st);
+        continue;
+      }
+      if (st.kind === ts.SyntaxKind.EndOfFileToken) continue;
+      throw this.err(
+        st,
+        "only `let <name>: i32;` state declarations and one `tick()` function are allowed at the top level"
+      );
+    }
+    if (!this.tickSeen) {
+      throw new CompileError("no `tick()` function found");
+    }
+  }
+
+  collectState(vs) {
+    const flags = vs.declarationList.flags;
+    if (!(flags & ts.NodeFlags.Let)) {
+      throw this.err(vs, "state must be declared with `let` (not const/var)");
+    }
+    for (const decl of vs.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name)) {
+        throw this.err(decl, "state name must be a plain identifier");
+      }
+      const name = decl.name.text;
+      // type must be exactly `i32`
+      if (!decl.type || !isI32Type(decl.type)) {
+        throw this.err(decl, `state '${name}' must be typed as i32`);
+      }
+      if (decl.initializer) {
+        throw this.err(
+          decl,
+          `state '${name}' may not have an initializer; initial values are provided by the host at runtime`
+        );
+      }
+      if (this.globalIndex.has(name)) {
+        throw this.err(decl, `duplicate state slot: ${name}`);
+      }
+      this.globalIndex.set(name, this.globals.length);
+      this.globals.push(name);
+    }
+  }
+
+  collectTick(fn) {
+    if (!fn.name || fn.name.text !== "tick") {
+      throw this.err(fn, "the only function allowed is `tick()`");
+    }
+    if (this.tickSeen) {
+      throw this.err(fn, "more than one `tick()` function");
+    }
+    this.tickSeen = true;
+    if (fn.parameters.length !== 0) {
+      throw this.err(fn, "`tick()` takes no parameters");
+    }
+    if (fn.type && fn.type.kind !== ts.SyntaxKind.VoidKeyword) {
+      throw this.err(fn, "`tick()` must return void");
+    }
+    if (!fn.body) throw this.err(fn, "`tick()` needs a body");
+    for (const s of fn.body.statements) {
+      this.stmts.push(this.stmt(s));
+    }
+  }
+
+  // --- statements ---
+
+  stmt(node) {
+    if (ts.isExpressionStatement(node)) return this.assign(node);
+    if (ts.isIfStatement(node)) return this.ifStmt(node);
+    if (ts.isBlock(node)) {
+      return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
+    }
+    throw this.err(
+      node,
+      "only assignments, `if`/`else`, and blocks are allowed in tick()"
+    );
+  }
+
+  assign(node) {
+    const e = node.expression;
+    if (
+      !ts.isBinaryExpression(e) ||
+      e.operatorToken.kind !== ts.SyntaxKind.EqualsToken
+    ) {
+      throw this.err(node, "expected an assignment `name = expr;`");
+    }
+    if (!ts.isIdentifier(e.left)) {
+      throw this.err(e.left, "left side of assignment must be a state slot");
+    }
+    const name = e.left.text;
+    const g = this.globalIndex.get(name);
+    if (g === undefined) {
+      throw this.err(e.left, `assignment to undeclared state '${name}'`);
+    }
+    return { kind: "assign", g, expr: this.expr(e.right) };
+  }
+
+  ifStmt(node) {
+    const cond = this.expr(node.expression);
+    const then = this.stmt(node.thenStatement);
+    const els = node.elseStatement ? this.stmt(node.elseStatement) : null;
+    return { kind: "if", cond, then, els };
+  }
+
+  // --- expressions ---
+
+  expr(node) {
+    if (ts.isParenthesizedExpression(node)) return this.expr(node.expression);
+
+    if (ts.isNumericLiteral(node)) {
+      return { kind: "num", v: this.intLiteral(node) };
+    }
+
+    if (ts.isIdentifier(node)) {
+      const g = this.globalIndex.get(node.text);
+      if (g === undefined) throw this.err(node, `unknown state '${node.text}'`);
+      return { kind: "load", g };
+    }
+
+    if (ts.isPrefixUnaryExpression(node)) {
+      if (node.operator === ts.SyntaxKind.MinusToken) {
+        return { kind: "neg", expr: this.expr(node.operand) };
+      }
+      if (node.operator === ts.SyntaxKind.PlusToken) {
+        return this.expr(node.operand); // unary + is identity
+      }
+      throw this.err(node, "unsupported unary operator (only - and + )");
+    }
+
+    if (ts.isCallExpression(node)) return this.call(node);
+
+    if (ts.isBinaryExpression(node)) {
+      const op = BINOP[node.operatorToken.kind];
+      if (!op) {
+        throw this.err(
+          node,
+          `unsupported operator '${node.operatorToken.getText(this.sf)}'`
+        );
+      }
+      return {
+        kind: "binop",
+        op,
+        left: this.expr(node.left),
+        right: this.expr(node.right),
+      };
+    }
+
+    throw this.err(node, "unsupported expression");
+  }
+
+  call(node) {
+    if (!ts.isIdentifier(node.expression)) {
+      throw this.err(node, "only min()/max() calls are supported");
+    }
+    const fn = node.expression.text;
+    if (fn !== "min" && fn !== "max") {
+      throw this.err(node, `unknown function '${fn}' (only min/max)`);
+    }
+    if (node.arguments.length !== 2) {
+      throw this.err(node, `${fn}() takes exactly 2 arguments`);
+    }
+    return {
+      kind: "binop",
+      op: fn === "min" ? "MIN" : "MAX",
+      left: this.expr(node.arguments[0]),
+      right: this.expr(node.arguments[1]),
+    };
+  }
+
+  intLiteral(node) {
+    const text = node.getText(this.sf);
+    if (/[.eE]/.test(text) && !/^0[xX]/.test(text)) {
+      throw this.err(node, "only integer literals are allowed (no floats)");
+    }
+    const n = Number(text.replace(/_/g, ""));
+    if (!Number.isInteger(n) || Math.abs(n) > 2147483648) {
+      throw this.err(node, `integer literal out of i32 range: ${text}`);
+    }
+    return n | 0;
+  }
+}
+
+function isI32Type(typeNode) {
+  return (
+    ts.isTypeReferenceNode(typeNode) &&
+    ts.isIdentifier(typeNode.typeName) &&
+    typeNode.typeName.text === "i32"
+  );
+}
+
+// TypeScript binary operator token -> IR binop op name.
+const BINOP = {
+  [ts.SyntaxKind.PlusToken]: "ADD",
+  [ts.SyntaxKind.MinusToken]: "SUB",
+  [ts.SyntaxKind.AsteriskToken]: "MUL",
+  [ts.SyntaxKind.SlashToken]: "DIV",
+  [ts.SyntaxKind.PercentToken]: "MOD",
+  [ts.SyntaxKind.EqualsEqualsToken]: "EQ",
+  [ts.SyntaxKind.EqualsEqualsEqualsToken]: "EQ",
+  [ts.SyntaxKind.ExclamationEqualsToken]: "NE",
+  [ts.SyntaxKind.ExclamationEqualsEqualsToken]: "NE",
+  [ts.SyntaxKind.LessThanToken]: "LT",
+  [ts.SyntaxKind.LessThanEqualsToken]: "LE",
+  [ts.SyntaxKind.GreaterThanToken]: "GT",
+  [ts.SyntaxKind.GreaterThanEqualsToken]: "GE",
+};

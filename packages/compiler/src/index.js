@@ -7,7 +7,7 @@
 // state slot names so the runtime/app can map names <-> indices (names never
 // cross the wasm boundary; they stay on the JS build/app side only).
 
-import { compileSource } from "./frontend.js";
+import { compileSource } from "./frontend-ts.js";
 import { generate } from "./codegen.js";
 import { Assembler } from "./assembler.js";
 import { xorInPlace } from "./crypto.js";
@@ -50,4 +50,4 @@ export function compile(source, opts = {}) {
   };
 }
 
-export { CompileError } from "./frontend.js";
+export { CompileError } from "./frontend-ts.js";

@@ -23,8 +23,11 @@ async function freshVm() {
 
 test("damage logic runs in the real VM", async () => {
   const src = `
-    state hp, atk
-    hp = max(hp - atk, 0)
+    let hp: i32;
+    let atk: i32;
+    export function tick(): void {
+      hp = max(hp - atk, 0);
+    }
   `;
   const { module, seed, globalIndex } = compile(src, { seed: 0x12345678 });
   const vm = await freshVm();
@@ -43,8 +46,11 @@ test("damage logic runs in the real VM", async () => {
 
 test("if/else branch runs in the real VM", async () => {
   const src = `
-    state hp, dead
-    if (hp <= 0) { dead = 1 } else { dead = 0 }
+    let hp: i32;
+    let dead: i32;
+    export function tick(): void {
+      if (hp <= 0) { dead = 1; } else { dead = 0; }
+    }
   `;
   const { module, seed, globalIndex } = compile(src);
   const vm = await freshVm();
@@ -60,7 +66,7 @@ test("if/else branch runs in the real VM", async () => {
 });
 
 test("wrong seed fails to load (crypto is load-bearing)", async () => {
-  const src = "state x\nx = x + 1";
+  const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
   const { module, seed, globalIndex } = compile(src, { seed: 1 });
   const vm = await freshVm();
   const wrongSeed = (seed ^ 0xffff) >>> 0;
@@ -75,11 +81,16 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
   // built with one won't decode in the other and this fails. Exercise a spread
   // of layout seeds and every opcode category.
   const src = `
-    state a, b, c, flag
-    c = (a + b) * 2 - a / 2 % 3
-    c = max(min(c, 100), 0)
-    flag = c >= 50
-    if (flag != 0) { c = c - 1 } else { c = c + 1 }
+    let a: i32;
+    let b: i32;
+    let c: i32;
+    let flag: i32;
+    export function tick(): void {
+      c = (a + b) * 2 - a / 2 % 3;
+      c = max(min(c, 100), 0);
+      flag = c >= 50;
+      if (flag != 0) { c = c - 1; } else { c = c + 1; }
+    }
   `;
   for (const layoutSeed of [1, 2, 7, 255, 65537, 0x9e3779b9, 0xffffffff]) {
     const { module, seed, globalIndex } = compile(src, { layoutSeed });
@@ -100,9 +111,14 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
 test("a multi-op tick computes correctly", async () => {
   // dmg = max(atk - def, 1); hp = max(hp - dmg, 0)
   const src = `
-    state hp, atk, def, dmg
-    dmg = max(atk - def, 1)
-    hp = max(hp - dmg, 0)
+    let hp: i32;
+    let atk: i32;
+    let def: i32;
+    let dmg: i32;
+    export function tick(): void {
+      dmg = max(atk - def, 1);
+      hp = max(hp - dmg, 0);
+    }
   `;
   const { module, seed, globalIndex } = compile(src);
   const vm = await freshVm();

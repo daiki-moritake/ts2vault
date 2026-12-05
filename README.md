@@ -26,7 +26,7 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 
 ```text
 crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対象）
-packages/compiler/      TSサブセット → 独自バイトコード コンパイラ（+ 暗号化）
+packages/compiler/      TS Compiler API で TSサブセット → 独自バイトコード（+ 多態化 + 暗号化）
 packages/runtime/       Wasm ロード / 線形メモリ境界 / React フック
 examples/demo-react/    Vite + React 動作デモ（バトル）
 docs/                   architecture.md, bytecode.md
@@ -51,12 +51,20 @@ cd examples/demo-react && npm install && npm run dev
 
 ## 使い方（最小）
 
-ゲームロジックを `.ts2`（TS サブセット）で書く:
+ゲームロジックを `.ts2`（**本物の TypeScript サブセット**）で書く。モジュール
+直下の `let x: i32;` が状態スロット、`tick()` が 1 ティック:
 
-```text
-state hp, atk
-hp = max(hp - atk, 0)
+```ts
+let hp: i32;
+let atk: i32;
+
+export function tick(): void {
+  hp = max(hp - atk, 0);
+}
 ```
+
+ビルド時に TypeScript Compiler API が AST を解析し、サブセット外の記述
+（`any`・union・浮動小数・`&&`・未宣言変数など）は**ビルドエラー**になります。
 
 Vite プラグインがビルド時にこれを暗号化バイトコードへコンパイルし、React からは
 名前付きスロットとして読み書きするだけ:
@@ -75,8 +83,8 @@ const { state, tick, set } = useVault({
 ## ロードマップ
 
 - [x] M1: 独自 VM（スタックマシン）/ 暗号化バイトコード / 最小コンパイラ / React デモ
-- [ ] M2: 前段を TypeScript Compiler API（本物の `.ts2` AST）に置換
-- [ ] M2: オペコードのビルドごとランダム化（多態化）
+- [x] M2: オペコードのビルドごとランダム化（多態化）
+- [x] M2: 前段を TypeScript Compiler API（本物の `.ts2` AST）に置換
 - [ ] M3: `<canvas>`（WebGL/WebGPU）描画ドライバ
 - [ ] M3: LLVM IR 経路 + OLLVM / Tigress で VM インタプリタ自体を難読化
 

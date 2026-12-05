@@ -78,6 +78,9 @@ v0 は「動く最小核」。将来の拡張:
       — `layout_seed` から順列を導出し、物理バイト⇔論理オペコードを対応。
       コンパイラ(`deriveLayout`)と VM(`OpLayout::derive`)がバイト一致。
       7 seed × 全命令種で JS↔Rust パリティを E2E 検証済み。
-- [ ] M2: TSサブセットのパーサを TS Compiler API に差し替え
+- [x] M2: 前段を TypeScript Compiler API に差し替え
+      — 本物の TS サブセット（`let x: i32;` + `tick()`）を AST 解析。
+      サブセット外（any/union/float/`&&`/未宣言）はビルドエラー。
+      IR は従来と同一なので codegen/assembler は不変。
 - [ ] M3: `<canvas>` 描画ドライバ
 - [ ] M3: LLVM IR 経路 + OLLVM 統合（VM インタプリタ自体を難読化）

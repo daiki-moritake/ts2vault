@@ -4,12 +4,16 @@ import { compile, CompileError } from "../src/index.js";
 import { xorInPlace } from "../src/crypto.js";
 import { MAGIC } from "../src/opcodes.js";
 
+const DAMAGE = `
+  let hp: i32;
+  let atk: i32;
+  export function tick(): void {
+    hp = max(hp - atk, 0);
+  }
+`;
+
 test("compiles a damage tick and encrypts it", () => {
-  const src = `
-    state hp, atk
-    hp = max(hp - atk, 0)
-  `;
-  const { module, seed, layoutSeed, globals, plaintextSize } = compile(src, {
+  const { module, seed, layoutSeed, globals, plaintextSize } = compile(DAMAGE, {
     seed: 0xdeadbeef,
     layoutSeed: 0x12345678,
   });
@@ -30,39 +34,115 @@ test("compiles a damage tick and encrypts it", () => {
   assert.equal(ls, layoutSeed >>> 0, "layout_seed stored in header");
 });
 
+const INC = `
+  let x: i32;
+  export function tick(): void { x = x + 1; }
+`;
+
 test("different layout seeds produce different opcode bytes", () => {
-  const src = "state x\nx = x + 1";
-  const a = compile(src, { seed: 1, layoutSeed: 100 });
-  const b = compile(src, { seed: 1, layoutSeed: 200 });
-  // Same crypto seed, different layout -> ciphertext differs because the
-  // plaintext opcode bytes differ.
+  const a = compile(INC, { seed: 1, layoutSeed: 100 });
+  const b = compile(INC, { seed: 1, layoutSeed: 200 });
   assert.notDeepEqual([...a.module], [...b.module], "layout must change bytes");
 });
 
 test("random crypto seed differs, same plaintext for a fixed layout", () => {
-  const src = "state x\nx = x + 1";
-  // Pin the layout so only the at-rest encryption seed varies; the decrypted
-  // plaintext (which includes opcode bytes) must then be identical.
-  const a = compile(src, { layoutSeed: 7 });
-  const b = compile(src, { layoutSeed: 7 });
+  const a = compile(INC, { layoutSeed: 7 });
+  const b = compile(INC, { layoutSeed: 7 });
   const da = a.module.slice(); xorInPlace(a.seed, da);
   const db = b.module.slice(); xorInPlace(b.seed, db);
   assert.deepEqual([...da], [...db], "same source + layout -> same plaintext");
 });
 
+test("if/else compiles", () => {
+  const src = `
+    let hp: i32;
+    let dead: i32;
+    export function tick(): void {
+      if (hp <= 0) { dead = 1; } else { dead = 0; }
+    }
+  `;
+  const { module } = compile(src);
+  assert.ok(module.length > 14);
+});
+
+// --- subset enforcement: these must be build errors ---
+
 test("rejects assignment to undeclared state", () => {
-  assert.throws(() => compile("hp = 1"), CompileError);
+  assert.throws(
+    () => compile(`export function tick(): void { hp = 1; }`),
+    CompileError
+  );
 });
 
 test("rejects unknown identifier in expression", () => {
-  assert.throws(() => compile("state hp\nhp = mp + 1"), CompileError);
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { hp = mp + 1; }`),
+    /unknown state 'mp'/
+  );
 });
 
-test("if/else compiles", () => {
-  const src = `
-    state hp, dead
-    if (hp <= 0) { dead = 1 } else { dead = 0 }
-  `;
-  const { module } = compile(src);
-  assert.ok(module.length > 10);
+test("rejects a non-i32 state type", () => {
+  assert.throws(
+    () => compile(`let hp: number;\nexport function tick(): void {}`),
+    /must be typed as i32/
+  );
+});
+
+test("rejects any", () => {
+  assert.throws(
+    () => compile(`let hp: any;\nexport function tick(): void {}`),
+    /must be typed as i32/
+  );
+});
+
+test("rejects a union type", () => {
+  assert.throws(
+    () => compile(`let hp: i32 | boolean;\nexport function tick(): void {}`),
+    /must be typed as i32/
+  );
+});
+
+test("rejects a float literal", () => {
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { hp = 1.5; }`),
+    /integer literals/
+  );
+});
+
+test("rejects an unsupported operator (&&)", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = (a > 0) && (b > 0); }`
+      ),
+    /unsupported operator/
+  );
+});
+
+test("rejects a state initializer", () => {
+  assert.throws(
+    () => compile(`let hp: i32 = 100;\nexport function tick(): void {}`),
+    /may not have an initializer/
+  );
+});
+
+test("rejects missing tick()", () => {
+  assert.throws(() => compile(`let hp: i32;`), /no `tick\(\)` function/);
+});
+
+test("rejects a second function", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let hp: i32;\nexport function tick(): void {}\nfunction helper(): void {}`
+      ),
+    CompileError
+  );
+});
+
+test("rejects a syntax error", () => {
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { hp = ; }`),
+    CompileError
+  );
 });
