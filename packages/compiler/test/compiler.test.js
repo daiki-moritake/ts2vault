@@ -46,11 +46,25 @@ test("different layout seeds produce different opcode bytes", () => {
 });
 
 test("random crypto seed differs, same plaintext for a fixed layout", () => {
-  const a = compile(INC, { layoutSeed: 7 });
-  const b = compile(INC, { layoutSeed: 7 });
+  // Pin layout + flatten seeds so only the at-rest encryption seed varies.
+  const a = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
+  const b = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
   const da = a.module.slice(); xorInPlace(a.seed, da);
   const db = b.module.slice(); xorInPlace(b.seed, db);
-  assert.deepEqual([...da], [...db], "same source + layout -> same plaintext");
+  assert.deepEqual([...da], [...db], "same source + seeds -> same plaintext");
+});
+
+test("different flatten seeds scramble the bytecode differently", () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      if (a > 0) { b = 1; } else { b = 2; }
+    }
+  `;
+  const x = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 10 });
+  const y = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 20 });
+  assert.notDeepEqual([...x.module], [...y.module], "flatten seed must change bytes");
 });
 
 test("if/else compiles", () => {

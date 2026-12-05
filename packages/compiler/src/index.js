@@ -9,27 +9,37 @@
 
 import { compileSource } from "./frontend-ts.js";
 import { generate } from "./codegen.js";
+import { flatten } from "./flatten.js";
 import { Assembler } from "./assembler.js";
 import { xorInPlace } from "./crypto.js";
 
 /**
  * @param {string} source  ts2vault logic source
- * @param {{ seed?: number, layoutSeed?: number }} [opts]
+ * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
+ *           flatten?: boolean }} [opts]
  *   `seed` drives at-rest encryption; `layoutSeed` drives the per-build opcode
- *   permutation. Both default to random per build. They are independent so a
- *   leak of one does not reveal the other.
+ *   permutation; `flattenSeed` drives control-flow flattening (block ids +
+ *   layout scramble). All default to random per build and are independent.
+ *   `flatten` defaults to true; pass false to emit straight-line bytecode
+ *   (useful for debugging/inspection).
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
- *            globals: string[], globalIndex: Map<string,number>,
- *            plaintextSize: number }}
+ *            flattenSeed: number, globals: string[],
+ *            globalIndex: Map<string,number>, plaintextSize: number }}
  */
 export function compile(source, opts = {}) {
   const program = compileSource(source);
-  const instrs = generate(program);
 
   const rand = () => (Math.random() * 0xffffffff) >>> 0;
   const seed = opts.seed !== undefined ? opts.seed >>> 0 : rand();
   const layoutSeed =
     opts.layoutSeed !== undefined ? opts.layoutSeed >>> 0 : rand();
+  const flattenSeed =
+    opts.flattenSeed !== undefined ? opts.flattenSeed >>> 0 : rand();
+
+  // Control-flow flattening on by default: scrambles the program into a
+  // dispatcher loop so the bytecode's structure isn't readable linearly.
+  const instrs =
+    opts.flatten === false ? generate(program) : flatten(program, flattenSeed);
 
   const asm = new Assembler(program.globals.length, layoutSeed);
   const plaintext = asm.assemble(instrs);
@@ -44,6 +54,7 @@ export function compile(source, opts = {}) {
     module,
     seed,
     layoutSeed,
+    flattenSeed,
     globals: program.globals,
     globalIndex: program.globalIndex,
     plaintextSize,

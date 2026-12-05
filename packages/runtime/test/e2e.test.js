@@ -143,6 +143,37 @@ test("draw intrinsics emit a draw-command buffer through the real VM", async () 
   assert.equal(cmds2[11], 40, "number value (index 11) tracks hp");
 });
 
+test("flattened and straight-line bytecode behave identically", async () => {
+  // Branch-heavy logic: result must match whether control-flow flattening is
+  // on (default) or off, proving flattening preserves semantics.
+  const src = `
+    let n: i32;
+    let cls: i32;
+    export function tick(): void {
+      if (n < 0) {
+        cls = 0 - 1;
+      } else {
+        if (n == 0) { cls = 0; } else { cls = 1; }
+      }
+    }
+  `;
+  const flat = compile(src, { flatten: true });
+  const plain = compile(src, { flatten: false });
+  // The flattened module is a different (larger, dispatcher-based) program.
+  assert.notEqual(flat.plaintextSize, plain.plaintextSize);
+  assert.ok(flat.plaintextSize > plain.plaintextSize, "flattening adds a dispatcher");
+
+  for (const [variant, built] of [["flat", flat], ["plain", plain]]) {
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    for (const [n, want] of [[-5, -1], [0, 0], [7, 1]]) {
+      m.set("n", n);
+      assert.equal(m.tick(), "ok");
+      assert.equal(m.get("cls"), want, `${variant}: n=${n}`);
+    }
+  }
+});
+
 test("a multi-op tick computes correctly", async () => {
   // dmg = max(atk - def, 1); hp = max(hp - dmg, 0)
   const src = `
