@@ -1,0 +1,75 @@
+name: Obfuscated build
+
+# Full validation of the self-built LLVM obfuscation toolchain: build the pass
+# plugin against LLVM 23, compile the VM to wasm32 with the plugin loaded into
+# rustc, and run the e2e suite against the OBFUSCATED wasm — proof that the IR
+# obfuscation preserved semantics and that the plugin still compiles against the
+# pinned LLVM. This is heavy (a ~1.7GB LLVM download, Docker, native arm64), so
+# it does NOT run per-PR: it runs weekly and on demand.
+#
+# Runner: ubuntu-24.04-arm. The toolchain pins LLVM 23.1.7's Linux ARM64
+# prebuilt (no official macOS arm64 build exists), and the plugin ABI is
+# version-specific, so we build natively on arm64 — matching tools/docker.
+
+on:
+  schedule:
+    # Weekly, Mondays 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch: {}
+
+# The GHA Docker layer cache (type=gha) writes to the Actions cache.
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  obfuscated:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Build the toolchain image with a registry-free GHA layer cache so the
+      # ~1.7GB LLVM download and the apt/rust layers are reused across runs.
+      # Load it into the local docker so we can `docker run` it below.
+      - name: Build toolchain image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tools/docker/Dockerfile
+          platforms: linux/arm64
+          tags: ts2vault-obf:ci
+          load: true
+          cache-from: type=gha,scope=ts2vault-obf
+          cache-to: type=gha,mode=max,scope=ts2vault-obf
+
+      # Build the plugin, compile the obfuscated VM, and run the e2e suite
+      # against it (the script runs node inside the image; it exits non-zero if
+      # the obfuscation changed behavior or the plugin failed to build/load).
+      - name: Build obfuscated VM + verify e2e
+        run: |
+          docker run --rm -v "$PWD":/work ts2vault-obf:ci \
+            /work/tools/docker/build-obfuscated.sh
+
+      # A different seed must yield a materially different obfuscated binary and
+      # still pass e2e — the per-build-variance guarantee.
+      - name: Verify per-build variance (second seed)
+        run: |
+          cp crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm \
+             /tmp/seed-a.wasm
+          docker run --rm -e TS2VAULT_OBF_SEED=0xDEADBEEF -v "$PWD":/work \
+            ts2vault-obf:ci /work/tools/docker/build-obfuscated.sh
+          cp crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm \
+             /tmp/seed-b.wasm
+          a=$(wc -c < /tmp/seed-a.wasm); b=$(wc -c < /tmp/seed-b.wasm)
+          # Count differing bytes (truncate to the shorter length for cmp).
+          diff_bytes=$(cmp -l /tmp/seed-a.wasm /tmp/seed-b.wasm 2>/dev/null | wc -l || true)
+          echo "seed A: $a bytes, seed B: $b bytes, differing: $diff_bytes"
+          if [ "$diff_bytes" -lt 1000 ]; then
+            echo "FATAL: two seeds produced near-identical output ($diff_bytes bytes differ) — per-build variance is broken."
+            exit 1
+          fi
+          echo "per-build variance OK ($diff_bytes bytes differ)"

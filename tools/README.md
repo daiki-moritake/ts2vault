@@ -86,6 +86,16 @@ nothing but our interpreter is touched. The passes are gated on a marker
 (`ts2vault-obf` fn attribute) or the `-flatten-all` flag; since every function
 in the VM crate is ours, we flatten all of them.
 
+## CI validation
+
+`.github/workflows/obfuscated.yml` runs this whole toolchain on an arm64 runner
+(`ubuntu-24.04-arm`) **weekly and on demand** (`workflow_dispatch`) — not per
+PR, since the LLVM download alone is ~1.7GB. It builds the image (with a GHA
+layer cache so the download is reused), runs `build-obfuscated.sh` (plugin build
+→ obfuscated VM → e2e), and checks per-build variance with a second seed. A
+green run is the regression guard that the plugin still compiles against the
+pinned LLVM and the obfuscation still preserves behavior.
+
 ## Relationship to the bytecode-level flattening
 
 The compiler already flattens the **bytecode** (hiding the game *logic*'s flow;
