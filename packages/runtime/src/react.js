@@ -39,17 +39,41 @@ function normalize(logicOrOpts, extra) {
  * @returns {{
  *   ready: boolean,
  *   error: Error|null,
+ *   trap: string|null,
  *   state: Record<string, number> | number[],
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
+ *   recover: (initial?: Record<string,number>) => string,
  * }}
+ *   `trap` is null while the VM is healthy and the trap name (e.g.
+ *   "step-limit", "div-by-zero") once a tick trapped — the VM does not advance
+ *   after a trap. `recover(initial?)` rebuilds a fresh VM from the same module,
+ *   reseeds slots (the given `initial`, else the hook's original `initial`),
+ *   clears the trap, and returns "ok" or a trap name. This lets an app show a
+ *   message and offer "restart" instead of silently freezing.
  */
 export function useVault(logic, extra) {
   const { wasm, module, seed, globalIndex, initial } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
+  const [trap, setTrap] = useState(null);
   const [state, setState] = useState(globalIndex ? {} : []);
+  const vmRef = useRef(null); // loaded wasm instance (reused across recover)
   const modRef = useRef(null);
+
+  // (Re)create the VaultModule from the already-loaded wasm, applying initial
+  // slot values. Re-calling create() reruns the VM's `d()` entry, which rebuilds
+  // the VM with zeroed state — so this is a clean reset, no wasm re-instantiate.
+  const instantiate = useCallback(
+    (init) => {
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex);
+      if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
+      modRef.current = m;
+      setState(readState(m, globalIndex));
+      return m;
+    },
+    [module, seed, globalIndex]
+  );
 
   useEffect(() => {
     let alive = true;
@@ -57,12 +81,9 @@ export function useVault(logic, extra) {
       try {
         const vm = await loadVm(wasm);
         if (!alive) return;
-        const m = VaultModule.create(vm, module, seed, globalIndex);
-        if (initial) {
-          for (const [k, v] of Object.entries(initial)) m.set(k, v);
-        }
-        modRef.current = m;
-        setState(readState(m, globalIndex));
+        vmRef.current = vm;
+        instantiate(initial);
+        setTrap(null);
         setReady(true);
       } catch (e) {
         if (alive) setError(e);
@@ -78,11 +99,14 @@ export function useVault(logic, extra) {
   const tick = useCallback(() => {
     const m = modRef.current;
     if (!m) return "no-module";
+    // A trapped VM stays trapped until recover(): don't advance a dead VM.
+    if (trap) return trap;
     const result = m.tick();
     setState(readState(m, globalIndex));
+    if (result !== "ok") setTrap(result);
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [globalIndex]);
+  }, [globalIndex, trap]);
 
   const set = useCallback(
     (name, v) => {
@@ -94,7 +118,19 @@ export function useVault(logic, extra) {
     [globalIndex]
   );
 
-  return { ready, error, state, tick, set };
+  const recover = useCallback(
+    (init) => {
+      if (!vmRef.current) return "no-module";
+      const m = instantiate(init ?? initial);
+      setTrap(null);
+      return m ? "ok" : "no-module";
+    },
+    // `initial` is captured once; callers can override per-call.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [instantiate]
+  );
+
+  return { ready, error, trap, state, tick, set, recover };
 }
 
 function readState(m, globalIndex) {
@@ -111,10 +147,17 @@ function readState(m, globalIndex) {
  * draw commands — so no game content (HP bars, numbers, state) ever exists as
  * DOM, and there are no per-frame React re-renders.
  *
+ * DOM, and there are no per-frame React re-renders.
+ *
+ * On a trap the rAF loop STOPS (it does not keep hammering a dead VM every
+ * frame) and `trap` is set to the trap name. `recover(initial?)` rebuilds a
+ * fresh VM from the same module, reseeds slots, clears the trap and restarts
+ * the loop — so an app can paint a "game over / restart" overlay and resume.
+ *
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
  * @param {{ width?: number, height?: number,
  *           initial?: Record<string,number>, loop?: boolean }} [extra]
- * @returns {{ ready, error, canvasRef, set, module }}
+ * @returns {{ ready, error, trap, canvasRef, set, recover, module }}
  */
 export function useVaultCanvas(logic, extra) {
   const {
@@ -129,39 +172,67 @@ export function useVaultCanvas(logic, extra) {
   } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
+  const [trap, setTrap] = useState(null);
   const canvasRef = useRef(null);
   const modRef = useRef(null);
+  const vmRef = useRef(null);
+  const ctxRef = useRef(null);
+  const aliveRef = useRef(false);
+  const rafRef = useRef(0);
+  const loopRef = useRef(loop);
+  loopRef.current = loop;
+
+  // The rAF frame. Stored in a ref so recover() can restart it without the
+  // effect re-running. Stops (and records) on the first trap.
+  const frameRef = useRef(null);
+  frameRef.current = () => {
+    if (!aliveRef.current) return;
+    const m = modRef.current;
+    const ctx = ctxRef.current;
+    if (!m || !ctx) return;
+    const r = m.tick();
+    if (r === "ok") {
+      renderDrawBuffer(ctx, m.drawCommands());
+      if (loopRef.current) rafRef.current = requestAnimationFrame(frameRef.current);
+    } else {
+      // Trapped: stop the loop and surface it. Paint whatever the last good
+      // frame produced (leave the canvas as-is) and wait for recover().
+      rafRef.current = 0;
+      setTrap(r);
+    }
+  };
+
+  const instantiate = useCallback(
+    (init) => {
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex);
+      if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
+      modRef.current = m;
+      return m;
+    },
+    [module, seed, globalIndex]
+  );
 
   useEffect(() => {
-    let alive = true;
-    let raf = 0;
-
+    aliveRef.current = true;
     (async () => {
       try {
         const vm = await loadVm(wasm);
-        if (!alive || !canvasRef.current) return;
-        const m = VaultModule.create(vm, module, seed, globalIndex);
-        if (initial) for (const [k, v] of Object.entries(initial)) m.set(k, v);
-        modRef.current = m;
-
-        const ctx = setupCanvas(canvasRef.current, width, height);
+        if (!aliveRef.current || !canvasRef.current) return;
+        vmRef.current = vm;
+        instantiate(initial);
+        ctxRef.current = setupCanvas(canvasRef.current, width, height);
+        setTrap(null);
         setReady(true);
-
-        const frame = () => {
-          if (!alive) return;
-          const r = m.tick();
-          if (r === "ok") renderDrawBuffer(ctx, m.drawCommands());
-          if (loop) raf = requestAnimationFrame(frame);
-        };
-        frame();
+        frameRef.current();
       } catch (e) {
-        if (alive) setError(e);
+        if (aliveRef.current) setError(e);
       }
     })();
 
     return () => {
-      alive = false;
-      if (raf) cancelAnimationFrame(raf);
+      aliveRef.current = false;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [module, seed]);
@@ -171,5 +242,20 @@ export function useVaultCanvas(logic, extra) {
     if (m) m.set(name, v);
   }, []);
 
-  return { ready, error, canvasRef, set, module: modRef };
+  const recover = useCallback(
+    (init) => {
+      if (!vmRef.current) return "no-module";
+      instantiate(init ?? initial);
+      setTrap(null);
+      // Restart the loop if it isn't already running.
+      if (aliveRef.current && !rafRef.current && loopRef.current) {
+        frameRef.current();
+      }
+      return "ok";
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [instantiate]
+  );
+
+  return { ready, error, trap, canvasRef, set, recover, module: modRef };
 }

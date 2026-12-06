@@ -40,11 +40,24 @@ const DRAW_FNS = {
   number: { tag: DRAW.NUMBER, argc: 4 }, // number(x, y, value, color)
 };
 
+/**
+ * A compile failure that points at the offending source. Beyond the message it
+ * carries `line`/`column` (1-based) and a `frame`: the source line with a caret
+ * under the column, so a developer sees *where* the subset was violated, not
+ * just that it was. `message` includes the frame when a position is known.
+ */
 export class CompileError extends Error {
-  constructor(msg, line) {
-    super(line ? `ts2vault: ${msg} (line ${line})` : `ts2vault: ${msg}`);
+  constructor(msg, pos) {
+    const loc = pos
+      ? ` (line ${pos.line}${pos.column != null ? `:${pos.column}` : ""})`
+      : "";
+    const frame = pos && pos.frame ? `\n\n${pos.frame}` : "";
+    super(`ts2vault: ${msg}${loc}${frame}`);
     this.name = "CompileError";
-    this.line = line;
+    this.reason = msg; // the message without location/frame decoration
+    this.line = pos ? pos.line : undefined;
+    this.column = pos ? pos.column : undefined;
+    this.frame = pos ? pos.frame : undefined;
   }
 }
 
@@ -68,10 +81,10 @@ export function compileSource(src) {
   const diags = sf.parseDiagnostics;
   if (diags && diags.length) {
     const d = diags[0];
-    const line = d.start != null ? lineOf(sf, d.start) : undefined;
+    const pos = d.start != null ? positionInfo(sf, d.start) : undefined;
     throw new CompileError(
       ts.flattenDiagnosticMessageText(d.messageText, "\n"),
-      line
+      pos
     );
   }
 
@@ -80,8 +93,25 @@ export function compileSource(src) {
   return { globals: b.globals, globalIndex: b.globalIndex, stmts: b.stmts };
 }
 
-function lineOf(sf, pos) {
-  return sf.getLineAndCharacterOfPosition(pos).line + 1;
+// Build a { line, column, frame } for a source offset. `frame` is the offending
+// source line plus a caret line pointing at the column, e.g.:
+//
+//     3 | hp = max(hp - atk, 0.5);
+//       |                     ^
+//
+function positionInfo(sf, pos) {
+  const { line, character } = sf.getLineAndCharacterOfPosition(pos);
+  const text = sf.getFullText();
+  const lineStart = sf.getPositionOfLineAndCharacter(line, 0);
+  let lineEnd = text.indexOf("\n", lineStart);
+  if (lineEnd === -1) lineEnd = text.length;
+  const srcLine = text.slice(lineStart, lineEnd).replace(/\t/g, " ");
+  const lineNo = line + 1;
+  const col = character + 1;
+  const gutter = `${lineNo} | `;
+  const pad = " ".repeat(gutter.length + character);
+  const frame = `${gutter}${srcLine}\n${pad}^`;
+  return { line: lineNo, column: col, frame };
 }
 
 class Builder {
@@ -94,7 +124,7 @@ class Builder {
   }
 
   err(node, msg) {
-    return new CompileError(msg, lineOf(this.sf, node.getStart(this.sf)));
+    return new CompileError(msg, positionInfo(this.sf, node.getStart(this.sf)));
   }
 
   run() {

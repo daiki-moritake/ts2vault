@@ -84,6 +84,16 @@ export function tick(): void {
 
 ビルド時に TypeScript Compiler API が AST を解析し、サブセット外の記述
 （`any`・union・浮動小数・ビット演算・未宣言変数など）は**ビルドエラー**になります。
+エラーは**行・列**と該当行の**キャレット付き抜粋**で、どこがダメかを指します:
+
+```text
+ts2vault: only integer literals are allowed (no floats) (line 4:22)
+
+4 |   hp = max(hp - atk, 0.5);
+                         ^
+```
+
+`CompileError` は `.line` / `.column` / `.reason` / `.frame` を持ちます。
 
 対応している言語機能:
 
@@ -160,6 +170,19 @@ const { state, tick, set } = useVault(logic, { initial: { hp: 50, atk: 20 } });
 // state.hp を表示、tick() で 1 ティック進める
 ```
 
+### trap からの回復
+
+VM が trap（`step-limit`・`div-by-zero` など）すると、両フックは `trap` に
+その名前をセットし、**それ以上ティックを進めません**（canvas 版は rAF ループを
+停止）。`recover(initial?)` が同じモジュールから**新しい VM を作り直して**状態を
+再シードし、trap を解除してループを再開します。本番で VM が無言で固まるのを防ぎ、
+「ゲームオーバー → リスタート」を実装できます:
+
+```jsx
+const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height, initial });
+// {trap && <Overlay onRestart={() => recover(initial)}>VM trap: {trap}</Overlay>}
+```
+
 ## ロードマップ
 
 - [x] M1: 独自 VM（スタックマシン）/ 暗号化バイトコード / 最小コンパイラ / React デモ
@@ -173,7 +196,8 @@ const { state, tick, set } = useVault(logic, { initial: { hp: 50, atk: 20 } });
       平坦化・偽制御フロー・命令置換）。OLLVM フォーク非依存。`tools/` 参照。
 - [x] M4: DX — `@ts2vault/vite` 独立パッケージ化（wasm 自動配信・難読化 wasm 差し替え・
       `rotateSeed` 運用・HMR）、`useVault(logic)` へ API 簡素化
-- [ ] M4: trap のアプリ回復 + 行・列つきコンパイルエラー診断
+- [x] M4: 信頼性 — trap のアプリ回復（`trap` / `recover()`）+ 行・列・キャレットつき
+      コンパイルエラー診断（`CompileError.line/column/reason/frame`）
 - [ ] M4: 固定長配列 `let board: i32[N];`
 - [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 

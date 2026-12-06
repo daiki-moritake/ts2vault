@@ -65,6 +65,49 @@ test("if/else branch runs in the real VM", async () => {
   assert.equal(m.get("dead"), 1);
 });
 
+test("a trapped VM recovers by re-creating from the same module", async () => {
+  // Division by a zeroable slot lets us force a div-by-zero trap on demand.
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void { a = a / b; }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+
+  // 1. Force a trap.
+  let m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("a", 10).set("b", 0);
+  assert.equal(m.tick(), "div-by-zero", "b=0 traps");
+
+  // 2. Recover: re-create from the SAME loaded wasm + module. The VM's d()
+  //    entry rebuilds with zeroed state, so this is a clean reset (this is the
+  //    primitive useVault().recover() is built on — no wasm re-instantiate).
+  m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("a", 10).set("b", 2);
+  assert.equal(m.tick(), "ok", "recovered VM ticks cleanly");
+  assert.equal(m.get("a"), 5, "state is correct after recovery");
+});
+
+test("step-limit traps rather than hanging, and recovers", async () => {
+  // An unbounded loop: while(1) with no exit. The VM's STEP_LIMIT must trap it.
+  const src = `
+    let x: i32;
+    export function tick(): void { while (1) { x = x + 1; } }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.tick(), "step-limit", "runaway loop traps, does not hang");
+
+  // A fresh instance with benign logic recovers.
+  const safe = compile(`let x: i32;\nexport function tick(): void { x = x + 1; }`);
+  const m2 = VaultModule.create(vm, safe.module, safe.seed, safe.globalIndex);
+  m2.set("x", 0);
+  assert.equal(m2.tick(), "ok");
+  assert.equal(m2.get("x"), 1);
+});
+
 test("wrong seed fails to load (crypto is load-bearing)", async () => {
   const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
   const { module, seed, globalIndex } = compile(src, { seed: 1 });

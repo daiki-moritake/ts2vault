@@ -190,3 +190,49 @@ test("rejects a syntax error", () => {
     CompileError
   );
 });
+
+test("CompileError carries line, column, reason, and a caret frame", () => {
+  const src = [
+    "let hp: i32;",
+    "let atk: i32;",
+    "export function tick(): void {",
+    "  hp = max(hp - atk, 0.5);",
+    "}",
+  ].join("\n");
+  try {
+    compile(src);
+    assert.fail("expected a CompileError");
+  } catch (e) {
+    assert.ok(e instanceof CompileError);
+    assert.equal(e.line, 4, "points at the offending line");
+    assert.equal(typeof e.column, "number");
+    assert.equal(e.reason, "only integer literals are allowed (no floats)");
+    // The frame shows the source line (with a "N | " gutter) and a caret line.
+    assert.ok(
+      e.frame.includes("4 |   hp = max(hp - atk, 0.5);"),
+      `frame should contain the gutter + source line, got: ${e.frame}`
+    );
+    assert.match(e.frame, /\^/);
+    // The caret sits under the float literal (its column), not column 1.
+    const caretLine = e.frame.split("\n")[1];
+    assert.ok(caretLine.indexOf("^") > 5, "caret is indented to the column");
+    // The full message includes location + frame.
+    assert.match(e.message, /line 4:/);
+    assert.match(e.message, /\^/);
+  }
+});
+
+test("diagnostics point at an undeclared identifier mid-line", () => {
+  const src = "let hp: i32;\nexport function tick(): void {\n  hp = hp - missing;\n}";
+  try {
+    compile(src);
+    assert.fail("expected a CompileError");
+  } catch (e) {
+    assert.equal(e.line, 3);
+    assert.equal(e.reason, "unknown state 'missing'");
+    // caret under `missing`
+    const [, caret] = e.frame.split("\n");
+    const srcLine = e.frame.split("\n")[0];
+    assert.equal(caret.indexOf("^"), srcLine.indexOf("missing"));
+  }
+});

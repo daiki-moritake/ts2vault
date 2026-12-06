@@ -26,7 +26,9 @@ const START = {
 export default function App() {
   // The whole `logic` object is passed straight through; wasm/seed/globalIndex
   // are wired by the plugin + hook. Only per-view extras are spelled out here.
-  const { ready, error, canvasRef, set } = useVaultCanvas(logic, {
+  // `trap` is null unless the VM traps (e.g. step-limit); `recover` rebuilds a
+  // fresh VM and restarts the render loop.
+  const { ready, error, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
     width: W,
     height: H,
     initial: START,
@@ -41,7 +43,10 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [set]);
 
-  const reset = () => { for (const [k, v] of Object.entries(START)) set(k, v); };
+  const reset = () => {
+    // recover rebuilds a clean VM and reseeds; it also clears any trap.
+    recover(START);
+  };
 
   return (
     <div style={shell}>
@@ -55,6 +60,11 @@ export default function App() {
         </p>
 
         {error && <p style={{ color: "#f87171" }}>load error: {String(error.message)}</p>}
+        {trap && (
+          <p style={{ color: "#fbbf24", fontSize: 12, margin: "0 0 8px" }}>
+            VM trap: <b>{trap}</b> — ループ停止。Reset で復帰します。
+          </p>
+        )}
 
         <canvas
           ref={canvasRef}
