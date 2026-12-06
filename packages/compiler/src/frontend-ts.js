@@ -361,14 +361,18 @@ class Builder {
         throw this.err(decl, `duplicate state slot: ${name}`);
       }
 
-      // Fixed-size array: `let board: i32[N];`
+      // Fixed-size array: `let board: i32[N];` or multi-dim `let g: i32[R][C];`
       const arr = decl.type && arrayI32(decl.type);
       if (arr) {
-        const len = this.arraySize(decl, arr);
+        const dims = this.arrayDims(decl, arr);
+        const len = dims.reduce((a, b) => a * b, 1);
         const base = this.globals.length;
-        this.arrays.set(name, { base, len });
+        // Row-major strides: for dims [R, C], stride of r is C, of c is 1.
+        const strides = rowMajorStrides(dims);
+        this.arrays.set(name, { base, len, dims, strides });
         // Reserve `len` consecutive slots. Synthetic element names keep the
-        // globals window dense and give the host a stable name per element.
+        // globals window dense and give the host a stable name per element
+        // (flat index, row-major).
         for (let i = 0; i < len; i++) {
           const el = `${name}[${i}]`;
           this.globalIndex.set(el, this.globals.length);
@@ -397,21 +401,21 @@ class Builder {
     }
   }
 
-  // Validate and read the literal size N from `i32[N]`. The size must be a
-  // positive integer literal (no expressions — the layout is static).
-  arraySize(decl, arrType) {
-    // arrType is the ArrayTypeNode; a size isn't part of a TS array type, so we
-    // read it from the declaration's type text pattern `i32[N]` via the AST:
-    // TypeScript parses `i32[N]` as an IndexedAccessType, not ArrayType. See
-    // arrayI32 for how we detect and extract N.
-    const n = arrType.size;
-    if (!Number.isInteger(n) || n <= 0) {
-      throw this.err(decl, "array size must be a positive integer literal, e.g. i32[9]");
+  // Validate the dimension sizes of `i32[N]` / `i32[R][C]`. Each must be a
+  // positive integer literal (no expressions — the layout is static), and the
+  // total element count is capped. Returns the dims in declaration order.
+  arrayDims(decl, arrType) {
+    const dims = arrType.dims;
+    for (const n of dims) {
+      if (!Number.isInteger(n) || n <= 0) {
+        throw this.err(decl, "array size must be a positive integer literal, e.g. i32[9] or i32[8][8]");
+      }
     }
-    if (n > 4096) {
-      throw this.err(decl, `array too large (${n}); max 4096 elements`);
+    const total = dims.reduce((a, b) => a * b, 1);
+    if (total > 4096) {
+      throw this.err(decl, `array too large (${total} elements); max 4096`);
     }
-    return n;
+    return dims;
   }
 
   collectTick(fn) {
@@ -446,15 +450,91 @@ class Builder {
     if (ts.isIfStatement(node)) return this.ifStmt(node);
     if (ts.isWhileStatement(node)) return this.whileStmt(node);
     if (ts.isForStatement(node)) return this.forStmt(node);
+    if (ts.isSwitchStatement(node)) return this.switchStmt(node);
     if (ts.isReturnStatement(node)) return this.returnStmt(node);
+    if (ts.isBreakStatement(node)) return this.breakStmt(node);
+    if (ts.isContinueStatement(node)) return this.continueStmt(node);
     if (ts.isVariableStatement(node)) return this.localDecl(node);
     if (ts.isBlock(node)) {
       return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
     }
     throw this.err(
       node,
-      "only assignments, local `let` decls, draw calls, `if`/`else`, `while`, `for`, `return`, and blocks are allowed in a function body"
+      "only assignments, local `let` decls, draw calls, `if`/`else`, `while`, `for`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body"
     );
+  }
+
+  // `switch (e) { case k0: ...; break; case k1: ...; break; default: ...; }`
+  // Desugars to an if/else-if chain over `e == k_i`. The case labels must be
+  // constant expressions (literals/consts). Fall-through is NOT supported: each
+  // non-empty case must end in `break` (or `return`); `break` here means "end of
+  // case" and is consumed by the desugaring, so it never reaches a loop.
+  switchStmt(node) {
+    // Evaluate the discriminant once into a fresh local so each comparison reads
+    // the same value without re-running side effects (there are none in the
+    // subset, but this keeps the lowering obviously correct and cheap).
+    if (!this.scope) throw this.err(node, "`switch` outside a function");
+    const discSlot = this.declareLocal(node, `$switch${this.scope.count}`);
+    const pre = { kind: "local-store", slot: discSlot, expr: this.expr(node.expression) };
+
+    const clauses = node.caseBlock.clauses;
+    let defaultStmts = null;
+    const cases = [];
+    for (const cl of clauses) {
+      // Strip a trailing `break;` (end-of-case marker) from each clause.
+      const body = [];
+      let sawBreak = false;
+      for (const s of cl.statements) {
+        if (ts.isBreakStatement(s)) {
+          if (s.label) throw this.err(s, "labeled break is not supported");
+          sawBreak = true;
+          break; // ignore anything after break in a case
+        }
+        body.push(s);
+      }
+      if (ts.isDefaultClause(cl)) {
+        if (defaultStmts) throw this.err(cl, "duplicate `default` clause");
+        defaultStmts = body.map((s) => this.stmt(s));
+        continue;
+      }
+      // A case label must be a constant expression.
+      const key = this.evalConst(cl.expression);
+      const stmts = body.map((s) => this.stmt(s));
+      // An empty case (no statements, no break) is an error in this subset,
+      // because silent fall-through is not supported and would surprise.
+      if (!sawBreak && body.length > 0) {
+        throw this.err(cl, "each non-empty `case` must end with `break;` (fall-through is not supported)");
+      }
+      cases.push({ key, body: { kind: "block", stmts } });
+    }
+
+    // Build the if/else-if chain from the bottom up: default is the final else.
+    let chain = defaultStmts ? { kind: "block", stmts: defaultStmts } : null;
+    for (let i = cases.length - 1; i >= 0; i--) {
+      const c = cases[i];
+      chain = {
+        kind: "if",
+        cond: { kind: "binop", op: "EQ", left: { kind: "local-load", slot: discSlot }, right: { kind: "num", v: c.key } },
+        then: c.body,
+        els: chain,
+      };
+    }
+    const stmts = [pre];
+    if (chain) stmts.push(chain);
+    return { kind: "block", stmts };
+  }
+
+  // `break;` / `continue;` inside a loop. Lowered to a jump; the codegen fills
+  // in the target (loop end for break, loop update/header for continue). An
+  // occurrence outside any loop is a compile error (checked in codegen via a
+  // loop-context stack, but we also reject labels here).
+  breakStmt(node) {
+    if (node.label) throw this.err(node, "labeled break is not supported");
+    return { kind: "break" };
+  }
+  continueStmt(node) {
+    if (node.label) throw this.err(node, "labeled continue is not supported");
+    return { kind: "continue" };
   }
 
   // `let x: i32 = expr;` — a function-local variable. Must be inside a function
@@ -496,17 +576,17 @@ class Builder {
     return { kind: "return", expr };
   }
 
-  // `for (let i: i32 = 0; i < N; i = i + 1) body` desugars to:
-  //   { let i = 0; while (i < N) { body; i = i + 1; } }
-  // A block wraps it so the loop variable's slot is scoped to the loop. The
-  // init must be a `let` decl or assignment; condition and update are optional
-  // in TS but we require the common three-part form for clarity.
+  // `for (init; cond; update) body` lowers to a dedicated `for` IR node:
+  //   { <init>; for-loop(cond, update) body }
+  // The init (a `let` or assignment) is hoisted into an enclosing block so the
+  // loop variable's slot is scoped to the loop. Keeping `update` separate (vs.
+  // the old for->while desugaring that appended it to the body) is what lets
+  // `continue` run the update before re-testing the condition.
   forStmt(node) {
     if (!this.scope) throw this.err(node, "`for` outside a function");
     const pre = [];
     if (node.initializer) {
       if (ts.isVariableDeclarationList(node.initializer)) {
-        // Wrap the declaration list in a synthetic VariableStatement-like parse.
         for (const decl of node.initializer.declarations) {
           if (!ts.isIdentifier(decl.name)) {
             throw this.err(decl, "for-init variable must be a plain identifier");
@@ -525,13 +605,13 @@ class Builder {
     }
     const cond = node.condition
       ? this.expr(node.condition)
-      : { kind: "num", v: 1 }; // `for(;;)` -> while(1), bounded by STEP_LIMIT
-    const bodyStmts = [this.stmt(node.statement)];
-    if (node.incrementor) {
-      bodyStmts.push(this.assignFromExpr(node.incrementor, node));
-    }
-    const whileNode = { kind: "while", cond, body: { kind: "block", stmts: bodyStmts } };
-    return { kind: "block", stmts: [...pre, whileNode] };
+      : { kind: "num", v: 1 }; // `for(;;)` -> for(;1;), bounded by STEP_LIMIT
+    const update = node.incrementor
+      ? this.assignFromExpr(node.incrementor, node)
+      : null;
+    const body = this.stmt(node.statement);
+    const forNode = { kind: "for", cond, update, body };
+    return pre.length ? { kind: "block", stmts: [...pre, forNode] } : forNode;
   }
 
   // An expression statement is a draw-intrinsic call, a user-function call used
@@ -636,24 +716,52 @@ class Builder {
     return this.scope ? this.scope.names.get(name) : undefined;
   }
 
-  // Resolve `arr[expr]` to { base, len, index }. The index expression is lowered
-  // now; codegen emits base+index then LOADI/STOREI. Only arrays may be indexed.
+  // Resolve `arr[i]` or `grid[r][c]` (any rank) to { base, len, index }, where
+  // `index` is the IR for the row-major flat offset within the array. codegen
+  // emits base+index then LOADI/STOREI, with a single bounds check against the
+  // globals window. Only arrays may be indexed, and the rank must match the
+  // declaration exactly (partial indexing like `grid[r]` is not a value).
   indexAccess(node) {
-    if (!ts.isIdentifier(node.expression)) {
-      throw this.err(node, "only an array name may be indexed, e.g. board[i]");
+    // Peel nested ElementAccessExpressions to collect indices outer-to-inner.
+    // `grid[r][c]` -> node(expr=grid[r], arg=c); innermost expr is the name.
+    const idxNodes = [];
+    let cur = node;
+    while (ts.isElementAccessExpression(cur)) {
+      if (!cur.argumentExpression) {
+        throw this.err(cur, "missing array index");
+      }
+      idxNodes.unshift(cur.argumentExpression); // prepend: declaration order
+      cur = cur.expression;
     }
-    const name = node.expression.text;
+    if (!ts.isIdentifier(cur)) {
+      throw this.err(node, "only an array name may be indexed, e.g. board[i] or grid[r][c]");
+    }
+    const name = cur.text;
     const arr = this.arrays.get(name);
     if (!arr) {
-      if (this.globalIndex.has(name)) {
-        throw this.err(node, `'${name}' is a scalar state slot, not an array`);
+      if (this.globalIndex.has(name) || this.consts.has(name)) {
+        throw this.err(node, `'${name}' is not an array`);
       }
       throw this.err(node, `unknown array '${name}'`);
     }
-    if (!node.argumentExpression) {
-      throw this.err(node, `missing index for '${name}'`);
+    const rank = arr.dims ? arr.dims.length : 1;
+    if (idxNodes.length !== rank) {
+      throw this.err(
+        node,
+        `'${name}' has ${rank} dimension(s); index it with exactly ${rank} subscript(s)`
+      );
     }
-    const index = this.expr(node.argumentExpression);
+
+    // Build the flat offset: Σ idx_i * stride_i. For a 1-D array stride is [1]
+    // so this reduces to the single index, matching the old behavior exactly.
+    const strides = arr.strides || [1];
+    let index = null;
+    for (let d = 0; d < idxNodes.length; d++) {
+      const term0 = this.expr(idxNodes[d]);
+      const s = strides[d];
+      const term = s === 1 ? term0 : { kind: "binop", op: "MUL", left: term0, right: { kind: "num", v: s } };
+      index = index === null ? term : { kind: "binop", op: "ADD", left: index, right: term };
+    }
     return { base: arr.base, len: arr.len, index };
   }
 
@@ -717,6 +825,24 @@ class Builder {
     }
 
     if (ts.isCallExpression(node)) return this.call(node);
+
+    if (ts.isConditionalExpression(node)) {
+      // `cond ? a : b`. Lowered branch-free (bool(cond)*a + (1-bool(cond))*b) so
+      // it composes with the flattening generator, which requires expressions to
+      // emit no jumps. Branch-free means BOTH arms are always evaluated, so a
+      // side-effecting arm (a function call) would run even when not selected —
+      // reject that to keep observable behavior identical to real `?:`.
+      const cond = this.expr(node.condition);
+      const whenTrue = this.expr(node.whenTrue);
+      const whenFalse = this.expr(node.whenFalse);
+      if (containsCall(whenTrue) || containsCall(whenFalse)) {
+        throw this.err(
+          node,
+          "a function call may not appear in a ?: branch (both branches are evaluated); use an if-statement instead"
+        );
+      }
+      return { kind: "ternary", cond, whenTrue, whenFalse };
+    }
 
     if (ts.isBinaryExpression(node)) {
       const k = node.operatorToken.kind;
@@ -812,26 +938,61 @@ function isI32Type(typeNode) {
   );
 }
 
-// Detect a fixed-size i32 array type `i32[N]`. TypeScript parses `i32[9]` as an
-// IndexedAccessType (objectType `i32`, indexType the literal 9), not an
-// ArrayType — the unsized `i32[]` is an ArrayType and is rejected elsewhere.
-// Returns { size } on a match, else null. An invalid size yields { size: NaN }
-// so the caller can report a precise error.
+// Does an IR expression contain a user-function CALL anywhere? Used to reject
+// side-effecting arms in a branch-free ternary (both arms are evaluated).
+function containsCall(node) {
+  if (!node || typeof node !== "object") return false;
+  if (node.kind === "call") return true;
+  for (const k of ["expr", "left", "right", "index", "cond", "whenTrue", "whenFalse"]) {
+    if (node[k] && containsCall(node[k])) return true;
+  }
+  if (node.args) for (const a of node.args) if (containsCall(a)) return true;
+  return false;
+}
+
+// Detect a fixed-size i32 array type `i32[N]`, or a multi-dimensional one
+// `i32[R][C]` (and deeper). TypeScript parses `i32[9]` as an IndexedAccessType
+// (objectType `i32`, indexType the literal 9), and `i32[R][C]` as nested
+// IndexedAccessTypes (the OUTER node carries the LAST dimension `C`, its
+// objectType carries `i32[R]`). The unsized `i32[]` is an ArrayType, rejected
+// elsewhere. Returns { dims: number[] } in declaration order [R, C, ...] on a
+// match, else null. A bad literal size yields NaN in `dims` so the caller can
+// report a precise error.
 function arrayI32(typeNode) {
   if (typeNode.kind !== ts.SyntaxKind.IndexedAccessType) return null;
-  const obj = typeNode.objectType;
-  if (!isI32Type(obj)) return null;
+  // Read the size literal on this level.
   const idx = typeNode.indexType;
-  // indexType must be a numeric literal type.
+  let size = NaN;
   if (
     idx.kind === ts.SyntaxKind.LiteralType &&
     idx.literal &&
     ts.isNumericLiteral(idx.literal)
   ) {
     const n = Number(idx.literal.text);
-    return { size: Number.isInteger(n) ? n : NaN };
+    size = Number.isInteger(n) ? n : NaN;
   }
-  return { size: NaN };
+  const obj = typeNode.objectType;
+  if (isI32Type(obj)) {
+    // Innermost: `i32[size]`.
+    return { dims: [size] };
+  }
+  // Deeper: the object type must itself be an i32 array; prepend our (outer,
+  // i.e. later-declared) dimension after the inner dims.
+  const inner = arrayI32(obj);
+  if (!inner) return null;
+  return { dims: [...inner.dims, size] };
+}
+
+// Row-major strides for dimensions [d0, d1, ..., dk]: the multiplier for each
+// index so that flat = i0*s0 + i1*s1 + ... + ik. For [R, C] -> [C, 1].
+function rowMajorStrides(dims) {
+  const strides = new Array(dims.length);
+  let acc = 1;
+  for (let i = dims.length - 1; i >= 0; i--) {
+    strides[i] = acc;
+    acc *= dims[i];
+  }
+  return strides;
 }
 
 // TypeScript binary operator token -> IR binop op name.

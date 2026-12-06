@@ -301,6 +301,12 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       **`else if` 多段分岐**、**トップレベル `const`**（定数式をコンパイル時に畳み込み、
       実行時スロット消費ゼロ）。v5 header。Breakout デモを新機能で書き直し、平坦/直線・
       実ブラウザ・Rust 単体で JS と完全一致する挙動を検証
+- [x] M11: さらなる言語拡張（**VM 命令追加なし**）— **三項 `?:`**（分岐フリー脱糖
+      `b + bool(c)*(a-b)`、両辺純粋に限る）、**`switch`/`case`**（定数ラベル・`break`
+      必須・フォールスルー非対応、if/else へ脱糖）、**`break`/`continue`**（最内ループ
+      対象。`for` の `continue` は更新式を実行してから条件へ）、**多次元配列 `i32[R][C]`**
+      （row-major の平坦オフセット `base+r*C+c`、次元数一致チェック）。Breakout のレンガ
+      盤面を 2 次元配列＋`break`/`continue`＋入れ子ループで書き直し、両コード生成器で検証
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

@@ -200,6 +200,43 @@ test("else-if chains compile", () => {
   assert.ok(module.length > 0);
 });
 
+test("switch: a case without break is rejected (no fall-through)", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let x: i32;\nlet y: i32;\nexport function tick(): void { switch (x) { case 0: y = 1; case 1: y = 2; break; } }`
+      ),
+    /must end with `break`|fall-through/
+  );
+});
+
+test("switch: a non-constant case label is rejected", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let x: i32;\nlet k: i32;\nexport function tick(): void { switch (x) { case k: x = 1; break; } }`
+      ),
+    /not a constant|constant expression/
+  );
+});
+
+test("ternary: a function call in a branch is rejected", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32;\nfunction f(): i32 { return 1; }\nexport function tick(): void { a = a > 0 ? f() : 0; }`
+      ),
+    /function call may not appear in a \?: branch/
+  );
+});
+
+test("break outside a loop is a compile error", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { break; }`),
+    /break.*outside a loop/
+  );
+});
+
 test("const: duplicate const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nconst A: i32 = 2;\nexport function tick(): void {}`),
@@ -374,7 +411,17 @@ test("rejects indexing a scalar", () => {
       compile(
         `let x: i32;\nlet y: i32;\nexport function tick(): void { y = x[0]; }`
       ),
-    /scalar state slot, not an array/
+    /not an array/
+  );
+});
+
+test("rejects wrong-rank indexing of a multi-dim array", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let g: i32[3][4];\nlet y: i32;\nexport function tick(): void { y = g[1]; }`
+      ),
+    /2 dimension\(s\); index it with exactly 2/
   );
 });
 
