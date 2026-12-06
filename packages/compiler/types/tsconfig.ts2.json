@@ -1,0 +1,15 @@
+{
+  "//": "Editor support for .ts2 files. Extend this from your project's tsconfig/jsconfig, or copy the relevant bits. It makes an editor treat .ts2 as TypeScript and load the ts2vault ambient types (i32, min/max, clear/rect/number). It is NOT a build config — .ts2 is compiled by @ts2vault/compiler, not tsc.",
+  "//strictNullChecks": "Off on purpose: state slots (`let hp: i32;`) are assigned by the HOST at runtime, not in the source, so TS's definite-assignment analysis would wrongly flag every read as 'used before assigned'. Arity/unknown-name/type checks still apply.",
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "strictNullChecks": false,
+    "noEmit": true,
+    "allowJs": true,
+    "types": ["@ts2vault/compiler/ts2"]
+  },
+  "include": ["**/*.ts2"]
+}

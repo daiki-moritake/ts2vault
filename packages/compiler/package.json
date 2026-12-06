@@ -5,8 +5,14 @@
   "type": "module",
   "main": "src/index.js",
   "exports": {
-    ".": "./src/index.js"
+    ".": "./src/index.js",
+    "./ts2": "./types/ts2.d.ts",
+    "./tsconfig.ts2.json": "./types/tsconfig.ts2.json"
   },
+  "files": [
+    "src",
+    "types"
+  ],
   "scripts": {
     "test": "node --test"
   },
