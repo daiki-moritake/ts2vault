@@ -7,15 +7,18 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 すべて暗号化された独自命令セットの中で動きます。開発者ツールで見えるのは
 「`<canvas>` または最小 DOM」と「線形メモリ上の謎の数値配列」だけです。
 
-> ステータス: **M1（動く最小核）完了**。TS フルサブセット対応・オペコード多態化・
-> `<canvas>` ドライバ・OLLVM 統合はロードマップ参照。
+> ステータス: **M1–M3 実装済み**（独自 VM・オペコード多態化・TS Compiler API
+> 前段・`<canvas>` ドライバ・ディスパッチ難読化・バイトコード平坦化・言語機能拡充・
+> 自前 LLVM パスによるインタプリタ IR 難読化）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
 1. **Wasm の壁** — `.wasm` を逆コンパイルしても見えるのは「独自 VM の
    インタプリタ」だけ。ゲームロジックは命令として現れません。さらにディスパッチは
    **実行時に構築した関数ポインタテーブル経由の `call_indirect`**（並びは seed 依存）
-   に難読化してあり、命令キーの `br_table` は現れません。
+   に難読化してあり、命令キーの `br_table` は現れません。加えて、インタプリタ自体の
+   LLVM IR を**自前の LLVM パスプラグイン**（制御フロー平坦化・偽制御フロー・命令置換）
+   で難読化し、実装の制御構造も読めなくしています（OLLVM フォーク非依存・`tools/`）。
 2. **独自命令セットの壁** — ロジックは暗号化された独自バイトコードとして
    線形メモリに展開され、自作 VM が解釈します。命令エンコードは公開されず、
    解析者はまず命令セットを復元しなければなりません（Denuvo / TrustSig の
@@ -36,6 +39,7 @@ crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対�
 packages/compiler/      TS Compiler API で TSサブセット → 独自バイトコード（+ 多態化 + 暗号化）
 packages/runtime/       Wasm ロード / 線形メモリ境界 / React フック
 examples/demo-react/    Vite + React 動作デモ（バトル）
+tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
 docs/                   architecture.md, bytecode.md
 ```
 
@@ -54,6 +58,11 @@ cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
 
 # 3. デモ
 cd examples/demo-react && npm install && npm run dev
+
+# 4.（任意）インタプリタを IR 段階で難読化した VM をビルド
+#    自前 LLVM パスプラグインを Docker で適用（詳細は tools/README.md）
+docker build --platform=linux/arm64 -t ts2vault-obf -f tools/docker/Dockerfile .
+docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 ```
 
 ## 使い方（最小）
@@ -137,8 +146,9 @@ const { state, tick, set } = useVault({
 - [x] M3: インタプリタのディスパッチ難読化（実行時順列の `call_indirect`）
 - [x] M3: バイトコードの制御フロー平坦化（CFG → ディスパッチャ、seed シャッフル）
 - [x] M3: 言語機能拡充（`&&` `||` `!`・`while`・複合代入）— VM 命令追加なし
+- [x] M3: インタプリタの IR 段階難読化（**自前** LLVM パスプラグイン：制御フロー
+      平坦化・偽制御フロー・命令置換）。OLLVM フォーク非依存。`tools/` 参照。
 - [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
-- [ ] M3: LLVM IR 経路 + OLLVM / Tigress でインタプリタの制御フロー平坦化
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 

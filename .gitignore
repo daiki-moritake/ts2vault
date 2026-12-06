@@ -11,6 +11,10 @@ npm-debug.log*
 # Build artifacts (reproducible; copied/generated from the crate build)
 examples/demo-react/src/ts2vault_vm.wasm
 
+# LLVM obfuscation-plugin build output (CMake/Ninja; reproducible via Docker)
+build/
+tools/obfuscator-pass/build/
+
 # Editor / OS
 .DS_Store
 .vscode/
