@@ -33,7 +33,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       # The e2e suite loads this artifact from disk; build it before any JS test.
       - name: Build VM to wasm32
@@ -54,4 +54,4 @@ jobs:
 
       - name: End-to-end tests (real wasm)
         working-directory: packages/runtime
-        run: node --test "test/**/*.test.js"
+        run: npm test

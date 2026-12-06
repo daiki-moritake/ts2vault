@@ -49,8 +49,8 @@ cargo build --release --target wasm32-unknown-unknown \
 
 # 2. テスト（VM / コンパイラ / E2E）
 cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
-node --test "packages/compiler/test/**/*.test.js"
-node --test "packages/runtime/test/**/*.test.js"   # 実 wasm を読み込む E2E
+( cd packages/compiler && npm install && npm test )
+( cd packages/runtime && npm test )   # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
 
 # 3. デモ
 cd examples/demo-react && npm install && npm run dev
