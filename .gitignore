@@ -15,6 +15,11 @@ npm-debug.log*
 # Per-build seed ledger written by the plugin's rotateSeed option.
 ts2vault-build-manifest.json
 
+# Playwright (browser e2e) artifacts
+test-results/
+playwright-report/
+.playwright/
+
 # LLVM obfuscation-plugin build output (CMake/Ninja; reproducible via Docker)
 build/
 tools/obfuscator-pass/build/

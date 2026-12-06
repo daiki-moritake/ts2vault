@@ -208,6 +208,8 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
 - [x] M4: 改ざん検知 — バイトコードに自己検証ダイジェストを埋め込み、ロード時に照合
       （パッチ＝復号して命令を書き換える攻撃を `bad-digest` trap で阻止。v3 header）
 - [x] M4: CI — 難読化ビルドの週次＋手動検証（arm64・プラグイン→難読化 wasm→E2E）
+- [x] M4: 実ブラウザ E2E（Playwright/headless Chromium）— canvas 描画・wasm
+      ロード・入力駆動を本番バンドルで検証、通常 CI に組込み
 - [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
