@@ -162,6 +162,7 @@ impl Vm {
             h_eq, h_ne, h_lt, h_le, h_gt, h_ge, h_not,
             h_jmp, h_jz, h_jnz, h_emit, h_loadi, h_storei,
             h_loadl, h_storel, h_call, h_ret,
+            h_band, h_bor, h_bxor, h_shl, h_shr, h_ushr,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -466,6 +467,16 @@ binop!(h_le, |a, b| (a <= b) as i32);
 binop!(h_gt, |a, b| (a > b) as i32);
 binop!(h_ge, |a, b| (a >= b) as i32);
 
+// Bitwise. Shift counts are masked to 5 bits (& 31) so a count in 0..=31 is
+// always in range for a 32-bit shift — matching JS's `a << (b & 31)` and
+// avoiding Rust's overflow panic / UB on an out-of-range shift.
+binop!(h_band, |a, b| a & b);
+binop!(h_bor, |a, b| a | b);
+binop!(h_bxor, |a, b| a ^ b);
+binop!(h_shl, |a, b| a.wrapping_shl((b & 31) as u32));
+binop!(h_shr, |a, b| a.wrapping_shr((b & 31) as u32)); // arithmetic (i32)
+binop!(h_ushr, |a, b| ((a as u32).wrapping_shr((b & 31) as u32)) as i32); // logical
+
 fn h_div(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let b = vm.pop()?;
     let a = vm.pop()?;
@@ -609,6 +620,51 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::DivByZero);
+    }
+
+    #[test]
+    fn bitwise_ops_match_reference_semantics() {
+        // For each op, push (a, b), apply, store to global[0], and check the
+        // result against Rust's own operators — including the arithmetic (Shr)
+        // vs logical (UShr) distinction on a negative value.
+        let l = OpLayout::derive(TEST_SEED);
+        let a: i32 = -1000003;
+        let cases: &[(Op, i32, i32)] = &[
+            (Op::BAnd, 0xFF, a & 0xFF),
+            (Op::BOr, 0x100, a | 0x100),
+            (Op::BXor, 0x0F, a ^ 0x0F),
+            (Op::Shl, 3, a.wrapping_shl(3)),
+            (Op::Shr, 4, a >> 4),
+            (Op::UShr, 4, ((a as u32) >> 4) as i32),
+        ];
+        for &(bop, rhs, want) in cases {
+            let mut code = Vec::new();
+            code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
+            code.push(b(&l, Op::PushI)); emit_i32(&mut code, rhs);
+            code.push(b(&l, bop));
+            code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+            code.push(b(&l, Op::Halt));
+            let m = Module::parse(&module_bytes(1, code)).unwrap();
+            let mut vm = Vm::new(m);
+            vm.tick().unwrap();
+            assert_eq!(vm.get_global(0), want, "op {bop:?} with rhs {rhs}");
+        }
+    }
+
+    #[test]
+    fn shift_count_is_masked_to_five_bits() {
+        // A shift count >= 32 must not panic (Rust would) — the VM masks & 31.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 1);
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 33); // 33 & 31 == 1
+        code.push(b(&l, Op::Shl));
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), 1 << 1);
     }
 
     #[test]

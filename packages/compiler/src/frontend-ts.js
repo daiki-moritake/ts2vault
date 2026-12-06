@@ -147,6 +147,11 @@ class Builder {
     // consecutive slots in the globals window starting at `base`; element
     // access compiles to base+index indexed load/store (LOADI/STOREI).
     this.arrays = new Map();
+    // Module-level compile-time constants: name -> i32 value. A reference to a
+    // const inlines its value (no runtime slot), so consts are free. Declared
+    // with `const`, initialized by a constant expression over literals and
+    // earlier consts.
+    this.consts = new Map();
     this.stmts = []; // tick() body
     this.tickLocals = 0; // local slot count used by tick()
     this.tickSeen = false;
@@ -165,9 +170,15 @@ class Builder {
   }
 
   run() {
-    // Pass 1: collect all top-level state declarations (any order).
+    // Pass 0: collect top-level `const` declarations, in source order, so a
+    // const initializer may reference earlier consts. Consts are compile-time
+    // values (inlined at use), not runtime slots.
     for (const st of this.sf.statements) {
-      if (ts.isVariableStatement(st)) this.collectState(st);
+      if (ts.isVariableStatement(st) && this.isConst(st)) this.collectConst(st);
+    }
+    // Pass 1: collect all top-level `let` state declarations (any order).
+    for (const st of this.sf.statements) {
+      if (ts.isVariableStatement(st) && !this.isConst(st)) this.collectState(st);
     }
     // Pass 2: collect function signatures (names + arities), so a body can call
     // a function declared further down. `tick` is the entry, not a callable.
@@ -222,13 +233,17 @@ class Builder {
         throw this.err(p, "rest parameters are not supported");
       }
     }
-    if (!fn.type || fn.type.kind === ts.SyntaxKind.VoidKeyword) {
-      throw this.err(fn, `function '${name}' must declare an i32 return type (e.g. ): i32)`);
+    // Return type must be either `i32` (a value function) or `void` (a
+    // side-effect function, callable only as a statement). An absent type is
+    // ambiguous and rejected so the intent is always explicit in the source.
+    if (!fn.type) {
+      throw this.err(fn, `function '${name}' must declare a return type: ): i32 or ): void`);
     }
-    if (!isI32Type(fn.type)) {
-      throw this.err(fn.type, `function '${name}' must return i32`);
+    const isVoid = fn.type.kind === ts.SyntaxKind.VoidKeyword;
+    if (!isVoid && !isI32Type(fn.type)) {
+      throw this.err(fn.type, `function '${name}' must return i32 or void`);
     }
-    this.sigs.set(name, { nparams: fn.parameters.length, node: fn });
+    this.sigs.set(name, { nparams: fn.parameters.length, node: fn, isVoid });
   }
 
   collectFunction(fn) {
@@ -258,6 +273,72 @@ class Builder {
     const slot = this.scope.count++;
     this.scope.names.set(name, slot);
     return slot;
+  }
+
+  isConst(vs) {
+    return (vs.declarationList.flags & ts.NodeFlags.Const) !== 0;
+  }
+
+  // `const NAME: i32 = <constexpr>;` — a module-level compile-time constant.
+  // The initializer is a constant expression (literals, earlier consts, and
+  // the arithmetic/bitwise/comparison/logical operators), folded to one i32 now.
+  collectConst(vs) {
+    for (const decl of vs.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name)) {
+        throw this.err(decl, "const name must be a plain identifier");
+      }
+      const name = decl.name.text;
+      if (decl.type && !isI32Type(decl.type)) {
+        throw this.err(decl, `const '${name}' must be typed i32 (or untyped)`);
+      }
+      if (this.consts.has(name)) {
+        throw this.err(decl, `duplicate const '${name}'`);
+      }
+      if (this.globalIndex.has(name) || this.arrays.has(name)) {
+        throw this.err(decl, `'${name}' is already a state slot`);
+      }
+      if (!decl.initializer) {
+        throw this.err(decl, `const '${name}' needs a constant initializer, e.g. const ${name}: i32 = 0;`);
+      }
+      const v = this.evalConst(decl.initializer);
+      this.consts.set(name, v | 0);
+    }
+  }
+
+  // Fold a constant expression to a 32-bit integer at compile time. Supports
+  // the same operators as the runtime, over integer literals, earlier consts,
+  // parentheses, unary -/!, and the built-in min/max. Anything referencing a
+  // runtime value (state, local, array, user call) is rejected.
+  evalConst(node) {
+    if (ts.isParenthesizedExpression(node)) return this.evalConst(node.expression);
+    if (ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.NumericLiteral) {
+      return this.intLiteral(node);
+    }
+    if (ts.isPrefixUnaryExpression(node)) {
+      const v = this.evalConst(node.operand);
+      if (node.operator === ts.SyntaxKind.MinusToken) return (-v) | 0;
+      if (node.operator === ts.SyntaxKind.ExclamationToken) return v === 0 ? 1 : 0;
+      throw this.err(node, "unsupported unary operator in a constant expression");
+    }
+    if (ts.isIdentifier(node)) {
+      if (this.consts.has(node.text)) return this.consts.get(node.text);
+      throw this.err(node, `'${node.text}' is not a constant (only literals and earlier consts are allowed here)`);
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const fn = node.expression.text;
+      if ((fn === "min" || fn === "max") && node.arguments.length === 2) {
+        const a = this.evalConst(node.arguments[0]);
+        const b = this.evalConst(node.arguments[1]);
+        return fn === "min" ? Math.min(a, b) | 0 : Math.max(a, b) | 0;
+      }
+      throw this.err(node, "only min()/max() may be called in a constant expression");
+    }
+    if (ts.isBinaryExpression(node)) {
+      const a = this.evalConst(node.left);
+      const b = this.evalConst(node.right);
+      return foldBinary(node.operatorToken.kind, a, b, (m) => this.err(node, m));
+    }
+    throw this.err(node, "constant initializer must be a constant expression (literals, consts, +-*/% & | ^ << >> >>>, comparisons, min/max)");
   }
 
   collectState(vs) {
@@ -453,12 +534,23 @@ class Builder {
     return { kind: "block", stmts: [...pre, whileNode] };
   }
 
-  // An expression statement is either an assignment or a draw-intrinsic call.
+  // An expression statement is a draw-intrinsic call, a user-function call used
+  // for its side effects (the result, if any, is dropped), or an assignment.
   exprStmt(node) {
     const e = node.expression;
-    if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) &&
-        DRAW_FNS[e.expression.text]) {
-      return this.drawCall(node, e);
+    if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
+      const fn = e.expression.text;
+      if (DRAW_FNS[fn]) {
+        return this.drawCall(node, e);
+      }
+      // A user-defined function called as a statement. min/max are pure binops
+      // with no side effect, so calling them as a statement is a no-op mistake;
+      // only real user functions (in `sigs`) are allowed here.
+      if (this.sigs.has(fn)) {
+        // Reuse call() for arity/name checks; wrap as a discard statement so
+        // codegen can CALL then DROP the (possibly void) return value.
+        return { kind: "call-stmt", call: this.call(e, { asStatement: true }) };
+      }
     }
     return this.assign(node);
   }
@@ -521,6 +613,9 @@ class Builder {
       return { kind: "local-store", slot, expr };
     }
 
+    if (this.consts.has(name)) {
+      throw this.err(e.left, `cannot assign to const '${name}'`);
+    }
     if (this.arrays.has(name)) {
       throw this.err(e.left, `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`);
     }
@@ -585,9 +680,13 @@ class Builder {
     }
 
     if (ts.isIdentifier(node)) {
-      // Local/param shadows a same-named global.
+      // Local/param shadows a same-named const or global.
       const slot = this.localSlot(node.text);
       if (slot !== undefined) return { kind: "local-load", slot };
+      // A module-level const inlines to its folded value (no runtime slot).
+      if (this.consts.has(node.text)) {
+        return { kind: "num", v: this.consts.get(node.text) };
+      }
       if (this.arrays.has(node.text)) {
         throw this.err(
           node,
@@ -646,7 +745,7 @@ class Builder {
     throw this.err(node, "unsupported expression");
   }
 
-  call(node) {
+  call(node, { asStatement = false } = {}) {
     if (!ts.isIdentifier(node.expression)) {
       throw this.err(node, "only direct function calls are supported (name(args))");
     }
@@ -678,6 +777,10 @@ class Builder {
     }
     if (node.arguments.length !== sig.nparams) {
       throw this.err(node, `${fn}() takes exactly ${sig.nparams} argument(s)`);
+    }
+    // A void function has no value, so it may not appear in an expression.
+    if (sig.isVoid && !asStatement) {
+      throw this.err(node, `'${fn}()' returns void and can only be called as a statement, not used in an expression`);
     }
     return {
       kind: "call",
@@ -746,6 +849,13 @@ const BINOP = {
   [ts.SyntaxKind.LessThanEqualsToken]: "LE",
   [ts.SyntaxKind.GreaterThanToken]: "GT",
   [ts.SyntaxKind.GreaterThanEqualsToken]: "GE",
+  // Bitwise (distinct from the logical &&/|| which lower to a `logic` node).
+  [ts.SyntaxKind.AmpersandToken]: "BAND",
+  [ts.SyntaxKind.BarToken]: "BOR",
+  [ts.SyntaxKind.CaretToken]: "BXOR",
+  [ts.SyntaxKind.LessThanLessThanToken]: "SHL",
+  [ts.SyntaxKind.GreaterThanGreaterThanToken]: "SHR",
+  [ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken]: "USHR",
 };
 
 // Compound assignment token -> the binop applied in `x = x op e`.
@@ -755,4 +865,46 @@ const COMPOUND_ASSIGN = {
   [ts.SyntaxKind.AsteriskEqualsToken]: "MUL",
   [ts.SyntaxKind.SlashEqualsToken]: "DIV",
   [ts.SyntaxKind.PercentEqualsToken]: "MOD",
+  [ts.SyntaxKind.AmpersandEqualsToken]: "BAND",
+  [ts.SyntaxKind.BarEqualsToken]: "BOR",
+  [ts.SyntaxKind.CaretEqualsToken]: "BXOR",
+  [ts.SyntaxKind.LessThanLessThanEqualsToken]: "SHL",
+  [ts.SyntaxKind.GreaterThanGreaterThanEqualsToken]: "SHR",
+  [ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken]: "USHR",
 };
+
+// Fold a binary op over two i32 constants, mirroring the VM's runtime
+// semantics exactly (wrapping 32-bit, truncating division, masked shifts).
+// `opKind` is a TS SyntaxKind; `mkErr(msg)` builds a CompileError for throws.
+function foldBinary(opKind, a, b, mkErr) {
+  a |= 0; b |= 0;
+  switch (opKind) {
+    case ts.SyntaxKind.PlusToken: return (a + b) | 0;
+    case ts.SyntaxKind.MinusToken: return (a - b) | 0;
+    case ts.SyntaxKind.AsteriskToken: return Math.imul(a, b);
+    case ts.SyntaxKind.SlashToken:
+      if (b === 0) throw mkErr("division by zero in a constant expression");
+      return (a / b) | 0;
+    case ts.SyntaxKind.PercentToken:
+      if (b === 0) throw mkErr("modulo by zero in a constant expression");
+      return (a % b) | 0;
+    case ts.SyntaxKind.AmpersandToken: return (a & b) | 0;
+    case ts.SyntaxKind.BarToken: return (a | b) | 0;
+    case ts.SyntaxKind.CaretToken: return (a ^ b) | 0;
+    case ts.SyntaxKind.LessThanLessThanToken: return (a << (b & 31)) | 0;
+    case ts.SyntaxKind.GreaterThanGreaterThanToken: return (a >> (b & 31)) | 0;
+    case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: return (a >>> (b & 31)) | 0;
+    case ts.SyntaxKind.EqualsEqualsToken:
+    case ts.SyntaxKind.EqualsEqualsEqualsToken: return a === b ? 1 : 0;
+    case ts.SyntaxKind.ExclamationEqualsToken:
+    case ts.SyntaxKind.ExclamationEqualsEqualsToken: return a !== b ? 1 : 0;
+    case ts.SyntaxKind.LessThanToken: return a < b ? 1 : 0;
+    case ts.SyntaxKind.LessThanEqualsToken: return a <= b ? 1 : 0;
+    case ts.SyntaxKind.GreaterThanToken: return a > b ? 1 : 0;
+    case ts.SyntaxKind.GreaterThanEqualsToken: return a >= b ? 1 : 0;
+    case ts.SyntaxKind.AmpersandAmpersandToken: return a !== 0 && b !== 0 ? 1 : 0;
+    case ts.SyntaxKind.BarBarToken: return a !== 0 || b !== 0 ? 1 : 0;
+    default:
+      throw mkErr("unsupported operator in a constant expression");
+  }
+}

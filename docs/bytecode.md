@@ -1,4 +1,4 @@
-# ts2vault 独自バイトコード仕様 (v4)
+# ts2vault 独自バイトコード仕様 (v5)
 
 スタックマシン。値は 32bit 符号付き整数（`i32`）。整数のみ。
 
@@ -9,7 +9,7 @@
 ```
 offset  size   field
 0       4      magic = 0x42 0x32 0x56 0x00  ("B2V\0")
-4       2      version (u16, LE) = 4
+4       2      version (u16, LE) = 5
 6       2      num_globals (u16, LE)   ; 状態スロット数 (= 線形メモリ state 領域)
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; オペコード多態化の seed (M2)
@@ -106,6 +106,12 @@ VM は各物理バイトを論理オペコードへ逆引きしてから実行�
 | `STOREL`  | 29 | u16 idx  | v →            | `stack[fp+idx]` に格納。M6 |
 | `CALL`    | 30 | u16 addr, u8 nargs, u8 nlocals | arg0..arg_{n-1} → | フレームを積み addr へ分岐（下記）。M6 |
 | `RET`     | 31 | —        | rv → （呼出元に rv） | フレームを畳んで戻り値 1 個を呼出元へ。M6 |
+| `BAND`    | 32 | —        | a b → a&b      | ビット AND。M10 |
+| `BOR`     | 33 | —        | a b → a\|b     | ビット OR。M10 |
+| `BXOR`    | 34 | —        | a b → a^b      | ビット XOR。M10 |
+| `SHL`     | 35 | —        | a b → a<<(b&31) | 左シフト（count は 5bit マスク）。M10 |
+| `SHR`     | 36 | —        | a b → a>>(b&31) | 算術右シフト（符号保持）。M10 |
+| `USHR`    | 37 | —        | a b → a>>>(b&31) | 論理右シフト（0 埋め）。M10 |
 
 ## 固定長配列（LOADI / STOREI / M4）
 

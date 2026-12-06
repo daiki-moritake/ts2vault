@@ -85,7 +85,8 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
       case "assign":
       case "local-store":
       case "store-index":
-      case "emit": {
+      case "emit":
+      case "call-stmt": {
         const b = newBlock();
         emitLinearStmt(b.code, node);
         b.term = { kind: "goto", target: next };
