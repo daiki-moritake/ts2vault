@@ -1,14 +1,26 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import ts2vault from "./vite-plugin-ts2vault.js";
+// Imported by relative path: the config file is evaluated by Node, so Vite's
+// `resolve.alias` (below) does not apply to this import. In a published app you
+// would `import ts2vault from "@ts2vault/vite"` after `npm i -D @ts2vault/vite`.
+import ts2vault from "../../packages/vite-plugin/src/index.js";
 
 export default defineConfig({
-  plugins: [ts2vault(), react()],
+  // The ts2vault plugin compiles + encrypts `./game.ts2?vault` and ships the VM
+  // wasm automatically; the app no longer fetches the wasm or threads the seed.
+  // `root` is this demo dir, so point the plugin at the crate's wasm build,
+  // which lives two levels up at the repo root.
+  plugins: [
+    ts2vault({
+      wasm: "plain",
+      wasmPath: "../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
+    }),
+    react(),
+  ],
   server: { port: 5178 },
-  // allow importing the runtime package and the wasm from outside the demo dir
   resolve: {
-    // Order matters: Vite matches aliases by prefix, so the more specific
-    // "/react" entry must come first.
+    // No root npm workspace, so alias the ts2vault packages to their source.
+    // Order matters: the more specific "/react" entry must come first.
     alias: [
       {
         find: "@ts2vault/runtime/react",
@@ -26,5 +38,4 @@ export default defineConfig({
       },
     ],
   },
-  assetsInclude: ["**/*.wasm"],
 });

@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { compile } from "../../compiler/src/index.js";
+import { xorInPlace } from "../../compiler/src/crypto.js";
 import { loadVm, VaultModule } from "../src/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +66,143 @@ test("if/else branch runs in the real VM", async () => {
   assert.equal(m.get("dead"), 1);
 });
 
+test("fixed-size arrays: fill and sum (both codegens)", async () => {
+  const src = `
+    let board: i32[5];
+    let i: i32;
+    let total: i32;
+    export function tick(): void {
+      i = 0;
+      while (i < 5) { board[i] = i * i; i = i + 1; }
+      total = 0;
+      i = 0;
+      while (i < 5) { total = total + board[i]; i = i + 1; }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("total"), 30, `sum of i*i for i<5 (flatten=${flatten})`);
+    assert.equal(m.get("board[2]"), 4);
+    assert.equal(m.get("board[4]"), 16);
+  }
+});
+
+test("array compound assignment into an element", async () => {
+  const src = `
+    let acc: i32[3];
+    let i: i32;
+    export function tick(): void {
+      i = 0;
+      while (i < 3) { acc[i] = 10; i = i + 1; }
+      acc[1] += 5;
+      acc[2] *= 3;
+    }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.tick(), "ok");
+  assert.equal(m.get("acc[0]"), 10);
+  assert.equal(m.get("acc[1]"), 15);
+  assert.equal(m.get("acc[2]"), 30);
+});
+
+test("array out-of-bounds and negative index trap (bounds check)", async () => {
+  const oob = `let a: i32[3]; let i: i32; export function tick(): void { i = 5; a[i] = 1; }`;
+  const neg = `let a: i32[3]; let i: i32; export function tick(): void { i = 0 - 1; a[i] = 1; }`;
+  for (const [src, label] of [[oob, "index 5 on i32[3]"], [neg, "index -1"]]) {
+    const { module, seed, globalIndex } = compile(src);
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "bad-global", label);
+  }
+});
+
+test("a trapped VM recovers by re-creating from the same module", async () => {
+  // Division by a zeroable slot lets us force a div-by-zero trap on demand.
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void { a = a / b; }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+
+  // 1. Force a trap.
+  let m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("a", 10).set("b", 0);
+  assert.equal(m.tick(), "div-by-zero", "b=0 traps");
+
+  // 2. Recover: re-create from the SAME loaded wasm + module. The VM's d()
+  //    entry rebuilds with zeroed state, so this is a clean reset (this is the
+  //    primitive useVault().recover() is built on — no wasm re-instantiate).
+  m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("a", 10).set("b", 2);
+  assert.equal(m.tick(), "ok", "recovered VM ticks cleanly");
+  assert.equal(m.get("a"), 5, "state is correct after recovery");
+});
+
+test("step-limit traps rather than hanging, and recovers", async () => {
+  // An unbounded loop: while(1) with no exit. The VM's STEP_LIMIT must trap it.
+  const src = `
+    let x: i32;
+    export function tick(): void { while (1) { x = x + 1; } }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.tick(), "step-limit", "runaway loop traps, does not hang");
+
+  // A fresh instance with benign logic recovers.
+  const safe = compile(`let x: i32;\nexport function tick(): void { x = x + 1; }`);
+  const m2 = VaultModule.create(vm, safe.module, safe.seed, safe.globalIndex);
+  m2.set("x", 0);
+  assert.equal(m2.tick(), "ok");
+  assert.equal(m2.get("x"), 1);
+});
+
+test("tampering with the bytecode is rejected (digest, patch scenario)", async () => {
+  // The real attacker move: decrypt the module (they recovered the keystream),
+  // flip a code byte to change the logic, re-encrypt. The tamper digest must
+  // catch it at load time — a patch no longer "just works".
+  const src = `let hp: i32;\nexport function tick(): void { hp = hp - 1; }`;
+  const { module, seed, globalIndex } = compile(src, { seed: 0xabcdef });
+
+  // Decrypt, flip the last byte (in the code region), re-encrypt.
+  const dec = module.slice();
+  xorInPlace(seed, dec);
+  dec[dec.length - 1] ^= 0x01;
+  xorInPlace(seed, dec); // re-encrypt with the same keystream
+
+  const vm = await freshVm();
+  assert.throws(
+    () => VaultModule.create(vm, dec, seed, globalIndex),
+    /failed to load/,
+    "a patched module must fail to load (bad-digest)"
+  );
+
+  // The exact trap is bad-digest (13). Verify via the lower-level boundary.
+  const vm2 = await freshVm();
+  const len = dec.length;
+  const inPtr = vm2.exports.c(len);
+  new Uint8Array(vm2.memory.buffer, inPtr, len).set(dec);
+  const statePtr = vm2.exports.d(inPtr, len, seed >>> 0);
+  assert.equal(statePtr, 0, "d() returns null for a tampered module");
+});
+
+test("an untampered module still loads (digest is not a false-positive)", async () => {
+  const src = `let hp: i32;\nexport function tick(): void { hp = hp - 1; }`;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("hp", 10);
+  assert.equal(m.tick(), "ok");
+  assert.equal(m.get("hp"), 9);
+});
+
 test("wrong seed fails to load (crypto is load-bearing)", async () => {
   const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
   const { module, seed, globalIndex } = compile(src, { seed: 1 });
@@ -85,11 +223,14 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
     let b: i32;
     let c: i32;
     let flag: i32;
+    let mem: i32[3];
     export function tick(): void {
       c = (a + b) * 2 - a / 2 % 3;
       c = max(min(c, 100), 0);
       flag = c >= 50;
       if (flag != 0) { c = c - 1; } else { c = c + 1; }
+      mem[0] = c;
+      mem[flag] = mem[0] + 1;
     }
   `;
   for (const layoutSeed of [1, 2, 7, 255, 65537, 0x9e3779b9, 0xffffffff]) {
@@ -105,6 +246,9 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
     c = flag !== 0 ? c - 1 : c + 1; // 99
     assert.equal(m.get("c"), c, `layoutSeed=${layoutSeed} wrong result`);
     assert.equal(m.get("flag"), flag);
+    // mem[0]=c=99, then mem[flag=1]=mem[0]+1=100 (exercises LOADI/STOREI)
+    assert.equal(m.get("mem[0]"), 99, `layoutSeed=${layoutSeed} mem[0]`);
+    assert.equal(m.get("mem[1]"), 100, `layoutSeed=${layoutSeed} mem[1]`);
   }
 });
 

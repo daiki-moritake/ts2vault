@@ -2,10 +2,10 @@ import { useEffect } from "react";
 import { useVaultCanvas } from "@ts2vault/runtime/react";
 
 // Game logic — compiled + encrypted + polymorphized at build time by the Vite
-// plugin. What ships to the browser is the encrypted `module` bytes; the logic
-// (and its rendering) live inside the Wasm VM.
+// plugin. The single `logic` object carries the encrypted bytecode, the build
+// seed, the state-slot name map AND the VM wasm; the plaintext .ts2 and the
+// logic itself live inside the Wasm VM and never reach the browser.
 import logic from "./game.ts2?vault";
-import wasmUrl from "./ts2vault_vm.wasm?url";
 
 const W = 320;
 const H = 180;
@@ -24,11 +24,11 @@ const START = {
 };
 
 export default function App() {
-  const { ready, error, canvasRef, set } = useVaultCanvas({
-    wasm: fetch(wasmUrl),
-    module: logic.module,
-    seed: logic.seed,
-    globalIndex: logic.globalIndex,
+  // The whole `logic` object is passed straight through; wasm/seed/globalIndex
+  // are wired by the plugin + hook. Only per-view extras are spelled out here.
+  // `trap` is null unless the VM traps (e.g. step-limit); `recover` rebuilds a
+  // fresh VM and restarts the render loop.
+  const { ready, error, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
     width: W,
     height: H,
     initial: START,
@@ -43,7 +43,10 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [set]);
 
-  const reset = () => { for (const [k, v] of Object.entries(START)) set(k, v); };
+  const reset = () => {
+    // recover rebuilds a clean VM and reseeds; it also clears any trap.
+    recover(START);
+  };
 
   return (
     <div style={shell}>
@@ -57,6 +60,11 @@ export default function App() {
         </p>
 
         {error && <p style={{ color: "#f87171" }}>load error: {String(error.message)}</p>}
+        {trap && (
+          <p style={{ color: "#fbbf24", fontSize: 12, margin: "0 0 8px" }}>
+            VM trap: <b>{trap}</b> — ループ停止。Reset で復帰します。
+          </p>
+        )}
 
         <canvas
           ref={canvasRef}

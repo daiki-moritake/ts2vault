@@ -40,11 +40,24 @@ const DRAW_FNS = {
   number: { tag: DRAW.NUMBER, argc: 4 }, // number(x, y, value, color)
 };
 
+/**
+ * A compile failure that points at the offending source. Beyond the message it
+ * carries `line`/`column` (1-based) and a `frame`: the source line with a caret
+ * under the column, so a developer sees *where* the subset was violated, not
+ * just that it was. `message` includes the frame when a position is known.
+ */
 export class CompileError extends Error {
-  constructor(msg, line) {
-    super(line ? `ts2vault: ${msg} (line ${line})` : `ts2vault: ${msg}`);
+  constructor(msg, pos) {
+    const loc = pos
+      ? ` (line ${pos.line}${pos.column != null ? `:${pos.column}` : ""})`
+      : "";
+    const frame = pos && pos.frame ? `\n\n${pos.frame}` : "";
+    super(`ts2vault: ${msg}${loc}${frame}`);
     this.name = "CompileError";
-    this.line = line;
+    this.reason = msg; // the message without location/frame decoration
+    this.line = pos ? pos.line : undefined;
+    this.column = pos ? pos.column : undefined;
+    this.frame = pos ? pos.frame : undefined;
   }
 }
 
@@ -68,10 +81,10 @@ export function compileSource(src) {
   const diags = sf.parseDiagnostics;
   if (diags && diags.length) {
     const d = diags[0];
-    const line = d.start != null ? lineOf(sf, d.start) : undefined;
+    const pos = d.start != null ? positionInfo(sf, d.start) : undefined;
     throw new CompileError(
       ts.flattenDiagnosticMessageText(d.messageText, "\n"),
-      line
+      pos
     );
   }
 
@@ -80,8 +93,25 @@ export function compileSource(src) {
   return { globals: b.globals, globalIndex: b.globalIndex, stmts: b.stmts };
 }
 
-function lineOf(sf, pos) {
-  return sf.getLineAndCharacterOfPosition(pos).line + 1;
+// Build a { line, column, frame } for a source offset. `frame` is the offending
+// source line plus a caret line pointing at the column, e.g.:
+//
+//     3 | hp = max(hp - atk, 0.5);
+//       |                     ^
+//
+function positionInfo(sf, pos) {
+  const { line, character } = sf.getLineAndCharacterOfPosition(pos);
+  const text = sf.getFullText();
+  const lineStart = sf.getPositionOfLineAndCharacter(line, 0);
+  let lineEnd = text.indexOf("\n", lineStart);
+  if (lineEnd === -1) lineEnd = text.length;
+  const srcLine = text.slice(lineStart, lineEnd).replace(/\t/g, " ");
+  const lineNo = line + 1;
+  const col = character + 1;
+  const gutter = `${lineNo} | `;
+  const pad = " ".repeat(gutter.length + character);
+  const frame = `${gutter}${srcLine}\n${pad}^`;
+  return { line: lineNo, column: col, frame };
 }
 
 class Builder {
@@ -89,12 +119,16 @@ class Builder {
     this.sf = sf;
     this.globals = [];
     this.globalIndex = new Map();
+    // Fixed-size arrays: name -> { base, len }. An array occupies `len`
+    // consecutive slots in the globals window starting at `base`; element
+    // access compiles to base+index indexed load/store (LOADI/STOREI).
+    this.arrays = new Map();
     this.stmts = [];
     this.tickSeen = false;
   }
 
   err(node, msg) {
-    return new CompileError(msg, lineOf(this.sf, node.getStart(this.sf)));
+    return new CompileError(msg, positionInfo(this.sf, node.getStart(this.sf)));
   }
 
   run() {
@@ -130,22 +164,67 @@ class Builder {
         throw this.err(decl, "state name must be a plain identifier");
       }
       const name = decl.name.text;
-      // type must be exactly `i32`
-      if (!decl.type || !isI32Type(decl.type)) {
-        throw this.err(decl, `state '${name}' must be typed as i32`);
-      }
       if (decl.initializer) {
         throw this.err(
           decl,
           `state '${name}' may not have an initializer; initial values are provided by the host at runtime`
         );
       }
-      if (this.globalIndex.has(name)) {
+      if (this.globalIndex.has(name) || this.arrays.has(name)) {
         throw this.err(decl, `duplicate state slot: ${name}`);
+      }
+
+      // Fixed-size array: `let board: i32[N];`
+      const arr = decl.type && arrayI32(decl.type);
+      if (arr) {
+        const len = this.arraySize(decl, arr);
+        const base = this.globals.length;
+        this.arrays.set(name, { base, len });
+        // Reserve `len` consecutive slots. Synthetic element names keep the
+        // globals window dense and give the host a stable name per element.
+        for (let i = 0; i < len; i++) {
+          const el = `${name}[${i}]`;
+          this.globalIndex.set(el, this.globals.length);
+          this.globals.push(el);
+        }
+        continue;
+      }
+
+      // Unsized array `i32[]` is not allowed — the layout is static.
+      if (decl.type && ts.isArrayTypeNode(decl.type)) {
+        throw this.err(
+          decl,
+          `array '${name}' must have a fixed size, e.g. i32[9] (not i32[])`
+        );
+      }
+
+      // Scalar: `let hp: i32;`
+      if (!decl.type || !isI32Type(decl.type)) {
+        throw this.err(
+          decl,
+          `state '${name}' must be typed as i32 or i32[N]`
+        );
       }
       this.globalIndex.set(name, this.globals.length);
       this.globals.push(name);
     }
+  }
+
+  // Validate and read the literal size N from `i32[N]`. The size must be a
+  // positive integer literal (no expressions — the layout is static).
+  arraySize(decl, arrType) {
+    // arrType is the ArrayTypeNode; a size isn't part of a TS array type, so we
+    // read it from the declaration's type text pattern `i32[N]` via the AST:
+    // TypeScript parses `i32[N]` as an IndexedAccessType, not ArrayType. See
+    // arrayI32 for how we detect and extract N.
+    const n = arrType.size;
+    if (!Number.isInteger(n) || n <= 0) {
+      throw this.err(decl, "array size must be a positive integer literal, e.g. i32[9]");
+    }
+    if (n > 4096) {
+      throw this.err(decl, `array too large (${n}); max 4096 elements`);
+    }
+    return n;
   }
 
   collectTick(fn) {
@@ -211,10 +290,31 @@ class Builder {
     if (e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !compound) {
       throw this.err(node, "expected an assignment `name = expr;` or a draw call");
     }
+
+    // Array element target: `board[i] = e` (and compound forms).
+    if (ts.isElementAccessExpression(e.left)) {
+      const { base, len, index } = this.indexAccess(e.left);
+      let expr = this.expr(e.right);
+      if (compound) {
+        // Desugar `a[i] op= e` to `a[i] = a[i] op e`. The index is pure in this
+        // subset (no side-effecting expressions), so evaluating it twice is safe.
+        expr = {
+          kind: "binop",
+          op: compound,
+          left: { kind: "index", base, len, index },
+          right: expr,
+        };
+      }
+      return { kind: "store-index", base, len, index, expr };
+    }
+
     if (!ts.isIdentifier(e.left)) {
-      throw this.err(e.left, "left side of assignment must be a state slot");
+      throw this.err(e.left, "left side of assignment must be a state slot or array element");
     }
     const name = e.left.text;
+    if (this.arrays.has(name)) {
+      throw this.err(e.left, `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`);
+    }
     const g = this.globalIndex.get(name);
     if (g === undefined) {
       throw this.err(e.left, `assignment to undeclared state '${name}'`);
@@ -225,6 +325,27 @@ class Builder {
       expr = { kind: "binop", op: compound, left: { kind: "load", g }, right: expr };
     }
     return { kind: "assign", g, expr };
+  }
+
+  // Resolve `arr[expr]` to { base, len, index }. The index expression is lowered
+  // now; codegen emits base+index then LOADI/STOREI. Only arrays may be indexed.
+  indexAccess(node) {
+    if (!ts.isIdentifier(node.expression)) {
+      throw this.err(node, "only an array name may be indexed, e.g. board[i]");
+    }
+    const name = node.expression.text;
+    const arr = this.arrays.get(name);
+    if (!arr) {
+      if (this.globalIndex.has(name)) {
+        throw this.err(node, `'${name}' is a scalar state slot, not an array`);
+      }
+      throw this.err(node, `unknown array '${name}'`);
+    }
+    if (!node.argumentExpression) {
+      throw this.err(node, `missing index for '${name}'`);
+    }
+    const index = this.expr(node.argumentExpression);
+    return { base: arr.base, len: arr.len, index };
   }
 
   ifStmt(node) {
@@ -250,9 +371,20 @@ class Builder {
     }
 
     if (ts.isIdentifier(node)) {
+      if (this.arrays.has(node.text)) {
+        throw this.err(
+          node,
+          `array '${node.text}' must be indexed, e.g. ${node.text}[i]`
+        );
+      }
       const g = this.globalIndex.get(node.text);
       if (g === undefined) throw this.err(node, `unknown state '${node.text}'`);
       return { kind: "load", g };
+    }
+
+    if (ts.isElementAccessExpression(node)) {
+      const { base, len, index } = this.indexAccess(node);
+      return { kind: "index", base, len, index };
     }
 
     if (ts.isPrefixUnaryExpression(node)) {
@@ -337,6 +469,28 @@ function isI32Type(typeNode) {
     ts.isIdentifier(typeNode.typeName) &&
     typeNode.typeName.text === "i32"
   );
+}
+
+// Detect a fixed-size i32 array type `i32[N]`. TypeScript parses `i32[9]` as an
+// IndexedAccessType (objectType `i32`, indexType the literal 9), not an
+// ArrayType — the unsized `i32[]` is an ArrayType and is rejected elsewhere.
+// Returns { size } on a match, else null. An invalid size yields { size: NaN }
+// so the caller can report a precise error.
+function arrayI32(typeNode) {
+  if (typeNode.kind !== ts.SyntaxKind.IndexedAccessType) return null;
+  const obj = typeNode.objectType;
+  if (!isI32Type(obj)) return null;
+  const idx = typeNode.indexType;
+  // indexType must be a numeric literal type.
+  if (
+    idx.kind === ts.SyntaxKind.LiteralType &&
+    idx.literal &&
+    ts.isNumericLiteral(idx.literal)
+  ) {
+    const n = Number(idx.literal.text);
+    return { size: Number.isInteger(n) ? n : NaN };
+  }
+  return { size: NaN };
 }
 
 // TypeScript binary operator token -> IR binop op name.

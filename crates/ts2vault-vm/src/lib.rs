@@ -44,6 +44,7 @@ fn trap_code(t: &Trap) -> i32 {
         Trap::UnknownOpcode(_) => 10,
         Trap::StepLimit => 11,
         Trap::DrawOverflow => 12,
+        Trap::BadDigest => 13,
     }
 }
 

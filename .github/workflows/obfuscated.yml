@@ -1,0 +1,89 @@
+name: Obfuscated build
+
+# Full validation of the self-built LLVM obfuscation toolchain: build the pass
+# plugin against LLVM 23, compile the VM to wasm32 with the plugin loaded into
+# rustc, and run the e2e suite against the OBFUSCATED wasm — proof that the IR
+# obfuscation preserved semantics and that the plugin still compiles against the
+# pinned LLVM. This is heavy (a ~1.7GB LLVM download, Docker, native arm64), so
+# it does NOT run per-PR: it runs weekly and on demand.
+#
+# Runner: SELF-HOSTED Apple Silicon Mac (labels: self-hosted, macOS, ARM64).
+# The toolchain runs inside a linux/arm64 Docker container (Docker Desktop's VM
+# executes it natively on Apple Silicon — no emulation), so it still uses the
+# pinned LLVM 23.1.7 Linux ARM64 prebuilt, matching tools/docker. The ~1.7GB
+# LLVM stays in the host's Docker layers across runs, and it costs no
+# hosted-runner minutes.
+#
+# Host requirement: Docker Desktop (or another Docker daemon) must be installed
+# and RUNNING when the runner picks up the job — a macOS self-hosted runner does
+# not provide Docker on its own.
+#
+# Safety: this workflow has NO pull_request trigger (only schedule +
+# workflow_dispatch), so a fork PR can never run code on the self-hosted
+# machine — only the repo's own develop/main via a maintainer-initiated run.
+# Still, run the self-hosted runner in a dedicated/ephemeral environment.
+
+on:
+  schedule:
+    # Weekly, Mondays 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  obfuscated:
+    # A self-hosted runner auto-carries the `self-hosted`, OS and arch labels;
+    # requiring all three pins this to an Apple Silicon (macOS arm64) host.
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fail early with a clear message if Docker isn't up on the host — a
+      # macOS self-hosted runner doesn't provide it; Docker Desktop must run.
+      - name: Check Docker is available
+        run: |
+          if ! docker info >/dev/null 2>&1; then
+            echo "Docker is not running on this self-hosted runner."
+            echo "Start Docker Desktop (or another daemon) and re-run."
+            exit 1
+          fi
+
+      # Plain docker build: on a persistent self-hosted host the Docker daemon
+      # already caches layers (incl. the ~1.7GB LLVM download) across runs, so
+      # no buildx/registry cache is needed. The image is linux/arm64 and runs
+      # natively on Apple Silicon via Docker Desktop's VM. Tag for the run steps.
+      - name: Build toolchain image
+        run: |
+          docker build --platform=linux/arm64 \
+            -t ts2vault-obf:ci -f tools/docker/Dockerfile .
+
+      # Build the plugin, compile the obfuscated VM, and run the e2e suite
+      # against it (the script runs node inside the image; it exits non-zero if
+      # the obfuscation changed behavior or the plugin failed to build/load).
+      - name: Build obfuscated VM + verify e2e
+        run: |
+          docker run --rm -v "$PWD":/work ts2vault-obf:ci \
+            /work/tools/docker/build-obfuscated.sh
+
+      # A different seed must yield a materially different obfuscated binary and
+      # still pass e2e — the per-build-variance guarantee.
+      - name: Verify per-build variance (second seed)
+        run: |
+          cp crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm \
+             /tmp/seed-a.wasm
+          docker run --rm -e TS2VAULT_OBF_SEED=0xDEADBEEF -v "$PWD":/work \
+            ts2vault-obf:ci /work/tools/docker/build-obfuscated.sh
+          cp crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm \
+             /tmp/seed-b.wasm
+          a=$(wc -c < /tmp/seed-a.wasm); b=$(wc -c < /tmp/seed-b.wasm)
+          # Count differing bytes (truncate to the shorter length for cmp).
+          diff_bytes=$(cmp -l /tmp/seed-a.wasm /tmp/seed-b.wasm 2>/dev/null | wc -l || true)
+          echo "seed A: $a bytes, seed B: $b bytes, differing: $diff_bytes"
+          if [ "$diff_bytes" -lt 1000 ]; then
+            echo "FATAL: two seeds produced near-identical output ($diff_bytes bytes differ) — per-build variance is broken."
+            exit 1
+          fi
+          echo "per-build variance OK ($diff_bytes bytes differ)"

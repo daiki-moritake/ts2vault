@@ -1,8 +1,9 @@
 name: CI
 
-# Builds the VM to wasm32 and runs all three suites (Rust unit tests, the
-# JS compiler tests, and the end-to-end tests that load the *real* wasm and
-# prove the JS and Rust crypto/layout agree byte-for-byte).
+# `test`: builds the VM to wasm32 and runs the Rust unit tests, the JS compiler
+# tests, the Vite plugin tests, and the Node e2e tests (which load the *real*
+# wasm and prove the JS and Rust crypto/layout/digest agree byte-for-byte).
+# `browser`: builds the demo and drives it in headless Chromium (Playwright).
 
 on:
   push:
@@ -52,6 +53,75 @@ jobs:
         working-directory: packages/compiler
         run: npm test
 
+      # The Vite plugin's tests drive its load()/buildStart()/rotateSeed paths
+      # and assert no plaintext logic leaks into the emitted module. They need
+      # the crate wasm (built above) and the compiler source (imported by the
+      # plugin via its relative fallback).
+      - name: Vite plugin tests
+        working-directory: packages/vite-plugin
+        run: npm test
+
       - name: End-to-end tests (real wasm)
         working-directory: packages/runtime
         run: npm test
+
+  # Real-browser e2e: builds the demo and drives it in headless Chromium,
+  # verifying the whole shipped path (plugin-emitted module + VM wasm
+  # instantiated in-browser + canvas render loop + input-driven ticks), which
+  # the Node suite can't cover. Separate job so it runs in parallel.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The plugin ships this wasm; build it before the demo build.
+      - name: Build VM to wasm32
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      # The demo's vite config loads the plugin, which loads the compiler, which
+      # imports `typescript`. That dep lives in packages/compiler, so install it
+      # (there is no root workspace that would hoist it).
+      - name: Compiler deps
+        working-directory: packages/compiler
+        run: npm ci || npm install
+
+      - name: Demo deps
+        working-directory: examples/demo-react
+        run: npm ci || npm install
+
+      # Cache the Playwright browser download (~100MB) across runs.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('examples/demo-react/package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        working-directory: examples/demo-react
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser e2e
+        working-directory: examples/demo-react
+        run: npm run test:e2e

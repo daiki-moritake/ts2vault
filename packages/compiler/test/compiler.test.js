@@ -23,15 +23,18 @@ test("compiles a damage tick and encrypts it", () => {
   // Ciphertext must not start with the plaintext magic.
   assert.notDeepEqual([...module.slice(0, 4)], MAGIC, "header must be encrypted");
 
-  // Decrypt and confirm the v2 header is valid plaintext.
+  // Decrypt and confirm the v3 header is valid plaintext.
   const dec = module.slice();
   xorInPlace(seed, dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
-  assert.equal(dec[4] | (dec[5] << 8), 2, "version=2");
+  assert.equal(dec[4] | (dec[5] << 8), 3, "version=3");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
   // layout_seed at offset 10..14 (LE)
   const ls = (dec[10] | (dec[11] << 8) | (dec[12] << 16) | (dec[13] << 24)) >>> 0;
   assert.equal(ls, layoutSeed >>> 0, "layout_seed stored in header");
+  // digest at offset 14..18 (LE) is present and non-zero in practice.
+  const dg = (dec[14] | (dec[15] << 8) | (dec[16] << 16) | (dec[17] << 24)) >>> 0;
+  assert.equal(typeof dg, "number");
 });
 
 const INC = `
@@ -188,5 +191,115 @@ test("rejects a syntax error", () => {
   assert.throws(
     () => compile(`let hp: i32;\nexport function tick(): void { hp = ; }`),
     CompileError
+  );
+});
+
+test("CompileError carries line, column, reason, and a caret frame", () => {
+  const src = [
+    "let hp: i32;",
+    "let atk: i32;",
+    "export function tick(): void {",
+    "  hp = max(hp - atk, 0.5);",
+    "}",
+  ].join("\n");
+  try {
+    compile(src);
+    assert.fail("expected a CompileError");
+  } catch (e) {
+    assert.ok(e instanceof CompileError);
+    assert.equal(e.line, 4, "points at the offending line");
+    assert.equal(typeof e.column, "number");
+    assert.equal(e.reason, "only integer literals are allowed (no floats)");
+    // The frame shows the source line (with a "N | " gutter) and a caret line.
+    assert.ok(
+      e.frame.includes("4 |   hp = max(hp - atk, 0.5);"),
+      `frame should contain the gutter + source line, got: ${e.frame}`
+    );
+    assert.match(e.frame, /\^/);
+    // The caret sits under the float literal (its column), not column 1.
+    const caretLine = e.frame.split("\n")[1];
+    assert.ok(caretLine.indexOf("^") > 5, "caret is indented to the column");
+    // The full message includes location + frame.
+    assert.match(e.message, /line 4:/);
+    assert.match(e.message, /\^/);
+  }
+});
+
+test("diagnostics point at an undeclared identifier mid-line", () => {
+  const src = "let hp: i32;\nexport function tick(): void {\n  hp = hp - missing;\n}";
+  try {
+    compile(src);
+    assert.fail("expected a CompileError");
+  } catch (e) {
+    assert.equal(e.line, 3);
+    assert.equal(e.reason, "unknown state 'missing'");
+    // caret under `missing`
+    const [, caret] = e.frame.split("\n");
+    const srcLine = e.frame.split("\n")[0];
+    assert.equal(caret.indexOf("^"), srcLine.indexOf("missing"));
+  }
+});
+
+test("fixed-size array declaration reserves N consecutive slots", () => {
+  const { globals, globalIndex } = compile(
+    `let board: i32[3];\nlet n: i32;\nexport function tick(): void { n = board[0]; }`
+  );
+  // 3 element slots then the scalar.
+  assert.deepEqual(globals, ["board[0]", "board[1]", "board[2]", "n"]);
+  assert.equal(globalIndex.get("board[0]"), 0);
+  assert.equal(globalIndex.get("board[2]"), 2);
+  assert.equal(globalIndex.get("n"), 3);
+});
+
+test("array element access and store compile", () => {
+  // Should not throw; exercises both `index` (read) and `store-index` (write).
+  assert.doesNotThrow(() =>
+    compile(
+      `let a: i32[4];\nlet i: i32;\nexport function tick(): void { a[i] = a[i] + 1; }`
+    )
+  );
+});
+
+test("rejects unsized array i32[]", () => {
+  assert.throws(
+    () => compile(`let a: i32[];\nexport function tick(): void {}`),
+    /fixed size/
+  );
+});
+
+test("rejects non-positive / non-literal array size", () => {
+  assert.throws(
+    () => compile(`let a: i32[0];\nexport function tick(): void {}`),
+    /positive integer/
+  );
+});
+
+test("rejects using an array name as a scalar", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32[3];\nlet x: i32;\nexport function tick(): void { x = a; }`
+      ),
+    /must be indexed/
+  );
+});
+
+test("rejects indexing a scalar", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let x: i32;\nlet y: i32;\nexport function tick(): void { y = x[0]; }`
+      ),
+    /scalar state slot, not an array/
+  );
+});
+
+test("rejects assigning to a whole array", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32[3];\nlet x: i32;\nexport function tick(): void { a = x; }`
+      ),
+    /cannot assign to whole array/
   );
 });

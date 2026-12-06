@@ -21,6 +21,8 @@ export const TRAP = {
   9: "div-by-zero",
   10: "unknown-opcode",
   11: "step-limit",
+  12: "draw-overflow",
+  13: "bad-digest",
   "-1": "no-module",
 };
 

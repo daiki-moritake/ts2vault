@@ -9,7 +9,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 
 > ステータス: **M1–M3 実装済み**（独自 VM・オペコード多態化・TS Compiler API
 > 前段・`<canvas>` ドライバ・ディスパッチ難読化・バイトコード平坦化・言語機能拡充・
-> 自前 LLVM パスによるインタプリタ IR 難読化）。詳細はロードマップ参照。
+> 自前 LLVM パスによるインタプリタ IR 難読化）。**M4 実装済み**（DX: `@ts2vault/vite`
+> プラグイン独立化・API 簡素化／信頼性: trap 回復・診断／固定長配列／改ざん検知
+> ダイジェスト／難読化ビルドの CI 検証）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
@@ -24,19 +26,22 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
    解析者はまず命令セットを復元しなければなりません（Denuvo / TrustSig の
    VM 保護と同じ原理）。さらにバイトコードの**制御フローを平坦化**（CFG を
    ディスパッチャループ + 状態変数へ変換、ブロック ID/配置は seed でシャッフル）
-   してあり、復元後も流れを線形に追えません。
+   してあり、復元後も流れを線形に追えません。さらにモジュールには**改ざん検知
+   ダイジェスト**が埋め込まれ、復号して命令を書き換える「パッチ」攻撃はロード時に
+   `bad-digest` で弾かれます（攻撃者はダイジェストの再計算＋再暗号化を強いられる）。
 
 境界は意味のある関数名を持たず（`c`/`d`/`e`/`f`/`g`/`h`/`i`）、データは線形メモリの
 生バイト配列だけが行き来します。
 
 > 難読化は静的解析のコストを上げるもので、不可能化ではありません（動的トレースは
-> 依然可能）。インタプリタ自体の本格的な平坦化は OLLVM（LLVM IR 段階）で行う予定です。
+> 依然可能）。読み取りを妨げる 6 層に加え、ダイジェストで書き換え（パッチ）も妨げます。
 
 ## 構成
 
 ```text
 crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対象）
 packages/compiler/      TS Compiler API で TSサブセット → 独自バイトコード（+ 多態化 + 暗号化）
+packages/vite-plugin/   @ts2vault/vite — .ts2 を暗号化バイトコードへ、VM wasm 配信も自動
 packages/runtime/       Wasm ロード / 線形メモリ境界 / React フック
 examples/demo-react/    Vite + React 動作デモ（バトル）
 tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
@@ -51,10 +56,11 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown \
   --manifest-path crates/ts2vault-vm/Cargo.toml
 
-# 2. テスト（VM / コンパイラ / E2E）
+# 2. テスト（VM / コンパイラ / Vite プラグイン / E2E）
 cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
 ( cd packages/compiler && npm install && npm test )
-( cd packages/runtime && npm test )   # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
+( cd packages/vite-plugin && npm test )  # load/rotateSeed と「平文ロジック非漏洩」
+( cd packages/runtime && npm test )      # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
 
 # 3. デモ
 cd examples/demo-react && npm install && npm run dev
@@ -81,13 +87,26 @@ export function tick(): void {
 
 ビルド時に TypeScript Compiler API が AST を解析し、サブセット外の記述
 （`any`・union・浮動小数・ビット演算・未宣言変数など）は**ビルドエラー**になります。
+エラーは**行・列**と該当行の**キャレット付き抜粋**で、どこがダメかを指します:
+
+```text
+ts2vault: only integer literals are allowed (no floats) (line 4:22)
+
+4 |   hp = max(hp - atk, 0.5);
+                         ^
+```
+
+`CompileError` は `.line` / `.column` / `.reason` / `.frame` を持ちます。
 
 対応している言語機能:
 
+- 状態: `let x: i32;`（スカラ）、`let board: i32[N];`（固定長配列・N は正の整数
+  リテラル）。配列は状態ウィンドウ上の連続スロットを占め、`board[i]` は動的添字で
+  読み書きできます（範囲外・負の添字は `bad-global` trap）
 - 式: `+ - * / %`、単項 `-` `!`、比較（`== === != !== < <= > >=`）、
-  論理 `&&` `||`、`min(a,b)` `max(a,b)`、整数リテラル、括弧
-- 文: 代入（複合代入 `+= -= *= /= %=` 含む）、`clear/rect/number` 描画、
-  `if`/`else`、`while`、ブロック
+  論理 `&&` `||`、`min(a,b)` `max(a,b)`、整数リテラル、括弧、`board[i]`
+- 文: 代入（複合代入 `+= -= *= /= %=` 含む／配列要素 `board[i] += e` も可）、
+  `clear/rect/number` 描画、`if`/`else`、`while`、ブロック
 
 > `&&` / `||` について: このサブセットの式は副作用を持たない（代入は文、
 > 呼べる関数は純粋な `min`/`max` のみ）ため、両辺評価は短絡と観測同値です。
@@ -111,30 +130,63 @@ export function tick(): void {
 }
 ```
 
-React 側は `useVaultCanvas` で canvas を 1 枚マウントするだけ:
+### Vite プラグインが配線する（`@ts2vault/vite`）
+
+`vite.config` にプラグインを足すと、`import logic from "./game.ts2?vault"` の
+**戻り 1 つ**に暗号化バイトコード・ビルド seed・スロット名マップ・そして
+**VM wasm のフェッチ**まで含まれます。アプリ側で `fetch(wasmUrl)` したり seed を
+手渡ししたりする配線は不要です（平文 `.ts2` はブラウザに届きません）:
+
+```js
+// vite.config.js
+import ts2vault from "@ts2vault/vite";
+export default {
+  plugins: [
+    ts2vault({
+      wasm: "plain",      // または "obfuscated"（tools/ の難読化ビルド成果物を使う）
+      rotateSeed: true,   // ビルドごとに全 seed を乱択＋台帳(JSON)を出力
+    }),
+  ],
+};
+```
+
+主なオプション: `wasm`（`"plain"`/`"obfuscated"`/パス文字列）、`wasmPath`（明示パス）、
+`rotateSeed`（ビルドごと seed ローテーション）、`manifest`（seed 台帳の出力先）、
+`flatten`（false で直線バイトコード、デバッグ用）。`.ts2` の保存で HMR 再コンパイル。
+
+React 側は `logic` をそのまま渡すだけ。canvas を 1 枚マウントする場合:
 
 ```jsx
 import { useVaultCanvas } from "@ts2vault/runtime/react";
-const { canvasRef, set } = useVaultCanvas({
-  wasm: fetch(wasmUrl), module: logic.module, seed: logic.seed,
-  globalIndex: logic.globalIndex, width: 320, height: 180,
-  initial: { hp: 100 },
+import logic from "./game.ts2?vault";
+
+const { canvasRef, set } = useVaultCanvas(logic, {
+  width: 320, height: 180, initial: { hp: 100 },
 });
 // <canvas ref={canvasRef} onClick={() => set("attack", 1)} />
 ```
 
-Vite プラグインがビルド時にこれを暗号化バイトコードへコンパイルし、React からは
-名前付きスロットとして読み書きするだけ:
+DOM に状態を表示する素朴な使い方なら `useVault`:
 
 ```jsx
+import { useVault } from "@ts2vault/runtime/react";
 import logic from "./game.ts2?vault";
-import wasmUrl from "@ts2vault/vm.wasm?url";
 
-const { state, tick, set } = useVault({
-  wasm: fetch(wasmUrl), module: logic.module, seed: logic.seed,
-  globalIndex: logic.globalIndex, initial: { hp: 50, atk: 20 },
-});
+const { state, tick, set } = useVault(logic, { initial: { hp: 50, atk: 20 } });
 // state.hp を表示、tick() で 1 ティック進める
+```
+
+### trap からの回復
+
+VM が trap（`step-limit`・`div-by-zero` など）すると、両フックは `trap` に
+その名前をセットし、**それ以上ティックを進めません**（canvas 版は rAF ループを
+停止）。`recover(initial?)` が同じモジュールから**新しい VM を作り直して**状態を
+再シードし、trap を解除してループを再開します。本番で VM が無言で固まるのを防ぎ、
+「ゲームオーバー → リスタート」を実装できます:
+
+```jsx
+const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height, initial });
+// {trap && <Overlay onRestart={() => recover(initial)}>VM trap: {trap}</Overlay>}
 ```
 
 ## ロードマップ
@@ -148,6 +200,16 @@ const { state, tick, set } = useVault({
 - [x] M3: 言語機能拡充（`&&` `||` `!`・`while`・複合代入）— VM 命令追加なし
 - [x] M3: インタプリタの IR 段階難読化（**自前** LLVM パスプラグイン：制御フロー
       平坦化・偽制御フロー・命令置換）。OLLVM フォーク非依存。`tools/` 参照。
+- [x] M4: DX — `@ts2vault/vite` 独立パッケージ化（wasm 自動配信・難読化 wasm 差し替え・
+      `rotateSeed` 運用・HMR）、`useVault(logic)` へ API 簡素化
+- [x] M4: 信頼性 — trap のアプリ回復（`trap` / `recover()`）+ 行・列・キャレットつき
+      コンパイルエラー診断（`CompileError.line/column/reason/frame`）
+- [x] M4: 固定長配列 `let board: i32[N];`（動的添字 LOADI/STOREI・範囲チェック付き）
+- [x] M4: 改ざん検知 — バイトコードに自己検証ダイジェストを埋め込み、ロード時に照合
+      （パッチ＝復号して命令を書き換える攻撃を `bad-digest` trap で阻止。v3 header）
+- [x] M4: CI — 難読化ビルドの週次＋手動検証（arm64・プラグイン→難読化 wasm→E2E）
+- [x] M4: 実ブラウザ E2E（Playwright/headless Chromium）— canvas 描画・wasm
+      ロード・入力駆動を本番バンドルで検証、通常 CI に組込み
 - [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。

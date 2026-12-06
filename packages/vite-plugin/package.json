@@ -1,0 +1,21 @@
+{
+  "name": "@ts2vault/vite",
+  "version": "0.0.1",
+  "description": "Vite plugin for ts2vault: import a .ts2 logic module and get back the encrypted bytecode plus the VM wasm, wired automatically",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "private": true,
+  "peerDependencies": {
+    "vite": ">=4"
+  },
+  "dependencies": {
+    "@ts2vault/compiler": "*"
+  }
+}
