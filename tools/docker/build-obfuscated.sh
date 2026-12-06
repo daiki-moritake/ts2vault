@@ -78,6 +78,13 @@ echo "   wasm size: $(wc -c < "$WASM") bytes"
 # obfuscation changed behavior, these fail. Node ships in the image's apt? No —
 # so this step is best-effort: run it only if node is present.
 if command -v node >/dev/null 2>&1; then
+  # The runtime e2e imports the compiler, which imports `typescript`. Ensure
+  # that dep is present (the image doesn't ship it); install into the mounted
+  # compiler package if missing. Prefer a clean install, fall back to install.
+  if [ ! -d "$REPO/packages/compiler/node_modules/typescript" ]; then
+    echo "   installing compiler deps (typescript) for the e2e..."
+    ( cd "$REPO/packages/compiler" && (npm ci --silent || npm install --silent) )
+  fi
   echo "   running e2e against the obfuscated wasm..."
   ( cd "$REPO/packages/runtime" && node --test ) && \
     echo "   e2e PASS on obfuscated wasm (behavior preserved)" || \

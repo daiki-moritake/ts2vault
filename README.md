@@ -117,9 +117,21 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 ### canvas 描画（DOM 隠蔽）
 
 `tick()` 内で描画組み込み `clear/rect/number` を呼ぶと、VM が描画コマンドを
-線形メモリに emit し、ランタイムの canvas ドライバが `<canvas>` に描きます。
+線形メモリに emit し、ランタイムの描画ドライバが `<canvas>` に描きます。
 数字は内蔵の 3×5 ビットマップフォントで描かれるため、**HP バー・数字・状態は
 DOM として一切存在しません**（要素検証タブには `<canvas>` が 1 枚あるだけ）。
+
+描画バックエンドは差し替え可能です（`useVaultCanvas` の `backend` オプション）:
+
+- **`"auto"`（既定）**: WebGL2 が使えれば GPU バッチ描画、無ければ Canvas 2D に
+  フォールバック
+- **`"webgl"`**: WebGL2 を強制（全矩形を 1 ドローコールのインスタンシングで描画。
+  数百〜数千要素でも高速。画面が頂点バッファ＋シェーダになるため解析もさらに困難）
+- **`"2d"`**: Canvas 2D（普遍的フォールバック）
+
+VM・バイトコード・ゲームコードは**どのバックエンドでも無変更**です（VM は draw
+コマンドの意味を解釈せず、`EMIT` で値を積むだけ。規約を知るのは描画ドライバのみ）。
+選択されたバックエンド名は `backendName` で取得できます。
 
 ```ts
 let hp: i32;
@@ -210,7 +222,9 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
 - [x] M4: CI — 難読化ビルドの週次＋手動検証（arm64・プラグイン→難読化 wasm→E2E）
 - [x] M4: 実ブラウザ E2E（Playwright/headless Chromium）— canvas 描画・wasm
       ロード・入力駆動を本番バンドルで検証、通常 CI に組込み
-- [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
+- [x] M4: WebGL 描画バックエンド — GPU インスタンシングで全矩形を 1 ドローコール。
+      `backend: "auto"`（WebGL2→2D フォールバック）。VM/バイトコード無変更
+- [ ] M5: WebGPU バックエンド（WebGL と同型のインスタンシングを WGSL で）
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 
