@@ -45,6 +45,18 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # Self-hosted robustness: ensure ~/.cargo/bin is on PATH for later steps and
+      # fail fast with a clear message if the rustup shim is momentarily broken
+      # (we've seen the shim flake right after a background rustup self-update,
+      # which otherwise surfaces as a cryptic "cargo: command not found").
+      - name: Ensure cargo on PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version || {
+            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
+            exit 1
+          }
+
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -94,6 +106,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+
+      # See the test job: self-hosted shim robustness.
+      - name: Ensure cargo on PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version || {
+            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
+            exit 1
+          }
 
       - name: Cache cargo
         uses: actions/cache@v4
