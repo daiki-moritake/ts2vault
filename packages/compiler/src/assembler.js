@@ -87,6 +87,14 @@ export class Assembler {
           pushU16(code, ins.g);
           break;
         }
+        case "LOADL":
+        case "STOREL": {
+          if (ins.l < 0 || ins.l > 0xffff) {
+            throw new Error(`local index out of range: ${ins.l}`);
+          }
+          pushU16(code, ins.l);
+          break;
+        }
         case "JMP":
         case "JZ":
         case "JNZ": {
@@ -95,6 +103,22 @@ export class Assembler {
             throw new Error(`undefined jump label: ${ins.label}`);
           }
           pushU16(code, target);
+          break;
+        }
+        case "CALL": {
+          const target = labelOffset.get(ins.label);
+          if (target === undefined) {
+            throw new Error(`undefined call target: ${ins.label}`);
+          }
+          if (ins.nargs < 0 || ins.nargs > 255) {
+            throw new Error(`CALL nargs out of range: ${ins.nargs}`);
+          }
+          if (ins.nlocals < 0 || ins.nlocals > 255) {
+            throw new Error(`CALL nlocals out of range: ${ins.nlocals}`);
+          }
+          pushU16(code, target);
+          code.push(ins.nargs & 0xff);
+          code.push(ins.nlocals & 0xff);
           break;
         }
         case "EMIT": {
@@ -144,10 +168,14 @@ function instrSize(op) {
     case "PUSHC":
     case "LOADG":
     case "STOREG":
+    case "LOADL":
+    case "STOREL":
     case "JMP":
     case "JZ":
     case "JNZ":
       return 1 + 2;
+    case "CALL":
+      return 1 + 2 + 1 + 1; // addr(u16) + nargs(u8) + nlocals(u8)
     case "EMIT":
       return 1 + 1;
     default:

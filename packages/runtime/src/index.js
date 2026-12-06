@@ -23,6 +23,8 @@ export const TRAP = {
   11: "step-limit",
   12: "draw-overflow",
   13: "bad-digest",
+  14: "call-overflow",
+  15: "bad-frame",
   "-1": "no-module",
 };
 

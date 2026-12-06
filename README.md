@@ -79,9 +79,16 @@ docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated
 ```ts
 let hp: i32;
 let atk: i32;
+let def: i32;
+
+// ユーザー定義関数（M6）: 実際の VM コールフレーム（CALL/RET）にコンパイルされる。
+function dmg(a: i32, d: i32): i32 {
+  return max(a - d, 1);
+}
 
 export function tick(): void {
-  hp = max(hp - atk, 0);
+  let got: i32 = dmg(atk, def); // ローカル変数（フレームスロット）
+  hp = max(hp - got, 0);
 }
 ```
 
@@ -103,16 +110,25 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 - 状態: `let x: i32;`（スカラ）、`let board: i32[N];`（固定長配列・N は正の整数
   リテラル）。配列は状態ウィンドウ上の連続スロットを占め、`board[i]` は動的添字で
   読み書きできます（範囲外・負の添字は `bad-global` trap）
+- **関数（M6）**: `function name(a: i32, ...): i32 { ... }`。i32 引数と i32 戻り値。
+  **本物の VM コールフレーム（CALL/RET）** にコンパイルされ（インライン展開ではない）、
+  引数・ローカルはオペランドスタック上のフレームに置かれます（`LOADL`/`STOREL`）。
+  **再帰も可**（深すぎる再帰は `call-overflow` trap で安全に停止）。関数は 1 つずつ
+  独立に平坦化されるので、制御フロー難読化は関数にも及びます
+- **ローカル変数（M6）**: 関数・`tick()` 内で `let t: i32 = expr;`。初期化必須。
+  同名のグローバル状態をシャドウします
 - 式: `+ - * / %`、単項 `-` `!`、比較（`== === != !== < <= > >=`）、
-  論理 `&&` `||`、`min(a,b)` `max(a,b)`、整数リテラル、括弧、`board[i]`
+  論理 `&&` `||`、`min(a,b)` `max(a,b)`、**ユーザー関数呼び出し**、整数リテラル、
+  括弧、`board[i]`
 - 文: 代入（複合代入 `+= -= *= /= %=` 含む／配列要素 `board[i] += e` も可）、
-  `clear/rect/number` 描画、`if`/`else`、`while`、ブロック
+  ローカル `let` 宣言、`clear/rect/number` 描画、`if`/`else`、`while`、
+  **`for`（`while` に脱糖）**、**`return`**、ブロック
 
 > `&&` / `||` について: このサブセットの式は副作用を持たない（代入は文、
-> 呼べる関数は純粋な `min`/`max` のみ）ため、両辺評価は短絡と観測同値です。
-> これを利用し、分岐のない整数演算に落として評価します（式中にジャンプが
-> 出ないので、制御フロー平坦化のブロック不変条件を壊しません）。無限ループは
-> VM の STEP_LIMIT で trap します。
+> ユーザー関数も引数・グローバルを読んで値を返すだけで式に副作用を持ち込まない）ため、
+> 両辺評価は短絡と観測同値です。これを利用し、分岐のない整数演算に落として評価します
+> （式中にジャンプが出ないので、制御フロー平坦化のブロック不変条件を壊しません）。
+> 無限ループ・無限再帰は VM の STEP_LIMIT / CALL_CAP で trap します。
 
 ### canvas 描画（DOM 隠蔽）
 
@@ -228,6 +244,10 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       `backend: "auto"`（WebGL2→2D フォールバック）。VM/バイトコード無変更
 - [x] M5: WebGPU 描画バックエンド — WebGL と同型のインスタンシングを WGSL で。
       `backend: "auto"` は WebGPU→WebGL2→2D の 3 段フォールバック。VM/バイトコード無変更
+- [x] M6: ユーザー定義関数（**本物の CALL/RET コールフレーム**）・ローカル変数
+      （フレームスロット `LOADL`/`STOREL`）・`for`・`return`・再帰。VM にコール
+      スタックと 4 命令を追加（v4 header）。関数は 1 つずつ独立に平坦化され難読化対象。
+      深すぎる再帰は `call-overflow` で安全停止。平坦/直線・実ブラウザで挙動一致を検証
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 

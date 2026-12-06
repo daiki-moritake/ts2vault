@@ -23,11 +23,11 @@ test("compiles a damage tick and encrypts it", () => {
   // Ciphertext must not start with the plaintext magic.
   assert.notDeepEqual([...module.slice(0, 4)], MAGIC, "header must be encrypted");
 
-  // Decrypt and confirm the v3 header is valid plaintext.
+  // Decrypt and confirm the v4 header is valid plaintext.
   const dec = module.slice();
   xorInPlace(seed, dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
-  assert.equal(dec[4] | (dec[5] << 8), 3, "version=3");
+  assert.equal(dec[4] | (dec[5] << 8), 4, "version=4");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
   // layout_seed at offset 10..14 (LE)
   const ls = (dec[10] | (dec[11] << 8) | (dec[12] << 16) | (dec[13] << 24)) >>> 0;
@@ -94,7 +94,7 @@ test("rejects assignment to undeclared state", () => {
 test("rejects unknown identifier in expression", () => {
   assert.throws(
     () => compile(`let hp: i32;\nexport function tick(): void { hp = mp + 1; }`),
-    /unknown state 'mp'/
+    /unknown variable 'mp'/
   );
 });
 
@@ -232,7 +232,7 @@ test("diagnostics point at an undeclared identifier mid-line", () => {
     assert.fail("expected a CompileError");
   } catch (e) {
     assert.equal(e.line, 3);
-    assert.equal(e.reason, "unknown state 'missing'");
+    assert.equal(e.reason, "unknown variable 'missing'");
     // caret under `missing`
     const [, caret] = e.frame.split("\n");
     const srcLine = e.frame.split("\n")[0];
@@ -301,5 +301,108 @@ test("rejects assigning to a whole array", () => {
         `let a: i32[3];\nlet x: i32;\nexport function tick(): void { a = x; }`
       ),
     /cannot assign to whole array/
+  );
+});
+
+// --- M6: function / local / for / return front-end validation ---
+
+test("a program with functions and locals compiles", () => {
+  const { module, globals } = compile(`
+    let hp: i32;
+    function dmg(a: i32, d: i32): i32 { let r: i32 = a - d; return max(r, 1); }
+    export function tick(): void {
+      let got: i32 = dmg(hp, 3);
+      hp = hp - got;
+    }
+  `);
+  assert.ok(module.length > 0);
+  // Functions add no globals — only state slots do.
+  assert.deepEqual(globals, ["hp"]);
+});
+
+test("for-loop compiles (desugars to a while)", () => {
+  const { module } = compile(`
+    let total: i32;
+    export function tick(): void {
+      total = 0;
+      for (let i: i32 = 0; i < 10; i = i + 1) { total = total + i; }
+    }
+  `);
+  assert.ok(module.length > 0);
+});
+
+test("rejects a function without an i32 return type", () => {
+  assert.throws(
+    () => compile(`function f(x: i32): void { return; }\nexport function tick(): void {}`),
+    /must declare an i32 return type/
+  );
+});
+
+test("rejects an untyped function parameter", () => {
+  assert.throws(
+    () => compile(`function f(x): i32 { return x; }\nexport function tick(): void {}`),
+    /must be typed i32/
+  );
+});
+
+test("rejects calling a function with the wrong arity", () => {
+  assert.throws(
+    () =>
+      compile(`
+        function add(a: i32, b: i32): i32 { return a + b; }
+        let x: i32;
+        export function tick(): void { x = add(1); }
+      `),
+    /takes exactly 2 argument/
+  );
+});
+
+test("rejects calling an unknown function", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = nope(1); }`),
+    /unknown function 'nope'/
+  );
+});
+
+test("rejects redefining a built-in (max)", () => {
+  assert.throws(
+    () => compile(`function max(a: i32, b: i32): i32 { return a; }\nexport function tick(): void {}`),
+    /cannot be redefined/
+  );
+});
+
+test("rejects a local without an initializer", () => {
+  assert.throws(
+    () => compile(`export function tick(): void { let x: i32; }`),
+    /needs an initializer/
+  );
+});
+
+test("a local shadows a same-named global inside a function", () => {
+  // Should compile: inside f, `hp` refers to the param, not the global slot.
+  const { globals } = compile(`
+    let hp: i32;
+    function f(hp: i32): i32 { return hp + 1; }
+    export function tick(): void { hp = f(hp); }
+  `);
+  assert.deepEqual(globals, ["hp"]);
+});
+
+test("rejects duplicate function definitions", () => {
+  assert.throws(
+    () =>
+      compile(`
+        function f(a: i32): i32 { return a; }
+        function f(a: i32): i32 { return a + 1; }
+        export function tick(): void {}
+      `),
+    /duplicate function 'f'/
+  );
+});
+
+test("rejects a draw command used as an expression value", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = rect(0,0,1,1,0); }`),
+    /draw command/
   );
 });

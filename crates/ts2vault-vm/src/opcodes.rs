@@ -49,10 +49,17 @@ pub enum Op {
     // slot order).
     LoadI,  // pop index -> push globals[index]
     StoreI, // pop index, pop value -> globals[index] = value
+    // Function support (M6): local variables live on the operand stack in a
+    // call frame based at `fp`; calls push a return frame. Appended at the end
+    // so every existing opcode keeps its canonical slot index.
+    LoadL,  // u16 idx       -> push stack[fp + idx]
+    StoreL, // u16 idx       -> v = pop; stack[fp + idx] = v
+    Call,   // u16 addr, u8 nargs, u8 nlocals -> build a frame and jump to addr
+    Ret,    // return value is top of stack; unwind the frame to the caller
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 28;
+pub const NUM_OPS: usize = 32;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 pub const LOGICAL: [Op; NUM_OPS] = [
@@ -60,11 +67,12 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Neg, Op::Min, Op::Max,
     Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Not,
     Op::Jmp, Op::Jz, Op::Jnz, Op::Emit, Op::LoadI, Op::StoreI,
+    Op::LoadL, Op::StoreL, Op::Call, Op::Ret,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-pub const VERSION: u16 = 3; // v3: adds a tamper-detection digest to the header
+pub const VERSION: u16 = 4; // v4: user-defined functions (call frames); v3 = digest
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS

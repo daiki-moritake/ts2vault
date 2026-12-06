@@ -407,3 +407,134 @@ test("a multi-op tick computes correctly", async () => {
   assert.equal(m.get("dmg"), 1);
   assert.equal(m.get("hp"), 81);
 });
+
+// --- M6: user-defined functions (real CALL/RET frames) ---
+
+test("user function call with args + return (both codegens)", async () => {
+  const src = `
+    let hp: i32;
+    let atk: i32;
+    let def: i32;
+    function dmg(a: i32, d: i32): i32 {
+      let raw: i32 = a - d;
+      return max(raw, 1);
+    }
+    export function tick(): void {
+      hp = max(hp - dmg(atk, def), 0);
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("hp", 100).set("atk", 30).set("def", 12);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("hp"), 82, `100 - max(30-12,1)=82 (flatten=${flatten})`);
+    // chip damage when defense exceeds attack
+    m.set("def", 99);
+    assert.equal(m.tick(), "ok");
+    assert.equal(m.get("hp"), 81, `82 - max(30-99,1)=81 (flatten=${flatten})`);
+  }
+});
+
+test("local variables are frame-scoped and don't collide across calls", async () => {
+  // Two functions each use a local named `t`; nested calls must not clobber.
+  const src = `
+    let out: i32;
+    function square(x: i32): i32 { let t: i32 = x * x; return t; }
+    function sumsq(a: i32, b: i32): i32 {
+      let t: i32 = square(a) + square(b);
+      return t;
+    }
+    export function tick(): void { out = sumsq(3, 4); }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("out"), 25, `3*3 + 4*4 = 25 (flatten=${flatten})`);
+  }
+});
+
+test("recursion runs in the real VM (factorial, both codegens)", async () => {
+  const src = `
+    let out: i32;
+    function fact(n: i32): i32 {
+      if (n <= 1) { return 1; }
+      return n * fact(n - 1);
+    }
+    export function tick(): void { out = fact(6); }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("out"), 720, `6! = 720 (flatten=${flatten})`);
+  }
+});
+
+test("for-loop desugars and runs (both codegens)", async () => {
+  const src = `
+    let total: i32;
+    export function tick(): void {
+      total = 0;
+      for (let i: i32 = 0; i < 5; i = i + 1) {
+        total = total + i;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("total"), 10, `0+1+2+3+4 = 10 (flatten=${flatten})`);
+  }
+});
+
+test("mutual-ish forward reference: a function may call one declared later", async () => {
+  const src = `
+    let out: i32;
+    function a(x: i32): i32 { return b(x) + 1; }
+    function b(x: i32): i32 { return x * 2; }
+    export function tick(): void { out = a(10); }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.tick(), "ok");
+  assert.equal(m.get("out"), 21, "b(10)=20, a=21");
+});
+
+test("tick() may use its own locals (both codegens)", async () => {
+  const src = `
+    let hp: i32;
+    export function tick(): void {
+      let before: i32 = hp;
+      let step: i32 = 7;
+      hp = before - step;
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("hp", 50);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("hp"), 43, `50-7 (flatten=${flatten})`);
+  }
+});
+
+test("deep runaway recursion traps with call-overflow (not a host crash)", async () => {
+  const src = `
+    let out: i32;
+    function loop(n: i32): i32 { return loop(n + 1); }
+    export function tick(): void { out = loop(0); }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.tick(), "call-overflow");
+});

@@ -45,6 +45,8 @@ fn trap_code(t: &Trap) -> i32 {
         Trap::StepLimit => 11,
         Trap::DrawOverflow => 12,
         Trap::BadDigest => 13,
+        Trap::CallOverflow => 14,
+        Trap::BadFrame => 15,
     }
 }
 
