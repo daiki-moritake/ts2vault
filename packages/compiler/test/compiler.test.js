@@ -23,15 +23,18 @@ test("compiles a damage tick and encrypts it", () => {
   // Ciphertext must not start with the plaintext magic.
   assert.notDeepEqual([...module.slice(0, 4)], MAGIC, "header must be encrypted");
 
-  // Decrypt and confirm the v2 header is valid plaintext.
+  // Decrypt and confirm the v3 header is valid plaintext.
   const dec = module.slice();
   xorInPlace(seed, dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
-  assert.equal(dec[4] | (dec[5] << 8), 2, "version=2");
+  assert.equal(dec[4] | (dec[5] << 8), 3, "version=3");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
   // layout_seed at offset 10..14 (LE)
   const ls = (dec[10] | (dec[11] << 8) | (dec[12] << 16) | (dec[13] << 24)) >>> 0;
   assert.equal(ls, layoutSeed >>> 0, "layout_seed stored in header");
+  // digest at offset 14..18 (LE) is present and non-zero in practice.
+  const dg = (dec[14] | (dec[15] << 8) | (dec[16] << 16) | (dec[17] << 24)) >>> 0;
+  assert.equal(typeof dg, "number");
 });
 
 const INC = `

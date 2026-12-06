@@ -64,7 +64,30 @@ pub const LOGICAL: [Op; NUM_OPS] = [
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-pub const VERSION: u16 = 2; // v2: per-build opcode layout
+pub const VERSION: u16 = 3; // v3: adds a tamper-detection digest to the header
+
+/// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
+/// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS
+/// compiler (`digest` in opcodes.js). This is NOT a cryptographic MAC — the
+/// module is already XOR-obfuscated; the point is that flipping a byte of the
+/// decrypted bytecode (a patch) no longer "just works": the attacker must also
+/// recompute this digest and re-encrypt, i.e. understand the integrity layer.
+///
+/// FNV-1a-style mix: fold the seed in, then each byte, then a final avalanche.
+pub fn digest(seed: u32, bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c9dc5 ^ seed;
+    for &b in bytes {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    // Avalanche (xorshift-multiply) so small input changes spread.
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b3c6d);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297a2d39);
+    h ^= h >> 15;
+    h
+}
 
 /// A per-build mapping between physical bytes and logical opcodes.
 ///

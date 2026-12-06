@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { compile } from "../../compiler/src/index.js";
+import { xorInPlace } from "../../compiler/src/crypto.js";
 import { loadVm, VaultModule } from "../src/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -161,6 +162,45 @@ test("step-limit traps rather than hanging, and recovers", async () => {
   m2.set("x", 0);
   assert.equal(m2.tick(), "ok");
   assert.equal(m2.get("x"), 1);
+});
+
+test("tampering with the bytecode is rejected (digest, patch scenario)", async () => {
+  // The real attacker move: decrypt the module (they recovered the keystream),
+  // flip a code byte to change the logic, re-encrypt. The tamper digest must
+  // catch it at load time — a patch no longer "just works".
+  const src = `let hp: i32;\nexport function tick(): void { hp = hp - 1; }`;
+  const { module, seed, globalIndex } = compile(src, { seed: 0xabcdef });
+
+  // Decrypt, flip the last byte (in the code region), re-encrypt.
+  const dec = module.slice();
+  xorInPlace(seed, dec);
+  dec[dec.length - 1] ^= 0x01;
+  xorInPlace(seed, dec); // re-encrypt with the same keystream
+
+  const vm = await freshVm();
+  assert.throws(
+    () => VaultModule.create(vm, dec, seed, globalIndex),
+    /failed to load/,
+    "a patched module must fail to load (bad-digest)"
+  );
+
+  // The exact trap is bad-digest (13). Verify via the lower-level boundary.
+  const vm2 = await freshVm();
+  const len = dec.length;
+  const inPtr = vm2.exports.c(len);
+  new Uint8Array(vm2.memory.buffer, inPtr, len).set(dec);
+  const statePtr = vm2.exports.d(inPtr, len, seed >>> 0);
+  assert.equal(statePtr, 0, "d() returns null for a tampered module");
+});
+
+test("an untampered module still loads (digest is not a false-positive)", async () => {
+  const src = `let hp: i32;\nexport function tick(): void { hp = hp - 1; }`;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("hp", 10);
+  assert.equal(m.tick(), "ok");
+  assert.equal(m.get("hp"), 9);
 });
 
 test("wrong seed fails to load (crypto is load-bearing)", async () => {

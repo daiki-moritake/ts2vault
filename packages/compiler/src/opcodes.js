@@ -49,7 +49,29 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-export const VERSION = 2; // v2: per-build opcode layout
+export const VERSION = 3; // v3: adds a tamper-detection digest to the header
+
+/**
+ * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust
+ * `opcodes::digest` byte-for-byte. FNV-1a-style mix + avalanche. Not a
+ * cryptographic MAC — see the Rust doc comment. Returns an unsigned 32-bit int.
+ * @param {number} seed  u32
+ * @param {Uint8Array|number[]} bytes
+ * @returns {number} u32
+ */
+export function digest(seed, bytes) {
+  let h = (0x811c9dc5 ^ (seed >>> 0)) >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    h = (h ^ (bytes[i] & 0xff)) >>> 0;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  h = (h ^ (h >>> 15)) >>> 0;
+  h = Math.imul(h, 0x2c1b3c6d) >>> 0;
+  h = (h ^ (h >>> 12)) >>> 0;
+  h = Math.imul(h, 0x297a2d39) >>> 0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  return h >>> 0;
+}
 
 /**
  * Derive the per-build opcode layout from `seed`. Returns:

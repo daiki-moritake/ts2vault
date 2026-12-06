@@ -1,4 +1,4 @@
-# ts2vault 独自バイトコード仕様 (v2)
+# ts2vault 独自バイトコード仕様 (v3)
 
 スタックマシン。値は 32bit 符号付き整数（`i32`）。整数のみ。
 
@@ -9,16 +9,31 @@
 ```
 offset  size   field
 0       4      magic = 0x42 0x32 0x56 0x00  ("B2V\0")
-4       2      version (u16, LE) = 2
+4       2      version (u16, LE) = 3
 6       2      num_globals (u16, LE)   ; 状態スロット数 (= 線形メモリ state 領域)
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; オペコード多態化の seed (M2)
-14      ...    consts: num_consts × i32 (LE)
+14      4      digest (u32, LE)        ; 改ざん検知ダイジェスト (M4)
+18      ...    consts: num_consts × i32 (LE)
 ...     ...    code: バイト列（命令列、終端まで）
 ```
 
 ロード時、バイトコードは XOR ローリングキーで暗号化されている（`src/crypto.rs`）。
 VM は復号してから検証・実行する。
+
+## 改ざん検知ダイジェスト (v3 / M4)
+
+`digest` は `layout_seed` で鍵付けした非暗号学的ハッシュ（FNV-1a + avalanche）で、
+**整合性対象バイト**（`num_globals`・`num_consts`・`layout_seed` = `buf[6..14]`、
+続いて本体 `buf[18..]`）を対象に計算し、header に焼き込む。VM はロード時に再計算して
+照合し、1 バイトでも不一致なら `bad-digest` で trap する。
+
+狙いは**パッチ（書き換え）の阻止**。暗号化は「読む」を妨げるが、鍵を復元した解析者が
+復号して命令を 1 バイト書き換える攻撃は暗号だけでは防げない。ダイジェストは平文
+モジュールに対して計算されるため、攻撃者は書き換え後に**ダイジェストを再計算して
+再暗号化**しなければならず、「1 バイト反転」が「整合性層の理解と再構築」に跳ね上がる。
+`layout_seed` も対象なので、より単純な命令レイアウトへの差し替えもできない。
+コンパイラ (`opcodes.js: digest`) と VM (`opcodes.rs: digest`) はバイト一致でミラー。
 
 ## オペコード多態化 (v2 / M2)
 

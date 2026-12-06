@@ -22,6 +22,7 @@ pub enum Trap {
     UnknownOpcode(u8),
     StepLimit,
     DrawOverflow,
+    BadDigest,
 }
 
 /// Hard cap on executed instructions per tick — stops a crafted/corrupt module
@@ -43,8 +44,9 @@ impl Module {
     /// Parse a *decrypted* module buffer. Validates header and bounds, and
     /// derives the per-build opcode layout from the header's `layout_seed`.
     pub fn parse(buf: &[u8]) -> Result<Module, Trap> {
-        // header is 14 bytes in v2 (adds a u32 layout_seed at offset 10)
-        const HEADER: usize = 14;
+        // header is 18 bytes in v3: magic(4) version(2) num_globals(2)
+        // num_consts(2) layout_seed(4) digest(4). The digest is at offset 14.
+        const HEADER: usize = 18;
         if buf.len() < HEADER {
             return Err(Trap::Truncated);
         }
@@ -58,6 +60,19 @@ impl Module {
         let num_globals = u16::from_le_bytes([buf[6], buf[7]]) as usize;
         let num_consts = u16::from_le_bytes([buf[8], buf[9]]) as usize;
         let layout_seed = u32::from_le_bytes([buf[10], buf[11], buf[12], buf[13]]);
+        let stored_digest = u32::from_le_bytes([buf[14], buf[15], buf[16], buf[17]]);
+
+        // Tamper check: recompute the digest over the integrity-relevant bytes
+        // (num_globals, num_consts, layout_seed at [6..14], then the body at
+        // [18..]) keyed by layout_seed, and compare. A patched byte — in the
+        // code, the consts, or the layout seed — fails here. Digest is over the
+        // plaintext module, so an attacker must re-encrypt after recomputing it.
+        let mut integrity: Vec<u8> = Vec::with_capacity(8 + buf.len().saturating_sub(HEADER));
+        integrity.extend_from_slice(&buf[6..14]);
+        integrity.extend_from_slice(&buf[HEADER..]);
+        if op::digest(layout_seed, &integrity) != stored_digest {
+            return Err(Trap::BadDigest);
+        }
 
         let consts_start: usize = HEADER;
         let consts_bytes = num_consts
@@ -435,14 +450,23 @@ mod tests {
         layout.phys[o as usize]
     }
 
-    // Wrap code bytes in a v2 header carrying the layout seed.
+    // Wrap code bytes in a v3 header carrying the layout seed + a valid digest.
     fn module_bytes(num_globals: u16, code: Vec<u8>) -> Vec<u8> {
+        // meta = num_globals, num_consts, layout_seed (the bytes parse() digests
+        // from buf[6..14]); body = consts (none here) + code.
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&num_globals.to_le_bytes());
+        meta.extend_from_slice(&0u16.to_le_bytes()); // num_consts
+        meta.extend_from_slice(&TEST_SEED.to_le_bytes()); // layout_seed
+        let mut integrity = meta.clone();
+        integrity.extend_from_slice(&code);
+        let d = op::digest(TEST_SEED, &integrity);
+
         let mut buf = Vec::new();
         buf.extend_from_slice(&op::MAGIC);
         buf.extend_from_slice(&op::VERSION.to_le_bytes());
-        buf.extend_from_slice(&num_globals.to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes()); // num_consts
-        buf.extend_from_slice(&TEST_SEED.to_le_bytes()); // layout_seed
+        buf.extend_from_slice(&meta);
+        buf.extend_from_slice(&d.to_le_bytes());
         buf.extend_from_slice(&code);
         buf
     }
@@ -522,19 +546,29 @@ mod tests {
     }
 
     #[test]
-    fn wrong_layout_seed_misreads_the_program() {
-        // Same code bytes, but a module header claiming a different layout seed
-        // decodes the bytes as different (or invalid) instructions — proving the
-        // opcode encoding is per-build.
+    fn wrong_layout_seed_is_rejected_by_the_digest() {
+        // The opcode encoding is per-build (keyed by layout_seed), and since v3
+        // the digest covers the layout_seed too. So corrupting the seed field no
+        // longer silently misreads the program — it fails the tamper check at
+        // parse time. (This is strictly stronger than the old behavior, where a
+        // bad seed merely produced garbage instructions.)
         let mut buf = damage_module();
-        // corrupt the layout_seed field (offset 10..14) to a different value
-        buf[10] ^= 0xFF;
-        let m = Module::parse(&buf).unwrap();
-        let mut vm = Vm::new(m);
-        vm.set_global(0, 50);
-        // Overwhelmingly likely to trap or compute something other than 30.
-        let r = vm.tick();
-        let wrong = r.is_err() || vm.get_global(0) != 30;
-        assert!(wrong, "a different layout seed must not reproduce the logic");
+        buf[10] ^= 0xFF; // corrupt the layout_seed field (offset 10..14)
+        assert_eq!(Module::parse(&buf).unwrap_err(), Trap::BadDigest);
+    }
+
+    #[test]
+    fn tampering_with_code_is_rejected_by_the_digest() {
+        // Flip a byte in the code region (a "patch"): the digest must catch it.
+        let mut buf = damage_module();
+        let last = buf.len() - 1;
+        buf[last] ^= 0x01; // corrupt the final (code) byte
+        assert_eq!(Module::parse(&buf).unwrap_err(), Trap::BadDigest);
+    }
+
+    #[test]
+    fn a_valid_module_passes_the_digest() {
+        // Sanity: an untampered module parses (digest matches).
+        assert!(Module::parse(&damage_module()).is_ok());
     }
 }

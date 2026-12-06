@@ -4,7 +4,7 @@
 // byte under the per-build layout. Produces the plaintext module; encryption is
 // a later step.
 
-import { OP, MAGIC, VERSION, deriveLayout } from "./opcodes.js";
+import { OP, MAGIC, VERSION, deriveLayout, digest } from "./opcodes.js";
 
 /**
  * An instruction is one of:
@@ -110,15 +110,27 @@ export class Assembler {
       }
     }
 
-    // --- Header (v2, 14 bytes) + consts + code ---
+    // --- Body (consts + code) ---
+    const body = [];
+    for (const c of this.consts) pushI32(body, c);
+    for (const b of code) body.push(b);
+
+    // --- Integrity-relevant header fields (num_globals, num_consts,
+    //     layout_seed), matching Rust's digest input: buf[6..14] then body. ---
+    const meta = [];
+    pushU16(meta, this.numGlobals);
+    pushU16(meta, this.consts.length);
+    pushU32(meta, this.layoutSeed);
+    const integrity = meta.concat(body);
+    const d = digest(this.layoutSeed, integrity);
+
+    // --- Header (v3, 18 bytes): magic ver nglob nconst layout_seed digest ---
     const out = [];
     out.push(...MAGIC);
     pushU16(out, VERSION);
-    pushU16(out, this.numGlobals);
-    pushU16(out, this.consts.length);
-    pushU32(out, this.layoutSeed);
-    for (const c of this.consts) pushI32(out, c);
-    out.push(...code);
+    out.push(...meta); // num_globals, num_consts, layout_seed (8 bytes)
+    pushU32(out, d); // tamper-detection digest
+    out.push(...body);
 
     return new Uint8Array(out);
   }
