@@ -7,9 +7,17 @@ name: Obfuscated build
 # pinned LLVM. This is heavy (a ~1.7GB LLVM download, Docker, native arm64), so
 # it does NOT run per-PR: it runs weekly and on demand.
 #
-# Runner: ubuntu-24.04-arm. The toolchain pins LLVM 23.1.7's Linux ARM64
-# prebuilt (no official macOS arm64 build exists), and the plugin ABI is
-# version-specific, so we build natively on arm64 — matching tools/docker.
+# Runner: SELF-HOSTED arm64 (labels: self-hosted, linux, ARM64). The toolchain
+# pins LLVM 23.1.7's Linux ARM64 prebuilt (no official macOS arm64 build
+# exists) and the plugin ABI is version-specific, so we build natively on
+# arm64 — matching tools/docker. A self-hosted arm64 host runs it without
+# emulation, keeps the ~1.7GB LLVM in persistent Docker layers across runs, and
+# costs no hosted-runner minutes.
+#
+# Safety: this workflow has NO pull_request trigger (only schedule +
+# workflow_dispatch), so a fork PR can never run code on the self-hosted
+# machine — only the repo's own develop/main via a maintainer-initiated run.
+# Still, run the self-hosted runner in a dedicated/ephemeral environment.
 
 on:
   schedule:
@@ -17,34 +25,25 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch: {}
 
-# The GHA Docker layer cache (type=gha) writes to the Actions cache.
 permissions:
   contents: read
-  actions: write
 
 jobs:
   obfuscated:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    # A self-hosted runner auto-carries the `self-hosted`, OS and arch labels;
+    # requiring all three pins this to a Linux arm64 self-hosted host.
+    runs-on: [self-hosted, linux, ARM64]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # Build the toolchain image with a registry-free GHA layer cache so the
-      # ~1.7GB LLVM download and the apt/rust layers are reused across runs.
-      # Load it into the local docker so we can `docker run` it below.
-      - name: Build toolchain image (cached)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: tools/docker/Dockerfile
-          platforms: linux/arm64
-          tags: ts2vault-obf:ci
-          load: true
-          cache-from: type=gha,scope=ts2vault-obf
-          cache-to: type=gha,mode=max,scope=ts2vault-obf
+      # Plain docker build: on a persistent self-hosted host the Docker daemon
+      # already caches layers (incl. the ~1.7GB LLVM download) across runs, so
+      # no buildx/registry cache is needed. Tag locally for the run steps.
+      - name: Build toolchain image
+        run: |
+          docker build --platform=linux/arm64 \
+            -t ts2vault-obf:ci -f tools/docker/Dockerfile .
 
       # Build the plugin, compile the obfuscated VM, and run the e2e suite
       # against it (the script runs node inside the image; it exits non-zero if

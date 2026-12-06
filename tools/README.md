@@ -88,13 +88,20 @@ in the VM crate is ours, we flatten all of them.
 
 ## CI validation
 
-`.github/workflows/obfuscated.yml` runs this whole toolchain on an arm64 runner
-(`ubuntu-24.04-arm`) **weekly and on demand** (`workflow_dispatch`) — not per
-PR, since the LLVM download alone is ~1.7GB. It builds the image (with a GHA
-layer cache so the download is reused), runs `build-obfuscated.sh` (plugin build
-→ obfuscated VM → e2e), and checks per-build variance with a second seed. A
-green run is the regression guard that the plugin still compiles against the
-pinned LLVM and the obfuscation still preserves behavior.
+`.github/workflows/obfuscated.yml` runs this whole toolchain on a **self-hosted
+arm64 runner** (labels `self-hosted, linux, ARM64`) **weekly and on demand**
+(`workflow_dispatch`) — not per PR, since the LLVM download alone is ~1.7GB. It
+builds the image (the self-hosted Docker daemon keeps the LLVM layer across
+runs), runs `build-obfuscated.sh` (plugin build → obfuscated VM → e2e), and
+checks per-build variance with a second seed. A green run is the regression
+guard that the plugin still compiles against the pinned LLVM and the
+obfuscation still preserves behavior.
+
+The workflow has **no `pull_request` trigger** (only `schedule` +
+`workflow_dispatch`), so a fork PR can never run code on the self-hosted
+machine — only the repo's own branches via a maintainer-initiated run. Register
+the runner on an arm64 host (Apple Silicon or Linux arm64) per GitHub's
+self-hosted runner docs, ideally in a dedicated/ephemeral environment.
 
 ## Relationship to the bytecode-level flattening
 
