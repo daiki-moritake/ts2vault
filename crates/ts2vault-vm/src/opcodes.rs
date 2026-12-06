@@ -56,10 +56,19 @@ pub enum Op {
     StoreL, // u16 idx       -> v = pop; stack[fp + idx] = v
     Call,   // u16 addr, u8 nargs, u8 nlocals -> build a frame and jump to addr
     Ret,    // return value is top of stack; unwind the frame to the caller
+    // Bitwise ops (M10 language extension). Each pops b then a, pushes a OP b.
+    // Shifts mask the count to 5 bits to match JS/Rust wrapping-shift semantics.
+    // Appended at the end so every existing opcode keeps its canonical slot.
+    BAnd, // a & b
+    BOr,  // a | b
+    BXor, // a ^ b
+    Shl,  // a << (b & 31)
+    Shr,  // a >> (b & 31)   (arithmetic, sign-preserving)
+    UShr, // a >>> (b & 31)  (logical, zero-fill)
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 32;
+pub const NUM_OPS: usize = 38;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 pub const LOGICAL: [Op; NUM_OPS] = [
@@ -68,11 +77,12 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Not,
     Op::Jmp, Op::Jz, Op::Jnz, Op::Emit, Op::LoadI, Op::StoreI,
     Op::LoadL, Op::StoreL, Op::Call, Op::Ret,
+    Op::BAnd, Op::BOr, Op::BXor, Op::Shl, Op::Shr, Op::UShr,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-pub const VERSION: u16 = 4; // v4: user-defined functions (call frames); v3 = digest
+pub const VERSION: u16 = 5; // v5: bitwise ops; v4 = call frames; v3 = digest
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS

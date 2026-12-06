@@ -565,3 +565,89 @@ test("deep runaway recursion traps with call-overflow (not a host crash)", async
   const m = VaultModule.create(vm, module, seed, globalIndex);
   assert.equal(m.tick(), "call-overflow");
 });
+
+test("bitwise ops run in the real VM, matching JS semantics (both codegens)", async () => {
+  // Covers & | ^ << >> >>> including the arithmetic/logical shift distinction
+  // on a negative operand, which is the whole reason >> and >>> are separate.
+  const src = `
+    let a: i32;
+    let rAnd: i32;
+    let rOr: i32;
+    let rXor: i32;
+    let rShl: i32;
+    let rShr: i32;
+    let rUshr: i32;
+    export function tick(): void {
+      rAnd  = a & 0xFF;
+      rOr   = a | 0x100;
+      rXor  = a ^ 0x0F;
+      rShl  = a << 3;
+      rShr  = a >> 4;
+      rUshr = a >>> 4;
+    }
+  `;
+  const A = -1000003 | 0;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("a", A);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("rAnd"), A & 0xff, `& (flatten=${flatten})`);
+    assert.equal(m.get("rOr"), (A | 0x100) | 0, `| (flatten=${flatten})`);
+    assert.equal(m.get("rXor"), (A ^ 0x0f) | 0, `^ (flatten=${flatten})`);
+    assert.equal(m.get("rShl"), (A << 3) | 0, `<< (flatten=${flatten})`);
+    assert.equal(m.get("rShr"), A >> 4, `>> arithmetic (flatten=${flatten})`);
+    assert.equal(m.get("rUshr"), (A >>> 4) | 0, `>>> logical (flatten=${flatten})`);
+  }
+});
+
+test("const folding: a const expression inlines, uses no slot (both codegens)", async () => {
+  const src = `
+    const W: i32 = 320;
+    const MASK: i32 = 0xFF;
+    const PACKED: i32 = (1 << 4) | (W >>> 6);  // 16 | 5 = 21
+    let out: i32;
+    let masked: i32;
+    let src: i32;
+    export function tick(): void {
+      out = PACKED;
+      masked = src & MASK;
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex, globals } = compile(src, { flatten });
+    // Consts take no runtime slot: only the three `let`s are globals.
+    assert.deepEqual(globals, ["out", "masked", "src"], `no const slots (flatten=${flatten})`);
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("src", 0x1234);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("out"), (1 << 4) | (320 >>> 6), `folded const (flatten=${flatten})`);
+    assert.equal(m.get("masked"), 0x1234 & 0xff, `const used at runtime (flatten=${flatten})`);
+  }
+});
+
+test("void function called as a statement runs in the real VM (both codegens)", async () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    function bump(): void {
+      a = a + 10;
+      b = b + 1;
+    }
+    export function tick(): void {
+      bump();
+      bump();
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("a", 0).set("b", 0);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("a"), 20, `two void calls accumulate (flatten=${flatten})`);
+    assert.equal(m.get("b"), 2, `stack stays balanced via DROP (flatten=${flatten})`);
+  }
+});

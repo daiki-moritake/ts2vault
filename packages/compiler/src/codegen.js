@@ -104,6 +104,13 @@ export function emitLinearStmt(instrs, node) {
       for (const a of node.args) emitExpr(instrs, a);
       instrs.push({ op: "EMIT", n: node.args.length + 1 });
       break;
+    case "call-stmt":
+      // A call used for its side effects. CALL always leaves a return value on
+      // the stack (void functions RET 0 by convention); drop it so the stack
+      // stays balanced — exactly what a statement expects.
+      emitExpr(instrs, node.call);
+      instrs.push({ op: "DROP" });
+      break;
     default:
       throw new Error(`not a linear statement: ${node.kind}`);
   }
@@ -121,6 +128,7 @@ export function generate(program) {
       case "local-store":
       case "store-index":
       case "emit":
+      case "call-stmt":
         emitLinearStmt(instrs, node);
         break;
       case "return":

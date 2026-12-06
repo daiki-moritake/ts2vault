@@ -27,7 +27,7 @@ test("compiles a damage tick and encrypts it", () => {
   const dec = module.slice();
   xorInPlace(keySchedule(seed, keyB), dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
-  assert.equal(dec[4] | (dec[5] << 8), 4, "version=4");
+  assert.equal(dec[4] | (dec[5] << 8), 5, "version=5");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
   // layout_seed at offset 10..14 (LE)
   const ls = (dec[10] | (dec[11] << 8) | (dec[12] << 16) | (dec[13] << 24)) >>> 0;
@@ -126,11 +126,30 @@ test("rejects a float literal", () => {
   );
 });
 
-test("rejects an unsupported operator (bitwise &)", () => {
+test("bitwise operators compile (& | ^ << >> >>>)", () => {
+  // These were unsupported before M10; now they lower to dedicated VM ops.
+  const src = `
+    let a: i32;
+    let b: i32;
+    let r: i32;
+    export function tick(): void {
+      r = a & b;
+      r = a | b;
+      r = a ^ b;
+      r = a << 2;
+      r = a >> 1;
+      r = a >>> 1;
+    }
+  `;
+  const { module } = compile(src, { seed: 1, layoutSeed: 2 });
+  assert.ok(module.length > 0);
+});
+
+test("still rejects a genuinely unsupported operator (**)", () => {
   assert.throws(
     () =>
       compile(
-        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a & b; }`
+        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a ** b; }`
       ),
     /unsupported operator/
   );
@@ -166,6 +185,49 @@ test("compiles a while loop and compound assignment", () => {
   assert.ok(module.length > 14);
 });
 
+test("else-if chains compile", () => {
+  const src = `
+    let x: i32;
+    let out: i32;
+    export function tick(): void {
+      if (x == 0) { out = 1; }
+      else if (x == 1) { out = 2; }
+      else if (x == 2) { out = 3; }
+      else { out = 9; }
+    }
+  `;
+  const { module } = compile(src, { seed: 1, layoutSeed: 2 });
+  assert.ok(module.length > 0);
+});
+
+test("const: duplicate const is rejected", () => {
+  assert.throws(
+    () => compile(`const A: i32 = 1;\nconst A: i32 = 2;\nexport function tick(): void {}`),
+    /duplicate const/
+  );
+});
+
+test("const: assigning to a const is rejected", () => {
+  assert.throws(
+    () => compile(`const A: i32 = 1;\nexport function tick(): void { A = 2; }`),
+    /cannot assign to const/
+  );
+});
+
+test("const: a non-constant initializer is rejected", () => {
+  assert.throws(
+    () => compile(`let s: i32;\nconst A: i32 = s + 1;\nexport function tick(): void {}`),
+    /not a constant|constant expression/
+  );
+});
+
+test("const: division by zero in a const expression is a compile error", () => {
+  assert.throws(
+    () => compile(`const A: i32 = 1 / 0;\nexport function tick(): void {}`),
+    /division by zero/
+  );
+});
+
 test("rejects a state initializer", () => {
   assert.throws(
     () => compile(`let hp: i32 = 100;\nexport function tick(): void {}`),
@@ -177,13 +239,35 @@ test("rejects missing tick()", () => {
   assert.throws(() => compile(`let hp: i32;`), /no `tick\(\)` function/);
 });
 
-test("rejects a second function", () => {
+test("rejects a second tick()", () => {
+  // Multiple helper functions are fine (since M6); only a second entry `tick`
+  // is an error.
   assert.throws(
     () =>
       compile(
-        `let hp: i32;\nexport function tick(): void {}\nfunction helper(): void {}`
+        `let hp: i32;\nexport function tick(): void {}\nfunction tick(): void {}`
       ),
     CompileError
+  );
+});
+
+test("a void helper function compiles and may be called as a statement", () => {
+  const src = `
+    let a: i32;
+    function bump(): void { a = a + 1; }
+    export function tick(): void { bump(); }
+  `;
+  const { module } = compile(src, { seed: 1, layoutSeed: 2 });
+  assert.ok(module.length > 0);
+});
+
+test("rejects using a void function in an expression", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32;\nfunction nop(): void {}\nexport function tick(): void { a = nop(); }`
+      ),
+    /returns void/
   );
 });
 
@@ -331,10 +415,12 @@ test("for-loop compiles (desugars to a while)", () => {
   assert.ok(module.length > 0);
 });
 
-test("rejects a function without an i32 return type", () => {
+test("rejects a function with no declared return type", () => {
+  // A return type is mandatory and must be explicit: i32 or void. (void is now
+  // allowed — see the void-helper test above — but an absent type is not.)
   assert.throws(
-    () => compile(`function f(x: i32): void { return; }\nexport function tick(): void {}`),
-    /must declare an i32 return type/
+    () => compile(`function f(x: i32) { return x; }\nexport function tick(): void {}`),
+    /must declare a return type/
   );
 });
 

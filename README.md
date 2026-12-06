@@ -295,8 +295,15 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       盤面を描画。物理は 1/256px の固定小数点、入力（←→・サーブ）は host→スロット。
       ゲーム盤面の初期化すら VM 内で行い、ブラウザには `<canvas>` と入力スロットしか
       現れない。実ブラウザ E2E で「入力なしでもボールが動き続ける（連続物理）」を検証
+- [x] M10: 言語拡張 — **`void` 関数 + 文呼び出し**（副作用関数を `f();` で呼べる。
+      CALL の戻り値は `DROP`）、**ビット演算 `& | ^ << >> >>>`**（VM に 6 命令追加、
+      `>>`=算術 / `>>>`=論理、シフト量は `& 31`。色パック・フラグ・固定小数に）、
+      **`else if` 多段分岐**、**トップレベル `const`**（定数式をコンパイル時に畳み込み、
+      実行時スロット消費ゼロ）。v5 header。Breakout デモを新機能で書き直し、平坦/直線・
+      実ブラウザ・Rust 単体で JS と完全一致する挙動を検証
 
-詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
+詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
+[docs/LANGUAGE.md](docs/LANGUAGE.md)。
 
 ## ライセンス
 
