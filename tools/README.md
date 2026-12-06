@@ -89,19 +89,28 @@ in the VM crate is ours, we flatten all of them.
 ## CI validation
 
 `.github/workflows/obfuscated.yml` runs this whole toolchain on a **self-hosted
-arm64 runner** (labels `self-hosted, linux, ARM64`) **weekly and on demand**
-(`workflow_dispatch`) — not per PR, since the LLVM download alone is ~1.7GB. It
-builds the image (the self-hosted Docker daemon keeps the LLVM layer across
-runs), runs `build-obfuscated.sh` (plugin build → obfuscated VM → e2e), and
-checks per-build variance with a second seed. A green run is the regression
-guard that the plugin still compiles against the pinned LLVM and the
-obfuscation still preserves behavior.
+Apple Silicon Mac** (labels `self-hosted, macOS, ARM64`) **weekly and on demand**
+(`workflow_dispatch`) — not per PR, since the LLVM download alone is ~1.7GB. The
+toolchain runs inside a `linux/arm64` Docker container (Docker Desktop's VM
+executes it natively on Apple Silicon). It builds the image (the host's Docker
+daemon keeps the LLVM layer across runs), runs `build-obfuscated.sh` (plugin
+build → obfuscated VM → e2e), and checks per-build variance with a second seed.
+A green run is the regression guard that the plugin still compiles against the
+pinned LLVM and the obfuscation still preserves behavior.
+
+Host setup:
+
+1. **Docker Desktop must be installed and running** when the runner picks up
+   the job — a macOS self-hosted runner does not provide Docker itself. The
+   workflow's first step fails fast with a clear message if the daemon is down.
+2. Register the runner on the Mac via GitHub's self-hosted runner setup
+   (`Settings → Actions → Runners → New self-hosted runner`, macOS/arm64). The
+   default labels `self-hosted, macOS, ARM64` already match `runs-on`.
 
 The workflow has **no `pull_request` trigger** (only `schedule` +
 `workflow_dispatch`), so a fork PR can never run code on the self-hosted
-machine — only the repo's own branches via a maintainer-initiated run. Register
-the runner on an arm64 host (Apple Silicon or Linux arm64) per GitHub's
-self-hosted runner docs, ideally in a dedicated/ephemeral environment.
+machine — only the repo's own branches via a maintainer-initiated run. Run the
+runner in a dedicated/ephemeral environment where practical.
 
 ## Relationship to the bytecode-level flattening
 

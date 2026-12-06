@@ -7,12 +7,16 @@ name: Obfuscated build
 # pinned LLVM. This is heavy (a ~1.7GB LLVM download, Docker, native arm64), so
 # it does NOT run per-PR: it runs weekly and on demand.
 #
-# Runner: SELF-HOSTED arm64 (labels: self-hosted, linux, ARM64). The toolchain
-# pins LLVM 23.1.7's Linux ARM64 prebuilt (no official macOS arm64 build
-# exists) and the plugin ABI is version-specific, so we build natively on
-# arm64 — matching tools/docker. A self-hosted arm64 host runs it without
-# emulation, keeps the ~1.7GB LLVM in persistent Docker layers across runs, and
-# costs no hosted-runner minutes.
+# Runner: SELF-HOSTED Apple Silicon Mac (labels: self-hosted, macOS, ARM64).
+# The toolchain runs inside a linux/arm64 Docker container (Docker Desktop's VM
+# executes it natively on Apple Silicon — no emulation), so it still uses the
+# pinned LLVM 23.1.7 Linux ARM64 prebuilt, matching tools/docker. The ~1.7GB
+# LLVM stays in the host's Docker layers across runs, and it costs no
+# hosted-runner minutes.
+#
+# Host requirement: Docker Desktop (or another Docker daemon) must be installed
+# and RUNNING when the runner picks up the job — a macOS self-hosted runner does
+# not provide Docker on its own.
 #
 # Safety: this workflow has NO pull_request trigger (only schedule +
 # workflow_dispatch), so a fork PR can never run code on the self-hosted
@@ -31,15 +35,26 @@ permissions:
 jobs:
   obfuscated:
     # A self-hosted runner auto-carries the `self-hosted`, OS and arch labels;
-    # requiring all three pins this to a Linux arm64 self-hosted host.
-    runs-on: [self-hosted, linux, ARM64]
+    # requiring all three pins this to an Apple Silicon (macOS arm64) host.
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
+      # Fail early with a clear message if Docker isn't up on the host — a
+      # macOS self-hosted runner doesn't provide it; Docker Desktop must run.
+      - name: Check Docker is available
+        run: |
+          if ! docker info >/dev/null 2>&1; then
+            echo "Docker is not running on this self-hosted runner."
+            echo "Start Docker Desktop (or another daemon) and re-run."
+            exit 1
+          fi
+
       # Plain docker build: on a persistent self-hosted host the Docker daemon
       # already caches layers (incl. the ~1.7GB LLVM download) across runs, so
-      # no buildx/registry cache is needed. Tag locally for the run steps.
+      # no buildx/registry cache is needed. The image is linux/arm64 and runs
+      # natively on Apple Silicon via Docker Desktop's VM. Tag for the run steps.
       - name: Build toolchain image
         run: |
           docker build --platform=linux/arm64 \
