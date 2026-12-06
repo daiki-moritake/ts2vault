@@ -174,6 +174,68 @@ test("flattened and straight-line bytecode behave identically", async () => {
   }
 });
 
+test("while loop + compound assignment sum correctly (both generators)", async () => {
+  // sum = n + (n-1) + ... + 1 via a while loop and `+=`/`-=`. The loop body
+  // and its back-edge must survive control-flow flattening unchanged.
+  const src = `
+    let n: i32;
+    let sum: i32;
+    export function tick(): void {
+      sum = 0;
+      while (n > 0) {
+        sum += n;
+        n -= 1;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("n", 5).set("sum", 999);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("sum"), 15, `flatten=${flatten}: 5+4+3+2+1`);
+    assert.equal(m.get("n"), 0, `flatten=${flatten}: loop drained n`);
+  }
+});
+
+test("logical && || ! evaluate to 0/1 (both generators)", async () => {
+  // Pure-operand logical ops lowered branch-free. Must yield exactly 0/1 and
+  // match the truth tables whether flattened or straight-line.
+  const src = `
+    let a: i32;
+    let b: i32;
+    let andR: i32;
+    let orR: i32;
+    let notR: i32;
+    export function tick(): void {
+      andR = (a > 0) && (b > 0);
+      orR = (a > 0) || (b > 0);
+      notR = !(a > 0);
+    }
+  `;
+  const cases = [
+    // a, b -> and, or, not
+    [5, 3, 1, 1, 0],
+    [5, 0, 0, 1, 0],
+    [0, 3, 0, 1, 1],
+    [0, 0, 0, 0, 1],
+    [-2, 4, 0, 1, 1], // a>0 is false for negatives
+  ];
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    for (const [a, b, wAnd, wOr, wNot] of cases) {
+      m.set("a", a).set("b", b);
+      assert.equal(m.tick(), "ok");
+      assert.equal(m.get("andR"), wAnd, `flatten=${flatten} a=${a} b=${b} &&`);
+      assert.equal(m.get("orR"), wOr, `flatten=${flatten} a=${a} b=${b} ||`);
+      assert.equal(m.get("notR"), wNot, `flatten=${flatten} a=${a} b=${b} !`);
+    }
+  }
+});
+
 test("a multi-op tick computes correctly", async () => {
   // dmg = max(atk - def, 1); hp = max(hp - dmg, 0)
   const src = `

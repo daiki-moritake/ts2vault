@@ -17,6 +17,29 @@ export function emitExpr(instrs, node) {
       emitExpr(instrs, node.expr);
       instrs.push({ op: "NEG" });
       break;
+    case "not":
+      // Logical NOT: NOT maps 0 -> 1 and nonzero -> 0 (see vm.rs h_not).
+      emitExpr(instrs, node.expr);
+      instrs.push({ op: "NOT" });
+      break;
+    case "logic":
+      // Branch-free &&/|| on pure operands (see frontend-ts.js note). Both
+      // operands are normalized to 0/1 via NOT;NOT, then combined with a pure
+      // op so the whole thing is one stack-balanced value — no jumps, which is
+      // what the flattening generator relies on.
+      //   a && b  ->  bool(a) * bool(b)              (1 iff both nonzero)
+      //   a || b  ->  bool(bool(a) + bool(b))        (1 iff either nonzero)
+      emitBool(instrs, node.left);
+      emitBool(instrs, node.right);
+      if (node.op === "AND") {
+        instrs.push({ op: "MUL" });
+      } else {
+        // OR: sum (0,1,2) then normalize to 0/1 with NOT;NOT.
+        instrs.push({ op: "ADD" });
+        instrs.push({ op: "NOT" });
+        instrs.push({ op: "NOT" });
+      }
+      break;
     case "binop":
       emitExpr(instrs, node.left);
       emitExpr(instrs, node.right);
@@ -25,6 +48,16 @@ export function emitExpr(instrs, node) {
     default:
       throw new Error(`cannot generate expr kind: ${node.kind}`);
   }
+}
+
+// Emit an expression and normalize its value to 0/1 (NOT;NOT: nonzero->1,
+// 0->0). Used to build branch-free &&/||. If the subexpression is already a
+// comparison/logic/not (which yield 0/1), the normalization is redundant but
+// harmless; we keep it unconditional for simplicity and correctness.
+function emitBool(instrs, node) {
+  emitExpr(instrs, node);
+  instrs.push({ op: "NOT" });
+  instrs.push({ op: "NOT" });
 }
 
 // Emit a single straight-line (non-control-flow) statement's instructions.
@@ -71,6 +104,20 @@ export function generate(program) {
           instrs.push({ label: elseLabel });
           emitStmt(node.els);
         }
+        instrs.push({ label: endLabel });
+        break;
+      }
+      case "while": {
+        // top: cond; JZ end; body; JMP top; end:
+        // The VM's STEP_LIMIT bounds any loop, so an accidental infinite loop
+        // traps rather than hanging the host.
+        const topLabel = freshLabel("wtop");
+        const endLabel = freshLabel("wend");
+        instrs.push({ label: topLabel });
+        emitExpr(instrs, node.cond);
+        instrs.push({ op: "JZ", label: endLabel });
+        emitStmt(node.body);
+        instrs.push({ op: "JMP", label: topLabel });
         instrs.push({ label: endLabel });
         break;
       }

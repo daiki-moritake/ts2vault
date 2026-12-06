@@ -18,21 +18,22 @@ let playerDef: i32;
 let enemyDef: i32;
 let over: i32; // 0 = fighting, 1 = player down, 2 = enemy down
 let attack: i32; // host sets to 1 to request one attack exchange
+let i: i32; // scratch loop counter (used by the pip row below)
+let pips: i32; // scratch: how many HP pips to draw
 
 export function tick(): void {
   // --- simulate: only when the host requested an attack and fight is live ---
-  if (over == 0) {
-    if (attack != 0) {
-      enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0);
-      if (enemyHp > 0) {
-        playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0);
-      }
-      if (playerHp <= 0) {
-        over = 1;
-      }
-      if (enemyHp <= 0) {
-        over = 2;
-      }
+  // (`&&` here is the branch-free logical-AND added in M3 language support.)
+  if (over == 0 && attack != 0) {
+    enemyHp = max(enemyHp - max(playerAtk - enemyDef, 1), 0);
+    if (enemyHp > 0) {
+      playerHp = max(playerHp - max(enemyAtk - playerDef, 1), 0);
+    }
+    if (playerHp <= 0) {
+      over = 1;
+    }
+    if (enemyHp <= 0) {
+      over = 2;
     }
   }
   attack = 0; // consume the request
@@ -51,6 +52,15 @@ export function tick(): void {
   rect(184, 30, 120, 10, 0x1E293BFF);
   rect(184, 30, enemyHp * 120 / enemyMax, 10, 0xF87171FF);
   rect(256, 60, 48, 48, 0xF87171FF);
+
+  // player HP pip row: one 6px pip per 10 HP, drawn with a while loop
+  // (exercises the M3 `while` + `+=` language support inside the VM).
+  pips = playerHp / 10;
+  i = 0;
+  while (i < pips) {
+    rect(16 + i * 8, 118, 6, 6, 0x60A5FAFF);
+    i += 1;
+  }
 
   // outcome banner strip at the bottom
   if (over == 1) {

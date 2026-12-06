@@ -53,6 +53,18 @@ export function flatten(program, seed) {
         b.term = { kind: "branch", nonzero: thenId, zero: elseId };
         return b.index;
       }
+      case "while": {
+        // header: eval cond; branch(nonzero -> body, zero -> next)
+        // body flows back to header, forming the loop in the CFG. Because the
+        // state id lives on the stack bottom and the dispatcher reloads it each
+        // iteration, the loop is just two states pointing at each other — the
+        // flattened form hides the loop structure entirely.
+        const header = newBlock();
+        const bodyId = lowerStmt(node.body, header.index); // body -> header
+        emitExpr(header.code, node.cond);
+        header.term = { kind: "branch", nonzero: bodyId, zero: next };
+        return header.index;
+      }
       default:
         throw new Error(`cannot flatten stmt kind: ${node.kind}`);
     }

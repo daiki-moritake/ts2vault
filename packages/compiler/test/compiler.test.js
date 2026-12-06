@@ -123,14 +123,44 @@ test("rejects a float literal", () => {
   );
 });
 
-test("rejects an unsupported operator (&&)", () => {
+test("rejects an unsupported operator (bitwise &)", () => {
   assert.throws(
     () =>
       compile(
-        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = (a > 0) && (b > 0); }`
+        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a & b; }`
       ),
     /unsupported operator/
   );
+});
+
+test("compiles && / || / ! (logical ops)", () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    let r: i32;
+    export function tick(): void {
+      r = (a > 0) && (b > 0);
+      r = (a > 0) || !(b > 0);
+    }
+  `;
+  const { module } = compile(src);
+  assert.ok(module.length > 14);
+});
+
+test("compiles a while loop and compound assignment", () => {
+  const src = `
+    let n: i32;
+    let sum: i32;
+    export function tick(): void {
+      sum = 0;
+      while (n > 0) {
+        sum += n;
+        n -= 1;
+      }
+    }
+  `;
+  const { module } = compile(src);
+  assert.ok(module.length > 14);
 });
 
 test("rejects a state initializer", () => {

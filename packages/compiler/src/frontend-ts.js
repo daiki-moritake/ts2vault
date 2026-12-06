@@ -14,10 +14,21 @@
 //     hp = max(hp - atk, 0);           // assignment to a state slot
 //     if (hp <= 0) { ... } else { ... }
 //   }
-// Expressions: + - * / %, unary -, comparisons (== === != !== < <= > >=),
-//   min(a,b), max(a,b), integer literals, state identifiers, parentheses.
+// Expressions: + - * / %, unary - and !, comparisons (== === != !== < <= > >=),
+//   logical && || (see note), min(a,b), max(a,b), integer literals, state
+//   identifiers, parentheses.
+// Statements: assignment (incl. compound += -= *= /= %=), draw calls,
+//   if/else, while, blocks.
 // Not supported (clear error): other types, any/unions, floats, strings,
-//   && || ! ~, member access, loops, return values, user functions besides tick.
+//   ~, member access, for/do loops, return values, user functions besides tick.
+//
+// Note on && / ||: expressions in this subset are pure (no assignment or
+// side-effecting call is an expression — assignments are statements, and the
+// only calls are the pure min/max). So evaluating both operands is
+// *observationally identical* to short-circuiting, and we lower && / || to
+// branch-free integer logic. That keeps every expression side-effect-free and
+// stack-balanced, which is exactly what the control-flow-flattening generator
+// relies on (no jumps inside an expression).
 
 import ts from "typescript";
 import { DRAW } from "./opcodes.js";
@@ -162,12 +173,13 @@ class Builder {
   stmt(node) {
     if (ts.isExpressionStatement(node)) return this.exprStmt(node);
     if (ts.isIfStatement(node)) return this.ifStmt(node);
+    if (ts.isWhileStatement(node)) return this.whileStmt(node);
     if (ts.isBlock(node)) {
       return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
     }
     throw this.err(
       node,
-      "only assignments, draw calls, `if`/`else`, and blocks are allowed in tick()"
+      "only assignments, draw calls, `if`/`else`, `while`, and blocks are allowed in tick()"
     );
   }
 
@@ -192,10 +204,11 @@ class Builder {
 
   assign(node) {
     const e = node.expression;
-    if (
-      !ts.isBinaryExpression(e) ||
-      e.operatorToken.kind !== ts.SyntaxKind.EqualsToken
-    ) {
+    if (!ts.isBinaryExpression(e)) {
+      throw this.err(node, "expected an assignment `name = expr;` or a draw call");
+    }
+    const compound = COMPOUND_ASSIGN[e.operatorToken.kind];
+    if (e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !compound) {
       throw this.err(node, "expected an assignment `name = expr;` or a draw call");
     }
     if (!ts.isIdentifier(e.left)) {
@@ -206,7 +219,12 @@ class Builder {
     if (g === undefined) {
       throw this.err(e.left, `assignment to undeclared state '${name}'`);
     }
-    return { kind: "assign", g, expr: this.expr(e.right) };
+    let expr = this.expr(e.right);
+    // Desugar `x op= e` to `x = x op e`.
+    if (compound) {
+      expr = { kind: "binop", op: compound, left: { kind: "load", g }, right: expr };
+    }
+    return { kind: "assign", g, expr };
   }
 
   ifStmt(node) {
@@ -214,6 +232,12 @@ class Builder {
     const then = this.stmt(node.thenStatement);
     const els = node.elseStatement ? this.stmt(node.elseStatement) : null;
     return { kind: "if", cond, then, els };
+  }
+
+  whileStmt(node) {
+    const cond = this.expr(node.expression);
+    const body = this.stmt(node.statement);
+    return { kind: "while", cond, body };
   }
 
   // --- expressions ---
@@ -238,13 +262,24 @@ class Builder {
       if (node.operator === ts.SyntaxKind.PlusToken) {
         return this.expr(node.operand); // unary + is identity
       }
-      throw this.err(node, "unsupported unary operator (only - and + )");
+      if (node.operator === ts.SyntaxKind.ExclamationToken) {
+        return { kind: "not", expr: this.expr(node.operand) };
+      }
+      throw this.err(node, "unsupported unary operator (only -, +, ! )");
     }
 
     if (ts.isCallExpression(node)) return this.call(node);
 
     if (ts.isBinaryExpression(node)) {
-      const op = BINOP[node.operatorToken.kind];
+      const k = node.operatorToken.kind;
+      // Logical &&/|| : pure operands, so lowered branch-free (see file note).
+      if (k === ts.SyntaxKind.AmpersandAmpersandToken) {
+        return { kind: "logic", op: "AND", left: this.expr(node.left), right: this.expr(node.right) };
+      }
+      if (k === ts.SyntaxKind.BarBarToken) {
+        return { kind: "logic", op: "OR", left: this.expr(node.left), right: this.expr(node.right) };
+      }
+      const op = BINOP[k];
       if (!op) {
         throw this.err(
           node,
@@ -319,4 +354,13 @@ const BINOP = {
   [ts.SyntaxKind.LessThanEqualsToken]: "LE",
   [ts.SyntaxKind.GreaterThanToken]: "GT",
   [ts.SyntaxKind.GreaterThanEqualsToken]: "GE",
+};
+
+// Compound assignment token -> the binop applied in `x = x op e`.
+const COMPOUND_ASSIGN = {
+  [ts.SyntaxKind.PlusEqualsToken]: "ADD",
+  [ts.SyntaxKind.MinusEqualsToken]: "SUB",
+  [ts.SyntaxKind.AsteriskEqualsToken]: "MUL",
+  [ts.SyntaxKind.SlashEqualsToken]: "DIV",
+  [ts.SyntaxKind.PercentEqualsToken]: "MOD",
 };
