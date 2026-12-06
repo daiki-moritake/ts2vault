@@ -63,6 +63,20 @@ export function emitExpr(instrs, node) {
       emitExpr(instrs, node.right);
       instrs.push({ op: node.op }); // ADD/SUB/.../MIN/MAX/EQ/...
       break;
+    case "ternary": {
+      // cond ? a : b, branch-free as:  b + bool(cond) * (a - b).
+      // Fully stack-balanced with no SWAP/jumps (required by the flattening
+      // generator). Both arms are pure (the frontend rejected calls in them),
+      // so evaluating b twice and a once is observably identical to real `?:`.
+      emitExpr(instrs, node.whenFalse);      // b
+      emitBool(instrs, node.cond);           // b t          (t in {0,1})
+      emitExpr(instrs, node.whenTrue);       // b t a
+      emitExpr(instrs, node.whenFalse);      // b t a b
+      instrs.push({ op: "SUB" });            // b t (a-b)
+      instrs.push({ op: "MUL" });            // b (t*(a-b))
+      instrs.push({ op: "ADD" });            // b + t*(a-b)
+      break;
+    }
     default:
       throw new Error(`cannot generate expr kind: ${node.kind}`);
   }
@@ -121,6 +135,9 @@ export function generate(program) {
   let labelSeq = 0;
   const freshLabel = (base) => `${base}_${labelSeq++}`;
   const fnTable = functionTable(program);
+  // Stack of { brk, cont } label pairs for the enclosing loops, so `break`
+  // and `continue` resolve to the innermost loop.
+  const loops = [];
 
   function emitStmt(node) {
     switch (node.kind) {
@@ -135,6 +152,18 @@ export function generate(program) {
         emitExpr(instrs, node.expr);
         instrs.push({ op: "RET" });
         break;
+      case "break": {
+        const top = loops[loops.length - 1];
+        if (!top) throw new Error("`break` outside a loop");
+        instrs.push({ op: "JMP", label: top.brk });
+        break;
+      }
+      case "continue": {
+        const top = loops[loops.length - 1];
+        if (!top) throw new Error("`continue` outside a loop");
+        instrs.push({ op: "JMP", label: top.cont });
+        break;
+      }
       case "block":
         for (const s of node.stmts) emitStmt(s);
         break;
@@ -156,13 +185,33 @@ export function generate(program) {
       case "while": {
         // top: cond; JZ end; body; JMP top; end:
         // The VM's STEP_LIMIT bounds any loop, so an accidental infinite loop
-        // traps rather than hanging the host.
+        // traps rather than hanging the host. continue -> top (re-test cond).
         const topLabel = freshLabel("wtop");
         const endLabel = freshLabel("wend");
         instrs.push({ label: topLabel });
         emitExpr(instrs, node.cond);
         instrs.push({ op: "JZ", label: endLabel });
+        loops.push({ brk: endLabel, cont: topLabel });
         emitStmt(node.body);
+        loops.pop();
+        instrs.push({ op: "JMP", label: topLabel });
+        instrs.push({ label: endLabel });
+        break;
+      }
+      case "for": {
+        // top: cond; JZ end; body; upd: update; JMP top; end:
+        // continue jumps to `upd` so the update always runs before re-testing.
+        const topLabel = freshLabel("ftop");
+        const updLabel = freshLabel("fupd");
+        const endLabel = freshLabel("fend");
+        instrs.push({ label: topLabel });
+        emitExpr(instrs, node.cond);
+        instrs.push({ op: "JZ", label: endLabel });
+        loops.push({ brk: endLabel, cont: updLabel });
+        emitStmt(node.body);
+        loops.pop();
+        instrs.push({ label: updLabel });
+        if (node.update) emitLinearStmt(instrs, node.update);
         instrs.push({ op: "JMP", label: topLabel });
         instrs.push({ label: endLabel });
         break;

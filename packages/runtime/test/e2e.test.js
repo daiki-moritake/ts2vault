@@ -651,3 +651,134 @@ test("void function called as a statement runs in the real VM (both codegens)", 
     assert.equal(m.get("b"), 2, `stack stays balanced via DROP (flatten=${flatten})`);
   }
 });
+
+test("ternary ?: evaluates the chosen arm in the real VM (both codegens)", async () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    let mx: i32;
+    let ab: i32;
+    export function tick(): void {
+      mx = a > b ? a : b;        // max
+      ab = a < 0 ? 0 - a : a;    // abs
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    for (const [av, bv] of [[5, 3], [3, 5], [-7, 0]]) {
+      m.set("a", av).set("b", bv);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("mx"), Math.max(av, bv), `max(${av},${bv}) flatten=${flatten}`);
+      assert.equal(m.get("ab"), Math.abs(av), `abs(${av}) flatten=${flatten}`);
+    }
+  }
+});
+
+test("switch/case dispatches with default, in the real VM (both codegens)", async () => {
+  const src = `
+    let x: i32;
+    let out: i32;
+    export function tick(): void {
+      switch (x) {
+        case 0: out = 100; break;
+        case 1: out = 200; break;
+        case 2: out = 300; break;
+        default: out = 999;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    for (const [xv, want] of [[0, 100], [1, 200], [2, 300], [7, 999], [-1, 999]]) {
+      m.set("x", xv);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("out"), want, `switch(${xv}) flatten=${flatten}`);
+    }
+  }
+});
+
+test("break and continue control the loop, in the real VM (both codegens)", async () => {
+  // Sum the even i in [0,20) but stop before any i >= 14:
+  //   0 + 2 + 4 + 6 + 8 + 10 + 12 = 42
+  const src = `
+    let sum: i32;
+    export function tick(): void {
+      sum = 0;
+      for (let i: i32 = 0; i < 20; i = i + 1) {
+        if (i % 2 != 0) { continue; }  // continue must still run the update
+        if (i >= 14) { break; }
+        sum = sum + i;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("sum"), 42, `break/continue (flatten=${flatten})`);
+  }
+});
+
+test("while + continue does not skip the loop's own update, in the real VM", async () => {
+  // A while whose body does its own increment before `continue`: proves the
+  // while `continue` target (re-test cond) is correct and doesn't dead-loop.
+  const src = `
+    let count: i32;
+    export function tick(): void {
+      count = 0;
+      let i: i32 = 0;
+      while (i < 10) {
+        i = i + 1;
+        if (i % 2 == 0) { continue; }  // count only odds
+        count = count + 1;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("count"), 5, `odds in 1..10 (flatten=${flatten})`);
+  }
+});
+
+test("2-D array row-major indexing runs in the real VM (both codegens)", async () => {
+  const src = `
+    let grid: i32[3][4];
+    let sum: i32;
+    let corner: i32;
+    export function tick(): void {
+      for (let r: i32 = 0; r < 3; r = r + 1) {
+        for (let c: i32 = 0; c < 4; c = c + 1) {
+          grid[r][c] = r * 10 + c;
+        }
+      }
+      sum = 0;
+      for (let r2: i32 = 0; r2 < 3; r2 = r2 + 1) {
+        for (let c2: i32 = 0; c2 < 4; c2 = c2 + 1) {
+          sum = sum + grid[r2][c2];
+        }
+      }
+      corner = grid[2][3];
+    }
+  `;
+  let want = 0;
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) want += r * 10 + c;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex, globals } = compile(src, { flatten });
+    assert.equal(globals.length, 14, `12 cells + 2 scalars (flatten=${flatten})`);
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("sum"), want, `sum (flatten=${flatten})`);
+    assert.equal(m.get("corner"), 23, `grid[2][3] (flatten=${flatten})`);
+    // Row-major: grid[1][2] is flat index 1*4+2 = 6.
+    assert.equal(m.get("grid[6]"), 12, `grid[1][2]==grid[6] (flatten=${flatten})`);
+  }
+});

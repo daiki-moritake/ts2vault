@@ -80,6 +80,9 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
     return cont;
   }
 
+  // Enclosing-loop targets for break/continue (innermost last).
+  const loops = [];
+
   function lowerStmt(node, next) {
     switch (node.kind) {
       case "assign":
@@ -99,6 +102,21 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
         b.term = { kind: "ret" };
         return b.index;
       }
+      case "break": {
+        const top = loops[loops.length - 1];
+        if (!top) throw new Error("`break` outside a loop");
+        // An empty block that just jumps to the loop exit.
+        const b = newBlock();
+        b.term = { kind: "goto", target: top.brk };
+        return b.index;
+      }
+      case "continue": {
+        const top = loops[loops.length - 1];
+        if (!top) throw new Error("`continue` outside a loop");
+        const b = newBlock();
+        b.term = { kind: "goto", target: top.cont };
+        return b.index;
+      }
       case "block":
         return lowerSeq(node.stmts, next);
       case "if": {
@@ -111,7 +129,24 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
       }
       case "while": {
         const header = newBlock();
+        // continue -> header (re-test cond); break -> next.
+        loops.push({ brk: next, cont: header.index });
         const bodyId = lowerStmt(node.body, header.index);
+        loops.pop();
+        emitExpr(header.code, node.cond);
+        header.term = { kind: "branch", nonzero: bodyId, zero: next };
+        return header.index;
+      }
+      case "for": {
+        const header = newBlock();
+        // The update block runs the increment then loops back to the header.
+        // continue -> update block (so the update always runs); break -> next.
+        const update = newBlock();
+        if (node.update) emitLinearStmt(update.code, node.update);
+        update.term = { kind: "goto", target: header.index };
+        loops.push({ brk: next, cont: update.index });
+        const bodyId = lowerStmt(node.body, update.index);
+        loops.pop();
         emitExpr(header.code, node.cond);
         header.term = { kind: "branch", nonzero: bodyId, zero: next };
         return header.index;

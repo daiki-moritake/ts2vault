@@ -63,8 +63,9 @@ let serve: i32;   // host pulses 1 to launch a ball sitting on the paddle
 let docked: i32;  // 1 while the ball rides the paddle waiting to be served
 let started: i32; // 0 until the VM has set up the board on the first tick
 
-// Brick grid: one i32 per brick, 1 = present, 0 = broken. 10 columns x 4 rows.
-let bricks: i32[40];
+// Brick grid as a 2-D array (M11): bricks[row][col], 1 = present, 0 = broken.
+// Row-major; the host sees it flattened (bricks[0]..bricks[39]).
+let bricks: i32[4][10];
 
 // --- helpers (real VM call frames: CALL/RET, frame-local args) -----------
 
@@ -98,8 +99,10 @@ export function tick(): void {
   // the docked ball are set up here, inside the VM, so the whole game state
   // originates from logic the browser never sees.
   if (started == 0) {
-    for (let b: i32 = 0; b < NBRICK; b = b + 1) {
-      bricks[b] = 1;
+    for (let br: i32 = 0; br < ROWS; br = br + 1) {
+      for (let bc: i32 = 0; bc < COLS; bc = bc + 1) {
+        bricks[br][bc] = 1;
+      }
     }
     live = NBRICK;
     if (lives <= 0) { lives = 3; }
@@ -167,21 +170,23 @@ export function tick(): void {
       ballVX = clamp(ballVX + off * 6, 0 - 420, 420);
     }
 
-    // bricks: COLS x ROWS grid. Break at most one per frame (first overlap).
+    // bricks: ROWS x COLS 2-D grid. Break at most one per frame (first overlap).
+    // Nested loops over bricks[row][col] with `continue` (skip broken cells)
+    // and `break` out of both loops via a `struck` guard (M11).
     let struck: i32 = 0;
-    for (let i: i32 = 0; i < NBRICK; i = i + 1) {
-      if (bricks[i] != 0 && struck == 0) {
-        let col: i32 = i % COLS;
-        let row: i32 = i / COLS;
+    for (let row: i32 = 0; row < ROWS; row = row + 1) {
+      if (struck != 0) { break; }
+      for (let col: i32 = 0; col < COLS; col = col + 1) {
+        if (bricks[row][col] == 0) { continue; }   // already broken
         let bxp: i32 = BRICK_X0 + col * (BRICK_W + BRICK_GAP);
         let byp: i32 = BRICK_TOP + row * (BRICK_H + BRICK_GAP);
         if (hit(px, py, bxp, byp, BRICK_W, BRICK_H) != 0) {
-          bricks[i] = 0;
+          bricks[row][col] = 0;
           live = live - 1;
           score = score + 10;
           struck = 1;
-          // reflect vertically (simple, robust for a top-down break)
-          ballVY = 0 - ballVY;
+          ballVY = 0 - ballVY;   // reflect vertically
+          break;                  // one brick per frame
         }
       }
     }
@@ -205,15 +210,15 @@ export function tick(): void {
   // ===================== render the scene =====================
   clear(C_BG);
 
-  // bricks (row-tinted so it reads as a real board) — else-if chain (M10)
-  for (let j: i32 = 0; j < NBRICK; j = j + 1) {
-    if (bricks[j] != 0) {
-      let c: i32 = j % COLS;
-      let r: i32 = j / COLS;
-      let color: i32 = C_PLAYER;
-      if (r == 0) { color = C_RED; }
-      else if (r == 1) { color = C_AMBER; }
-      else if (r == 2) { color = C_GREEN; }
+  // bricks: nested 2-D loop (M11). Per-row tint via else-if (M10); the 4th row
+  // falls through to C_PLAYER.
+  for (let r: i32 = 0; r < ROWS; r = r + 1) {
+    let color: i32 = C_PLAYER;
+    if (r == 0) { color = C_RED; }
+    else if (r == 1) { color = C_AMBER; }
+    else if (r == 2) { color = C_GREEN; }
+    for (let c: i32 = 0; c < COLS; c = c + 1) {
+      if (bricks[r][c] == 0) { continue; }  // skip broken cells
       rect(BRICK_X0 + c * (BRICK_W + BRICK_GAP),
            BRICK_TOP + r * (BRICK_H + BRICK_GAP),
            BRICK_W, BRICK_H, color);
