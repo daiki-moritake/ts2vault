@@ -1,0 +1,26 @@
+{
+  "name": "ts2vault-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ts2vault monorepo — Vite plugin + runtime keeping React a thin view layer while game logic runs in a custom-bytecode WASM VM.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "examples/*"
+  ],
+  "scripts": {
+    "build:vm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/ts2vault-vm/Cargo.toml",
+    "test:vm": "cargo test --manifest-path crates/ts2vault-vm/Cargo.toml",
+    "test:compiler": "npm -w @ts2vault/compiler test",
+    "test:plugin": "npm -w @ts2vault/vite test",
+    "test:runtime": "npm -w @ts2vault/runtime test",
+    "test:js": "npm run test:compiler && npm run test:plugin && npm run test:runtime",
+    "test:e2e": "npm -w ts2vault-demo-react run test:e2e",
+    "test": "npm run build:vm && npm run test:vm && npm run test:js",
+    "demo": "npm -w ts2vault-demo-react run dev",
+    "build:demo": "npm -w ts2vault-demo-react run build"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
