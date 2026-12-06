@@ -43,7 +43,7 @@ crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対�
 packages/compiler/      TS Compiler API で TSサブセット → 独自バイトコード（+ 多態化 + 暗号化）
 packages/vite-plugin/   @ts2vault/vite — .ts2 を暗号化バイトコードへ、VM wasm 配信も自動
 packages/runtime/       Wasm ロード / 線形メモリ境界 / React フック
-examples/demo-react/    Vite + React 動作デモ（バトル）
+examples/demo-react/    Vite + React 動作デモ（リアルタイム Breakout。別途バトル例も同梱）
 tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
 docs/                   architecture.md, bytecode.md
 ```
@@ -67,8 +67,9 @@ npm run build:vm       # VM を wasm32 にビルド
 npm run test:vm        # Rust VM テスト
 npm run test:js        # コンパイラ + プラグイン + runtime(実 wasm E2E)
 
-# 2. デモ
+# 2. デモ（リアルタイム Breakout — 物理・衝突・スコアは全て VM 内で毎フレーム計算）
 npm run demo           # examples/demo-react を開発サーバで起動
+                       #   ← → で移動 / Space（or canvas クリック）でサーブ
 
 # 3.（任意）インタプリタを IR 段階で難読化した VM をビルド
 #    自前 LLVM パスプラグインを Docker で適用（詳細は tools/README.md）
@@ -218,12 +219,13 @@ React 側は `logic` をそのまま渡すだけ。canvas を 1 枚マウント�
 
 ```jsx
 import { useVaultCanvas } from "@ts2vault/runtime/react";
-import logic from "./game.ts2?vault";
+import logic from "./breakout.ts2?vault";
 
 const { canvasRef, set } = useVaultCanvas(logic, {
-  width: 320, height: 180, initial: { hp: 100 },
+  width: 320, height: 180, initial: { lives: 3 },
 });
-// <canvas ref={canvasRef} onClick={() => set("attack", 1)} />
+// <canvas ref={canvasRef} onClick={() => set("serve", 1)} />
+// keydown: set("moveL", 1) / set("moveR", 1)   — VM reads the slots each tick
 ```
 
 DOM に状態を表示する素朴な使い方なら `useVault`:
@@ -283,6 +285,16 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       （`build.rs`・OLLVM 難読化対象・JS には存在しない）。「バンドルの seed を読めば
       オフライン復号」のショートカットを封じる。seedB 不一致は `bad-digest` で安全失敗。
       リリースは `TS2VAULT_KEY_B` で per-release 鍵を注入可能。実ブラウザで検証
+- [x] M8: DX・型・パッケージング — npm workspace 化（ルートで一度 `npm install`）、
+      `.ts2` のエディタ型定義（`@ts2vault/compiler/ts2` の ambient `.d.ts` +
+      `tsconfig.ts2.json`、[docs/LANGUAGE.md](docs/LANGUAGE.md) に言語仕様）、
+      3 パッケージの公開メタデータ整備（`publishConfig`・`files`・`repository`。
+      事故公開を防ぐため `private: true` は維持）
+- [x] M9: 実ゲームで実証 — **リアルタイム Breakout**。tick() が毎フレーム（~60fps）
+      ボールの速度積分・壁/パドル反射・40 レンガの AABB 衝突・スコア/残機を計算し、
+      盤面を描画。物理は 1/256px の固定小数点、入力（←→・サーブ）は host→スロット。
+      ゲーム盤面の初期化すら VM 内で行い、ブラウザには `<canvas>` と入力スロットしか
+      現れない。実ブラウザ E2E で「入力なしでもボールが動き続ける（連続物理）」を検証
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 

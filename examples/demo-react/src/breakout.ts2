@@ -1,0 +1,223 @@
+// ts2vault flagship demo — a real, real-time game.
+//
+// This is NOT a turn-based toy: tick() runs 60 times a second and advances a
+// continuous physics simulation (ball velocity, wall/paddle reflection), tests
+// collisions against an array of bricks, keeps score and lives, and renders the
+// whole scene with draw commands. Every byte of this logic compiles to
+// encrypted, polymorphic bytecode and runs inside the Wasm VM. React/DOM only
+// ever sees a <canvas> and the host-written input slots below.
+//
+// Coordinates are logical pixels on a 320x180 field. Positions and velocities
+// are kept in 1/256-pixel FIXED POINT so the ball moves smoothly at sub-pixel
+// speeds (there are no floats in the subset — i32 only). `>> 8` (here written
+// as `/ 256`, integer division) converts fixed point back to a screen pixel.
+
+// --- field / object geometry (logical pixels) ---------------------------
+
+// Playfield
+// width  = 320, height = 180
+// Paddle: 48 wide, 6 tall, sits at y = 164
+// Ball:   4x4
+// Bricks: a 10 x 4 grid; each 28 wide, 10 tall, 2px gap, top margin 16
+
+// --- state slots (the ONLY thing the host sees, over linear memory) ------
+
+let ballX: i32;   // fixed point (pixels * 256)
+let ballY: i32;   // fixed point
+let ballVX: i32;  // fixed point per tick
+let ballVY: i32;  // fixed point per tick
+let paddleX: i32; // left edge, screen pixels
+let score: i32;
+let lives: i32;
+let live: i32;    // bricks still standing
+let over: i32;    // 0 = playing, 1 = cleared (win), 2 = out of lives
+
+// Host input slots (set by React from the keyboard each frame):
+let moveL: i32;   // 1 while the left key is held
+let moveR: i32;   // 1 while the right key is held
+let serve: i32;   // host pulses 1 to launch a ball sitting on the paddle
+let docked: i32;  // 1 while the ball rides the paddle waiting to be served
+let started: i32; // 0 until the VM has set up the board on the first tick
+
+// Brick grid: one i32 per brick, 1 = present, 0 = broken. 10 columns x 4 rows.
+let bricks: i32[40];
+
+// --- helpers (real VM call frames: CALL/RET, frame-local args) -----------
+
+// Clamp v into [lo, hi].
+function clamp(v: i32, lo: i32, hi: i32): i32 {
+  return min(max(v, lo), hi);
+}
+
+// Axis-aligned overlap test between the ball (bx,by sized bw,bh, screen px) and
+// a box (x,y,w,h). Returns 1 on overlap, else 0 (branch-free via && chain).
+function hit(bx: i32, by: i32, x: i32, y: i32, w: i32, h: i32): i32 {
+  return bx + 4 > x && bx < x + w && by + 4 > y && by < y + h;
+}
+
+// --- the frame ------------------------------------------------------------
+
+export function tick(): void {
+  // ---- first-frame setup: the VM builds its own board ----
+  // The host only seeds scalar slots (paddleX, lives, ...); the brick grid and
+  // the docked ball are set up here, inside the VM, so the whole game state
+  // originates from logic the browser never sees.
+  if (started == 0) {
+    for (let b: i32 = 0; b < 40; b = b + 1) {
+      bricks[b] = 1;
+    }
+    live = 40;
+    if (lives <= 0) { lives = 3; }
+    paddleX = 136;
+    docked = 1;
+    ballX = (paddleX + 22) * 256;
+    ballY = 158 * 256;
+    ballVX = 0;
+    ballVY = 0;
+    over = 0;
+    score = 0;
+    started = 1;
+  }
+
+  // ---- input: move the paddle (screen pixels per frame) ----
+  if (moveL != 0) {
+    paddleX = clamp(paddleX - 4, 0, 272);
+  }
+  if (moveR != 0) {
+    paddleX = clamp(paddleX + 4, 0, 272);
+  }
+
+  // ---- serve: launch a docked ball up and to the right ----
+  if (docked != 0) {
+    ballX = (paddleX + 22) * 256;
+    ballY = 158 * 256;
+    if (serve != 0 && over == 0) {
+      docked = 0;
+      ballVX = 180;
+      ballVY = 0 - 300;
+    }
+  }
+  serve = 0; // consume the pulse
+
+  // ---- physics: integrate + reflect (only while playing & launched) ----
+  if (over == 0 && docked == 0) {
+    ballX = ballX + ballVX;
+    ballY = ballY + ballVY;
+
+    let px: i32 = ballX / 256;
+    let py: i32 = ballY / 256;
+
+    // left / right walls
+    if (px < 0) {
+      ballX = 0;
+      ballVX = 0 - ballVX;
+    }
+    if (px > 316) {
+      ballX = 316 * 256;
+      ballVX = 0 - ballVX;
+    }
+    // top wall
+    if (py < 0) {
+      ballY = 0;
+      ballVY = 0 - ballVY;
+    }
+
+    // recompute after wall clamp
+    px = ballX / 256;
+    py = ballY / 256;
+
+    // paddle: reflect up, and steer horizontally by where it struck.
+    if (ballVY > 0 && hit(px, py, paddleX, 164, 48, 6) != 0) {
+      ballY = 160 * 256;
+      ballVY = 0 - ballVY;
+      // offset from paddle center in [-24, 24] -> add spin to VX
+      let off: i32 = px + 2 - (paddleX + 24);
+      ballVX = clamp(ballVX + off * 6, 0 - 420, 420);
+    }
+
+    // bricks: 10 x 4 grid. Break at most one per frame (first overlap).
+    let bx0: i32 = 2;
+    let by0: i32 = 16;
+    let bw: i32 = 28;
+    let bh: i32 = 10;
+    let gap: i32 = 2;
+    let struck: i32 = 0;
+    for (let i: i32 = 0; i < 40; i = i + 1) {
+      if (bricks[i] != 0 && struck == 0) {
+        let col: i32 = i % 10;
+        let row: i32 = i / 10;
+        let bxp: i32 = bx0 + col * (bw + gap);
+        let byp: i32 = by0 + row * (bh + gap);
+        if (hit(px, py, bxp, byp, bw, bh) != 0) {
+          bricks[i] = 0;
+          live = live - 1;
+          score = score + 10;
+          struck = 1;
+          // reflect vertically (simple, robust for a top-down break)
+          ballVY = 0 - ballVY;
+        }
+      }
+    }
+
+    // fell past the bottom: lose a life, re-dock (or game over)
+    if (py > 180) {
+      lives = lives - 1;
+      if (lives <= 0) {
+        over = 2;
+      }
+      if (lives > 0) {
+        // dock the ball back on the paddle, at rest, waiting for a serve
+        docked = 1;
+        ballVX = 0;
+        ballVY = 0;
+        ballX = (paddleX + 22) * 256;
+        ballY = 158 * 256;
+      }
+    }
+
+    // cleared every brick: win
+    if (live <= 0) {
+      over = 1;
+    }
+  }
+
+  // ===================== render the scene =====================
+  clear(0x0F172AFF);
+
+  // bricks (row-tinted so it reads as a real board)
+  let bx0r: i32 = 2;
+  let by0r: i32 = 16;
+  for (let j: i32 = 0; j < 40; j = j + 1) {
+    if (bricks[j] != 0) {
+      let c: i32 = j % 10;
+      let r: i32 = j / 10;
+      let color: i32 = 0x60A5FAFF;
+      if (r == 0) { color = 0xF87171FF; }
+      if (r == 1) { color = 0xFBBF24FF; }
+      if (r == 2) { color = 0x4ADE80FF; }
+      rect(bx0r + c * 30, by0r + r * 12, 28, 10, color);
+    }
+  }
+
+  // paddle
+  rect(paddleX, 164, 48, 6, 0xE2E8F0FF);
+
+  // ball
+  let dx: i32 = ballX / 256;
+  let dy: i32 = ballY / 256;
+  rect(dx, dy, 4, 4, 0xFFFFFFFF);
+
+  // HUD: score (top-left) and lives as pips (top-right)
+  number(6, 4, score, 0x94A3B8FF);
+  for (let k: i32 = 0; k < lives; k = k + 1) {
+    rect(300 - k * 8, 5, 5, 5, 0x4ADE80FF);
+  }
+
+  // outcome banner
+  if (over == 1) {
+    rect(0, 86, 320, 10, 0x4ADE80FF); // win: green strip
+  }
+  if (over == 2) {
+    rect(0, 86, 320, 10, 0xF87171FF); // lose: red strip
+  }
+}
