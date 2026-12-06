@@ -182,7 +182,22 @@ export default {
 
 主なオプション: `wasm`（`"plain"`/`"obfuscated"`/パス文字列）、`wasmPath`（明示パス）、
 `rotateSeed`（ビルドごと seed ローテーション）、`manifest`（seed 台帳の出力先）、
-`flatten`（false で直線バイトコード、デバッグ用）。`.ts2` の保存で HMR 再コンパイル。
+`flatten`（false で直線バイトコード、デバッグ用）、`keyB`（分割鍵の秘密／M7）。
+`.ts2` の保存で HMR 再コンパイル。
+
+> **分割鍵（M7）の運用**: 復号鍵は `K = key_schedule(seedA, seedB)` に分割され、
+> `seedB` は **VM wasm に焼き込まれ**ます（JS バンドルには出ません）。ハードニング
+> リリースでは、wasm ビルドとプラグインの**双方**に同一の `TS2VAULT_KEY_B`
+> （10進または `0x` 16進の u32）を環境変数で渡し、per-release 鍵にできます:
+>
+> ```bash
+> export TS2VAULT_KEY_B=0xA1B2C3D4
+> ( cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown )
+> npm run build   # プラグインは process.env.TS2VAULT_KEY_B を自動で拾う
+> ```
+>
+> 未設定なら両側とも共有の既定値を使います（開発・テストはそのまま動きます）。
+> wasm 側と不一致の `keyB` で暗号化されたモジュールは `bad-digest` でロード失敗します。
 
 React 側は `logic` をそのまま渡すだけ。canvas を 1 枚マウントする場合:
 
@@ -248,6 +263,11 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       （フレームスロット `LOADL`/`STOREL`）・`for`・`return`・再帰。VM にコール
       スタックと 4 命令を追加（v4 header）。関数は 1 つずつ独立に平坦化され難読化対象。
       深すぎる再帰は `call-overflow` で安全停止。平坦/直線・実ブラウザで挙動一致を検証
+- [x] M7: 分割鍵復号（動的解析耐性）— 実効復号鍵を `K = key_schedule(seedA, seedB)`
+      に分割。`seedA` は JS がバンドルで渡す値、`seedB` は **wasm に焼き込む秘密**
+      （`build.rs`・OLLVM 難読化対象・JS には存在しない）。「バンドルの seed を読めば
+      オフライン復号」のショートカットを封じる。seedB 不一致は `bad-digest` で安全失敗。
+      リリースは `TS2VAULT_KEY_B` で per-release 鍵を注入可能。実ブラウザで検証
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 

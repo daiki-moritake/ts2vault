@@ -13,6 +13,26 @@
 /// Mix constant for the rolling key (splitmix-style step).
 const MIX: u32 = 0x9E37_79B9;
 
+/// Split-key schedule (M7-A). Combine the JS-supplied `seed_a` with the
+/// wasm-embedded secret `seed_b` into the effective keystream seed. Non-trivial
+/// and non-commutative so that neither half alone (in particular the `seed_a`
+/// that rides in the JS bundle) is sufficient to derive the key; an attacker
+/// must also recover `seed_b` from the (obfuscated) wasm and this schedule.
+///
+/// MUST stay byte-identical to `keySchedule` in the JS compiler
+/// (packages/compiler/src/crypto.js).
+#[inline]
+pub fn key_schedule(seed_a: u32, seed_b: u32) -> u32 {
+    let mut x = seed_a ^ seed_b.rotate_left(16);
+    // xorshift32
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    x = x.wrapping_mul(0x9E37_79B1);
+    x ^= seed_b;
+    x
+}
+
 /// Produce `len` keystream bytes from a 32-bit seed.
 ///
 /// The stream is a cheap PRNG (xorshift + rotate) rather than a repeating key,
@@ -57,6 +77,26 @@ mod tests {
         assert_ne!(buf, original, "ciphertext must differ from plaintext");
         xor_in_place(seed, &mut buf);
         assert_eq!(buf, original, "xor must be its own inverse");
+    }
+
+    #[test]
+    fn key_schedule_is_deterministic_and_mixes_both_halves() {
+        // Deterministic.
+        assert_eq!(key_schedule(1, 2), key_schedule(1, 2));
+        // seed_b actually participates: changing it changes the key.
+        assert_ne!(key_schedule(1, 2), key_schedule(1, 3));
+        // seed_a actually participates.
+        assert_ne!(key_schedule(1, 2), key_schedule(4, 2));
+        // Non-commutative (order of the halves matters).
+        assert_ne!(key_schedule(1, 2), key_schedule(2, 1));
+    }
+
+    #[test]
+    fn key_schedule_known_vector_mirrors_js() {
+        // This exact value is asserted on the JS side too (crypto.js test), so
+        // the two key schedules are proven byte-identical. If you change the
+        // schedule, update both.
+        assert_eq!(key_schedule(0x1234_5678, 0x9E3B_7A15), 0xED53_E512);
     }
 
     #[test]

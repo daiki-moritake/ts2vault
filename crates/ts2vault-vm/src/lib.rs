@@ -61,9 +61,30 @@ pub extern "C" fn c(len: usize) -> *mut u8 {
     }
 }
 
-/// `d(ptr, len, seed)` — decrypt (XOR keystream from `seed`) the `len` bytes at
-/// `ptr`, parse as a module, build the VM. Returns a pointer to the i32 state
-/// window on success, or 0 on failure.
+/// The wasm-embedded split-key secret (`seedB`), baked in at build time by
+/// build.rs (env `TS2VAULT_KEY_B`, else a fixed default). It never appears in
+/// the JS bundle; OLLVM obfuscation of this crate hides it further. `d`'s
+/// `seed` argument is only `seedA` — the effective keystream seed is
+/// `key_schedule(seedA, KEY_B)`, so the JS-side seed alone cannot decrypt.
+const KEY_B: u32 = {
+    // env! yields a &str at compile time; parse it to u32 in a const fn.
+    const fn parse(s: &str) -> u32 {
+        let b = s.as_bytes();
+        let mut i = 0;
+        let mut acc: u32 = 0;
+        while i < b.len() {
+            acc = acc.wrapping_mul(10).wrapping_add((b[i] - b'0') as u32);
+            i += 1;
+        }
+        acc
+    }
+    parse(env!("TS2VAULT_KEY_B_RESOLVED"))
+};
+
+/// `d(ptr, len, seed)` — decrypt the `len` bytes at `ptr` with the keystream
+/// derived from `key_schedule(seed, KEY_B)` (split key: `seed` is `seedA` from
+/// JS, `KEY_B` is embedded here), parse as a module, build the VM. Returns a
+/// pointer to the i32 state window on success, or 0 on failure.
 #[no_mangle]
 pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32) -> *mut i32 {
     unsafe {
@@ -71,7 +92,8 @@ pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32) -> *mut i32 {
             return core::ptr::null_mut();
         }
         let mut bytes = core::slice::from_raw_parts(ptr, len).to_vec();
-        crypto::xor_in_place(seed, &mut bytes);
+        let k = crypto::key_schedule(seed, KEY_B);
+        crypto::xor_in_place(k, &mut bytes);
 
         match Module::parse(&bytes) {
             Ok(module) => {

@@ -61,6 +61,15 @@ function rnd() {
   return (Math.random() * 0xffffffff) >>> 0;
 }
 
+// Parse a keyB from an env string (decimal or 0x-hex). Returns undefined when
+// unset/invalid, so the compiler applies its shared default.
+function parseKeyB(s) {
+  if (s === undefined || s === null || s === "") return undefined;
+  const t = String(s).trim();
+  const n = /^0[xX]/.test(t) ? parseInt(t, 16) : parseInt(t, 10);
+  return Number.isFinite(n) ? n >>> 0 : undefined;
+}
+
 /**
  * @param {{
  *   wasm?: "plain"|"obfuscated"|string,
@@ -68,7 +77,13 @@ function rnd() {
  *   rotateSeed?: boolean,
  *   manifest?: string,
  *   flatten?: boolean,
+ *   keyB?: number,
  * }} [opts]
+ *   `keyB` is the split-key secret (M7-A) that must match the value baked into
+ *   the VM wasm (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option,
+ *   else `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
+ *   shared default. For a hardened release, set the SAME value in the env for
+ *   both the wasm build and this plugin.
  */
 export default function ts2vault(opts = {}) {
   const {
@@ -77,7 +92,15 @@ export default function ts2vault(opts = {}) {
     rotateSeed = false,
     manifest = "ts2vault-build-manifest.json",
     flatten = true,
+    keyB,
   } = opts;
+
+  // Resolve keyB once: explicit option > env > compiler default (undefined lets
+  // compile() apply DEFAULT_KEY_B). Must equal the wasm's embedded keyB.
+  const resolvedKeyB =
+    keyB !== undefined
+      ? keyB >>> 0
+      : parseKeyB(process.env.TS2VAULT_KEY_B);
 
   let root = process.cwd();
   let isBuild = false;
@@ -144,8 +167,10 @@ export default function ts2vault(opts = {}) {
         ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd() }
         : {};
 
-      const { module, seed, layoutSeed, flattenSeed, globals, globalIndex } =
-        compile(source, { ...seeds, flatten });
+      const compileOpts = { ...seeds, flatten };
+      if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
+      const { module, seed, layoutSeed, flattenSeed, keyB: usedKeyB, globals, globalIndex } =
+        compile(source, compileOpts);
 
       if (rotateSeed) {
         ledger.push({
@@ -153,6 +178,7 @@ export default function ts2vault(opts = {}) {
           seed: seed >>> 0,
           layoutSeed: layoutSeed >>> 0,
           flattenSeed: flattenSeed >>> 0,
+          keyB: usedKeyB >>> 0,
         });
       }
 

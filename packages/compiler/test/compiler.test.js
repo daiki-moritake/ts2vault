@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
-import { xorInPlace } from "../src/crypto.js";
+import { xorInPlace, keySchedule } from "../src/crypto.js";
 import { MAGIC } from "../src/opcodes.js";
 
 const DAMAGE = `
@@ -13,7 +13,7 @@ const DAMAGE = `
 `;
 
 test("compiles a damage tick and encrypts it", () => {
-  const { module, seed, layoutSeed, globals, plaintextSize } = compile(DAMAGE, {
+  const { module, seed, keyB, layoutSeed, globals, plaintextSize } = compile(DAMAGE, {
     seed: 0xdeadbeef,
     layoutSeed: 0x12345678,
   });
@@ -23,9 +23,9 @@ test("compiles a damage tick and encrypts it", () => {
   // Ciphertext must not start with the plaintext magic.
   assert.notDeepEqual([...module.slice(0, 4)], MAGIC, "header must be encrypted");
 
-  // Decrypt and confirm the v4 header is valid plaintext.
+  // Decrypt with the split key (seed + embedded keyB) and confirm the v4 header.
   const dec = module.slice();
-  xorInPlace(seed, dec);
+  xorInPlace(keySchedule(seed, keyB), dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
   assert.equal(dec[4] | (dec[5] << 8), 4, "version=4");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
@@ -52,8 +52,8 @@ test("random crypto seed differs, same plaintext for a fixed layout", () => {
   // Pin layout + flatten seeds so only the at-rest encryption seed varies.
   const a = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
   const b = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
-  const da = a.module.slice(); xorInPlace(a.seed, da);
-  const db = b.module.slice(); xorInPlace(b.seed, db);
+  const da = a.module.slice(); xorInPlace(keySchedule(a.seed, a.keyB), da);
+  const db = b.module.slice(); xorInPlace(keySchedule(b.seed, b.keyB), db);
   assert.deepEqual([...da], [...db], "same source + seeds -> same plaintext");
 });
 
@@ -405,4 +405,35 @@ test("rejects a draw command used as an expression value", () => {
     () => compile(`let x: i32;\nexport function tick(): void { x = rect(0,0,1,1,0); }`),
     /draw command/
   );
+});
+
+// --- M7-A: split-key decryption ---
+
+test("keySchedule matches the Rust known vector (byte-identical schedules)", async () => {
+  const { keySchedule, DEFAULT_KEY_B } = await import("../src/crypto.js");
+  // This exact value is asserted in the Rust crypto test too.
+  assert.equal(keySchedule(0x12345678, 0x9e3b7a15) >>> 0, 0xed53e512);
+  assert.equal(DEFAULT_KEY_B >>> 0, 0x9e3b7a15);
+});
+
+test("keySchedule mixes both halves (neither alone determines the key)", async () => {
+  const { keySchedule } = await import("../src/crypto.js");
+  assert.notEqual(keySchedule(1, 2), keySchedule(1, 3), "seedB participates");
+  assert.notEqual(keySchedule(1, 2), keySchedule(4, 2), "seedA participates");
+  assert.notEqual(keySchedule(1, 2), keySchedule(2, 1), "non-commutative");
+});
+
+test("compile encrypts under the split key and reports keyB", async () => {
+  const { keySchedule } = await import("../src/crypto.js");
+  const { module, seed, keyB } = compile(DAMAGE, { seed: 0x11112222 });
+  // The default keyB is used when not overridden.
+  assert.equal(keyB >>> 0, 0x9e3b7a15);
+  // Decrypting with the plain seed (ignoring keyB) must NOT yield the magic —
+  // only the split key does. This is the whole point of M7-A.
+  const wrong = module.slice();
+  xorInPlace(seed, wrong); // wrong: uses seed directly, not keySchedule
+  assert.notDeepEqual([...wrong.slice(0, 4)], MAGIC, "seed alone must not decrypt");
+  const right = module.slice();
+  xorInPlace(keySchedule(seed, keyB), right);
+  assert.deepEqual([...right.slice(0, 4)], MAGIC, "split key decrypts to magic");
 });

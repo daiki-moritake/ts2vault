@@ -8,7 +8,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { compile } from "../../compiler/src/index.js";
-import { xorInPlace } from "../../compiler/src/crypto.js";
+import { xorInPlace, keySchedule } from "../../compiler/src/crypto.js";
 import { loadVm, VaultModule } from "../src/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -167,15 +167,18 @@ test("step-limit traps rather than hanging, and recovers", async () => {
 test("tampering with the bytecode is rejected (digest, patch scenario)", async () => {
   // The real attacker move: decrypt the module (they recovered the keystream),
   // flip a code byte to change the logic, re-encrypt. The tamper digest must
-  // catch it at load time — a patch no longer "just works".
+  // catch it at load time — a patch no longer "just works". Note the keystream
+  // is the SPLIT key (keySchedule of the bundle seed + the embedded keyB), so a
+  // JS-only attacker would also need keyB — here the test knows the default.
   const src = `let hp: i32;\nexport function tick(): void { hp = hp - 1; }`;
-  const { module, seed, globalIndex } = compile(src, { seed: 0xabcdef });
+  const { module, seed, keyB, globalIndex } = compile(src, { seed: 0xabcdef });
+  const k = keySchedule(seed, keyB);
 
   // Decrypt, flip the last byte (in the code region), re-encrypt.
   const dec = module.slice();
-  xorInPlace(seed, dec);
+  xorInPlace(k, dec);
   dec[dec.length - 1] ^= 0x01;
-  xorInPlace(seed, dec); // re-encrypt with the same keystream
+  xorInPlace(k, dec); // re-encrypt with the same (effective) keystream
 
   const vm = await freshVm();
   assert.throws(
@@ -212,6 +215,30 @@ test("wrong seed fails to load (crypto is load-bearing)", async () => {
     () => VaultModule.create(vm, module, wrongSeed, globalIndex),
     /failed to load/
   );
+});
+
+test("split key: the bundle seed alone can't decrypt (wrong keyB fails)", async () => {
+  // Simulate an attacker who read the bundle-side `seed` in devtools but does
+  // NOT have the wasm-embedded keyB: they compile/encrypt with a guessed keyB.
+  // The VM uses its real embedded keyB (the default here), so the effective
+  // keys differ, decryption yields garbage, and the digest check rejects it.
+  const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
+  const seed = 0x0bad_c0de >>> 0;
+  const wrong = compile(src, { seed, keyB: 0xdead_0000 }); // attacker's guess
+  const right = compile(src, { seed }); // uses DEFAULT_KEY_B (== VM's embedded)
+
+  const vm = await freshVm();
+  // Wrong keyB -> load fails even though the seed passed to d() is correct.
+  assert.throws(
+    () => VaultModule.create(vm, wrong.module, seed, wrong.globalIndex),
+    /failed to load/,
+    "a module encrypted with the wrong keyB must not load"
+  );
+  // Right keyB -> loads fine with the same seed, proving the seed is right and
+  // only the embedded half was missing.
+  const vm2 = await freshVm();
+  const m = VaultModule.create(vm2, right.module, seed, right.globalIndex);
+  assert.equal(m.tick(), "ok");
 });
 
 test("JS layout matches Rust layout across many seeds (parity)", async () => {
