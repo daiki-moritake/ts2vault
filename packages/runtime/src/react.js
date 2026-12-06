@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { loadVm, VaultModule } from "./index.js";
+import { renderDrawBuffer, setupCanvas } from "./canvas.js";
 
 /**
  * @param {object} opts
@@ -84,4 +85,74 @@ function readState(m, globalIndex) {
   const obj = {};
   for (const [name, idx] of globalIndex) obj[name] = snap[idx];
   return obj;
+}
+
+/**
+ * Canvas-driven variant: React is reduced to a container that mounts one
+ * <canvas>. A requestAnimationFrame loop ticks the VM and paints its emitted
+ * draw commands — so no game content (HP bars, numbers, state) ever exists as
+ * DOM, and there are no per-frame React re-renders.
+ *
+ * @param {object} opts
+ * @param {*} opts.wasm, opts.module, opts.seed, opts.globalIndex  as useVault
+ * @param {number} opts.width, opts.height   logical canvas size (px)
+ * @param {Record<string,number>} [opts.initial]  initial slot values
+ * @param {boolean} [opts.loop=true]  run a rAF tick/render loop
+ * @returns {{ ready, error, canvasRef, set, module }}
+ */
+export function useVaultCanvas({
+  wasm,
+  module,
+  seed,
+  globalIndex,
+  width,
+  height,
+  initial,
+  loop = true,
+}) {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState(null);
+  const canvasRef = useRef(null);
+  const modRef = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    let raf = 0;
+
+    (async () => {
+      try {
+        const vm = await loadVm(wasm);
+        if (!alive || !canvasRef.current) return;
+        const m = VaultModule.create(vm, module, seed, globalIndex);
+        if (initial) for (const [k, v] of Object.entries(initial)) m.set(k, v);
+        modRef.current = m;
+
+        const ctx = setupCanvas(canvasRef.current, width, height);
+        setReady(true);
+
+        const frame = () => {
+          if (!alive) return;
+          const r = m.tick();
+          if (r === "ok") renderDrawBuffer(ctx, m.drawCommands());
+          if (loop) raf = requestAnimationFrame(frame);
+        };
+        frame();
+      } catch (e) {
+        if (alive) setError(e);
+      }
+    })();
+
+    return () => {
+      alive = false;
+      if (raf) cancelAnimationFrame(raf);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [module, seed]);
+
+  const set = useCallback((name, v) => {
+    const m = modRef.current;
+    if (m) m.set(name, v);
+  }, []);
+
+  return { ready, error, canvasRef, set, module: modRef };
 }

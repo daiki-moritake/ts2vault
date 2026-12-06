@@ -1,37 +1,83 @@
-// Mirror of crates/ts2vault-vm/src/opcodes.rs. Keep in lockstep.
-// These numeric assignments are the current encoding only, not a public
-// contract — a future build step is expected to permute them per build.
+// Logical opcodes and the per-build layout permutation.
+// Mirror of crates/ts2vault-vm/src/opcodes.rs — the LOGICAL order and the
+// deriveLayout() algorithm MUST stay byte-identical so the VM can decode what
+// the compiler emits.
 
+// Stable logical opcode slots. Index === slot number used by the permutation.
+// Order MUST match the Rust `Op` enum / `LOGICAL` array exactly.
 export const OP = {
-  HALT: 0x00,
-  PUSHC: 0x01,
-  PUSHI: 0x02,
-  LOADG: 0x03,
-  STOREG: 0x04,
-  DUP: 0x05,
-  DROP: 0x06,
+  HALT: 0,
+  PUSHC: 1,
+  PUSHI: 2,
+  LOADG: 3,
+  STOREG: 4,
+  DUP: 5,
+  DROP: 6,
+  ADD: 7,
+  SUB: 8,
+  MUL: 9,
+  DIV: 10,
+  MOD: 11,
+  NEG: 12,
+  MIN: 13,
+  MAX: 14,
+  EQ: 15,
+  NE: 16,
+  LT: 17,
+  LE: 18,
+  GT: 19,
+  GE: 20,
+  NOT: 21,
+  JMP: 22,
+  JZ: 23,
+  JNZ: 24,
+  EMIT: 25,
+};
 
-  ADD: 0x10,
-  SUB: 0x11,
-  MUL: 0x12,
-  DIV: 0x13,
-  MOD: 0x14,
-  NEG: 0x15,
-  MIN: 0x16,
-  MAX: 0x17,
+export const NUM_OPS = 26;
 
-  EQ: 0x20,
-  NE: 0x21,
-  LT: 0x22,
-  LE: 0x23,
-  GT: 0x24,
-  GE: 0x25,
-  NOT: 0x26,
-
-  JMP: 0x30,
-  JZ: 0x31,
-  JNZ: 0x32,
+// Draw-command tags: the convention shared by the compiler's draw intrinsics
+// and the runtime canvas driver. The VM itself is agnostic to these.
+export const DRAW = {
+  CLEAR: 1, // [CLEAR, color]
+  RECT: 2, // [RECT, x, y, w, h, color]
+  NUMBER: 3, // [NUMBER, x, y, value, color]
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-export const VERSION = 1;
+export const VERSION = 2; // v2: per-build opcode layout
+
+/**
+ * Derive the per-build opcode layout from `seed`. Returns:
+ *   { phys: Uint8Array(NUM_OPS) }  — phys[slot] = physical byte for that slot.
+ *
+ * Algorithm (must match Rust OpLayout::derive byte-for-byte):
+ *   identity bytes [0..255] -> seeded Fisher–Yates with xorshift32 ->
+ *   take first NUM_OPS as physical codes for slots 0..NUM_OPS.
+ *
+ * @param {number} seed  unsigned 32-bit
+ */
+export function deriveLayout(seed) {
+  const bytes = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) bytes[i] = i;
+
+  let state = (seed ^ 0x9e3779b9) >>> 0;
+  const next = () => {
+    state = (state ^ (state << 13)) >>> 0;
+    state = (state ^ (state >>> 17)) >>> 0;
+    state = (state ^ (state << 5)) >>> 0;
+    return state;
+  };
+
+  for (let i = 255; i >= 1; i--) {
+    // next() % (i + 1); state is unsigned 32-bit, modulus fits in 32-bit
+    const j = next() % (i + 1);
+    const tmp = bytes[i];
+    bytes[i] = bytes[j];
+    bytes[j] = tmp;
+  }
+
+  const phys = new Uint8Array(NUM_OPS);
+  for (let slot = 0; slot < NUM_OPS; slot++) phys[slot] = bytes[slot];
+  return { phys };
+}

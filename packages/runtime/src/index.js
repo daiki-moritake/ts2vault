@@ -134,6 +134,20 @@ export class VaultModule {
   }
 
   /**
+   * The draw-command buffer produced by the most recent tick, as an Int32Array
+   * view over wasm memory: a flat sequence of `[tag, ...args]` records. The
+   * caller (canvas driver) interprets the tags; the VM is agnostic to them.
+   * Read it right after tick(); the view is re-created each call because wasm
+   * memory growth can detach the old ArrayBuffer.
+   */
+  drawCommands() {
+    const ptr = this.#exports.h();
+    const len = this.#exports.i();
+    if (len === 0) return new Int32Array(0);
+    return new Int32Array(this.#memory.buffer, ptr, len);
+  }
+
+  /**
    * Run one tick of game logic. Syncs JS state in, runs, syncs out.
    * @returns {string} "ok" or a trap name.
    */

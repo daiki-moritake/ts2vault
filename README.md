@@ -7,28 +7,39 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 すべて暗号化された独自命令セットの中で動きます。開発者ツールで見えるのは
 「`<canvas>` または最小 DOM」と「線形メモリ上の謎の数値配列」だけです。
 
-> ステータス: **M1（動く最小核）完了**。TS フルサブセット対応・オペコード多態化・
-> `<canvas>` ドライバ・OLLVM 統合はロードマップ参照。
+> ステータス: **M1–M3 実装済み**（独自 VM・オペコード多態化・TS Compiler API
+> 前段・`<canvas>` ドライバ・ディスパッチ難読化・バイトコード平坦化・言語機能拡充・
+> 自前 LLVM パスによるインタプリタ IR 難読化）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
 1. **Wasm の壁** — `.wasm` を逆コンパイルしても見えるのは「独自 VM の
-   インタプリタ」だけ。ゲームロジックは命令として現れません。
+   インタプリタ」だけ。ゲームロジックは命令として現れません。さらにディスパッチは
+   **実行時に構築した関数ポインタテーブル経由の `call_indirect`**（並びは seed 依存）
+   に難読化してあり、命令キーの `br_table` は現れません。加えて、インタプリタ自体の
+   LLVM IR を**自前の LLVM パスプラグイン**（制御フロー平坦化・偽制御フロー・命令置換）
+   で難読化し、実装の制御構造も読めなくしています（OLLVM フォーク非依存・`tools/`）。
 2. **独自命令セットの壁** — ロジックは暗号化された独自バイトコードとして
    線形メモリに展開され、自作 VM が解釈します。命令エンコードは公開されず、
    解析者はまず命令セットを復元しなければなりません（Denuvo / TrustSig の
-   VM 保護と同じ原理）。
+   VM 保護と同じ原理）。さらにバイトコードの**制御フローを平坦化**（CFG を
+   ディスパッチャループ + 状態変数へ変換、ブロック ID/配置は seed でシャッフル）
+   してあり、復元後も流れを線形に追えません。
 
-境界は意味のある関数名を持たず（`c`/`d`/`e`/`f`/`g`）、データは線形メモリの
+境界は意味のある関数名を持たず（`c`/`d`/`e`/`f`/`g`/`h`/`i`）、データは線形メモリの
 生バイト配列だけが行き来します。
+
+> 難読化は静的解析のコストを上げるもので、不可能化ではありません（動的トレースは
+> 依然可能）。インタプリタ自体の本格的な平坦化は OLLVM（LLVM IR 段階）で行う予定です。
 
 ## 構成
 
 ```text
 crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対象）
-packages/compiler/      TSサブセット → 独自バイトコード コンパイラ（+ 暗号化）
+packages/compiler/      TS Compiler API で TSサブセット → 独自バイトコード（+ 多態化 + 暗号化）
 packages/runtime/       Wasm ロード / 線形メモリ境界 / React フック
 examples/demo-react/    Vite + React 動作デモ（バトル）
+tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
 docs/                   architecture.md, bytecode.md
 ```
 
@@ -42,20 +53,74 @@ cargo build --release --target wasm32-unknown-unknown \
 
 # 2. テスト（VM / コンパイラ / E2E）
 cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
-node --test "packages/compiler/test/**/*.test.js"
-node --test "packages/runtime/test/**/*.test.js"   # 実 wasm を読み込む E2E
+( cd packages/compiler && npm install && npm test )
+( cd packages/runtime && npm test )   # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
 
 # 3. デモ
 cd examples/demo-react && npm install && npm run dev
+
+# 4.（任意）インタプリタを IR 段階で難読化した VM をビルド
+#    自前 LLVM パスプラグインを Docker で適用（詳細は tools/README.md）
+docker build --platform=linux/arm64 -t ts2vault-obf -f tools/docker/Dockerfile .
+docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 ```
 
 ## 使い方（最小）
 
-ゲームロジックを `.ts2`（TS サブセット）で書く:
+ゲームロジックを `.ts2`（**本物の TypeScript サブセット**）で書く。モジュール
+直下の `let x: i32;` が状態スロット、`tick()` が 1 ティック:
 
-```text
-state hp, atk
-hp = max(hp - atk, 0)
+```ts
+let hp: i32;
+let atk: i32;
+
+export function tick(): void {
+  hp = max(hp - atk, 0);
+}
+```
+
+ビルド時に TypeScript Compiler API が AST を解析し、サブセット外の記述
+（`any`・union・浮動小数・ビット演算・未宣言変数など）は**ビルドエラー**になります。
+
+対応している言語機能:
+
+- 式: `+ - * / %`、単項 `-` `!`、比較（`== === != !== < <= > >=`）、
+  論理 `&&` `||`、`min(a,b)` `max(a,b)`、整数リテラル、括弧
+- 文: 代入（複合代入 `+= -= *= /= %=` 含む）、`clear/rect/number` 描画、
+  `if`/`else`、`while`、ブロック
+
+> `&&` / `||` について: このサブセットの式は副作用を持たない（代入は文、
+> 呼べる関数は純粋な `min`/`max` のみ）ため、両辺評価は短絡と観測同値です。
+> これを利用し、分岐のない整数演算に落として評価します（式中にジャンプが
+> 出ないので、制御フロー平坦化のブロック不変条件を壊しません）。無限ループは
+> VM の STEP_LIMIT で trap します。
+
+### canvas 描画（DOM 隠蔽）
+
+`tick()` 内で描画組み込み `clear/rect/number` を呼ぶと、VM が描画コマンドを
+線形メモリに emit し、ランタイムの canvas ドライバが `<canvas>` に描きます。
+数字は内蔵の 3×5 ビットマップフォントで描かれるため、**HP バー・数字・状態は
+DOM として一切存在しません**（要素検証タブには `<canvas>` が 1 枚あるだけ）。
+
+```ts
+let hp: i32;
+export function tick(): void {
+  clear(0x0F172AFF);            // 背景
+  rect(16, 30, hp, 10, 0x60A5FAFF); // HP バー（幅が hp に追従）
+  number(16, 14, hp, 0xE2E8F0FF);   // HP の数値
+}
+```
+
+React 側は `useVaultCanvas` で canvas を 1 枚マウントするだけ:
+
+```jsx
+import { useVaultCanvas } from "@ts2vault/runtime/react";
+const { canvasRef, set } = useVaultCanvas({
+  wasm: fetch(wasmUrl), module: logic.module, seed: logic.seed,
+  globalIndex: logic.globalIndex, width: 320, height: 180,
+  initial: { hp: 100 },
+});
+// <canvas ref={canvasRef} onClick={() => set("attack", 1)} />
 ```
 
 Vite プラグインがビルド時にこれを暗号化バイトコードへコンパイルし、React からは
@@ -75,10 +140,15 @@ const { state, tick, set } = useVault({
 ## ロードマップ
 
 - [x] M1: 独自 VM（スタックマシン）/ 暗号化バイトコード / 最小コンパイラ / React デモ
-- [ ] M2: 前段を TypeScript Compiler API（本物の `.ts2` AST）に置換
-- [ ] M2: オペコードのビルドごとランダム化（多態化）
-- [ ] M3: `<canvas>`（WebGL/WebGPU）描画ドライバ
-- [ ] M3: LLVM IR 経路 + OLLVM / Tigress で VM インタプリタ自体を難読化
+- [x] M2: オペコードのビルドごとランダム化（多態化）
+- [x] M2: 前段を TypeScript Compiler API（本物の `.ts2` AST）に置換
+- [x] M3: `<canvas>` 描画ドライバ（`EMIT` + draw バッファ + `clear/rect/number`）
+- [x] M3: インタプリタのディスパッチ難読化（実行時順列の `call_indirect`）
+- [x] M3: バイトコードの制御フロー平坦化（CFG → ディスパッチャ、seed シャッフル）
+- [x] M3: 言語機能拡充（`&&` `||` `!`・`while`・複合代入）— VM 命令追加なし
+- [x] M3: インタプリタの IR 段階難読化（**自前** LLVM パスプラグイン：制御フロー
+      平坦化・偽制御フロー・命令置換）。OLLVM フォーク非依存。`tools/` 参照。
+- [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 

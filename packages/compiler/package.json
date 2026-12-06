@@ -11,5 +11,8 @@
     "test": "node --test"
   },
   "license": "MIT",
-  "private": true
+  "private": true,
+  "dependencies": {
+    "typescript": "^5.9.3"
+  }
 }

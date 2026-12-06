@@ -4,49 +4,189 @@ import { compile, CompileError } from "../src/index.js";
 import { xorInPlace } from "../src/crypto.js";
 import { MAGIC } from "../src/opcodes.js";
 
+const DAMAGE = `
+  let hp: i32;
+  let atk: i32;
+  export function tick(): void {
+    hp = max(hp - atk, 0);
+  }
+`;
+
 test("compiles a damage tick and encrypts it", () => {
-  const src = `
-    state hp, atk
-    hp = max(hp - atk, 0)
-  `;
-  const { module, seed, globals, plaintextSize } = compile(src, { seed: 0xdeadbeef });
+  const { module, seed, layoutSeed, globals, plaintextSize } = compile(DAMAGE, {
+    seed: 0xdeadbeef,
+    layoutSeed: 0x12345678,
+  });
   assert.deepEqual(globals, ["hp", "atk"]);
   assert.ok(module.length === plaintextSize, "encryption preserves length");
 
   // Ciphertext must not start with the plaintext magic.
   assert.notDeepEqual([...module.slice(0, 4)], MAGIC, "header must be encrypted");
 
-  // Decrypt and confirm the header is valid plaintext.
+  // Decrypt and confirm the v2 header is valid plaintext.
   const dec = module.slice();
   xorInPlace(seed, dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
-  assert.equal(dec[4] | (dec[5] << 8), 1, "version=1");
+  assert.equal(dec[4] | (dec[5] << 8), 2, "version=2");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
+  // layout_seed at offset 10..14 (LE)
+  const ls = (dec[10] | (dec[11] << 8) | (dec[12] << 16) | (dec[13] << 24)) >>> 0;
+  assert.equal(ls, layoutSeed >>> 0, "layout_seed stored in header");
 });
 
-test("random seed differs between builds", () => {
-  const src = "state x\nx = x + 1";
-  const a = compile(src);
-  const b = compile(src);
-  // Overwhelmingly likely to differ; both decrypt to the same plaintext.
+const INC = `
+  let x: i32;
+  export function tick(): void { x = x + 1; }
+`;
+
+test("different layout seeds produce different opcode bytes", () => {
+  const a = compile(INC, { seed: 1, layoutSeed: 100 });
+  const b = compile(INC, { seed: 1, layoutSeed: 200 });
+  assert.notDeepEqual([...a.module], [...b.module], "layout must change bytes");
+});
+
+test("random crypto seed differs, same plaintext for a fixed layout", () => {
+  // Pin layout + flatten seeds so only the at-rest encryption seed varies.
+  const a = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
+  const b = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
   const da = a.module.slice(); xorInPlace(a.seed, da);
   const db = b.module.slice(); xorInPlace(b.seed, db);
-  assert.deepEqual([...da], [...db], "same source -> same plaintext");
+  assert.deepEqual([...da], [...db], "same source + seeds -> same plaintext");
 });
 
-test("rejects assignment to undeclared state", () => {
-  assert.throws(() => compile("hp = 1"), CompileError);
-});
-
-test("rejects unknown identifier in expression", () => {
-  assert.throws(() => compile("state hp\nhp = mp + 1"), CompileError);
+test("different flatten seeds scramble the bytecode differently", () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      if (a > 0) { b = 1; } else { b = 2; }
+    }
+  `;
+  const x = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 10 });
+  const y = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 20 });
+  assert.notDeepEqual([...x.module], [...y.module], "flatten seed must change bytes");
 });
 
 test("if/else compiles", () => {
   const src = `
-    state hp, dead
-    if (hp <= 0) { dead = 1 } else { dead = 0 }
+    let hp: i32;
+    let dead: i32;
+    export function tick(): void {
+      if (hp <= 0) { dead = 1; } else { dead = 0; }
+    }
   `;
   const { module } = compile(src);
-  assert.ok(module.length > 10);
+  assert.ok(module.length > 14);
+});
+
+// --- subset enforcement: these must be build errors ---
+
+test("rejects assignment to undeclared state", () => {
+  assert.throws(
+    () => compile(`export function tick(): void { hp = 1; }`),
+    CompileError
+  );
+});
+
+test("rejects unknown identifier in expression", () => {
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { hp = mp + 1; }`),
+    /unknown state 'mp'/
+  );
+});
+
+test("rejects a non-i32 state type", () => {
+  assert.throws(
+    () => compile(`let hp: number;\nexport function tick(): void {}`),
+    /must be typed as i32/
+  );
+});
+
+test("rejects any", () => {
+  assert.throws(
+    () => compile(`let hp: any;\nexport function tick(): void {}`),
+    /must be typed as i32/
+  );
+});
+
+test("rejects a union type", () => {
+  assert.throws(
+    () => compile(`let hp: i32 | boolean;\nexport function tick(): void {}`),
+    /must be typed as i32/
+  );
+});
+
+test("rejects a float literal", () => {
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { hp = 1.5; }`),
+    /integer literals/
+  );
+});
+
+test("rejects an unsupported operator (bitwise &)", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a & b; }`
+      ),
+    /unsupported operator/
+  );
+});
+
+test("compiles && / || / ! (logical ops)", () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    let r: i32;
+    export function tick(): void {
+      r = (a > 0) && (b > 0);
+      r = (a > 0) || !(b > 0);
+    }
+  `;
+  const { module } = compile(src);
+  assert.ok(module.length > 14);
+});
+
+test("compiles a while loop and compound assignment", () => {
+  const src = `
+    let n: i32;
+    let sum: i32;
+    export function tick(): void {
+      sum = 0;
+      while (n > 0) {
+        sum += n;
+        n -= 1;
+      }
+    }
+  `;
+  const { module } = compile(src);
+  assert.ok(module.length > 14);
+});
+
+test("rejects a state initializer", () => {
+  assert.throws(
+    () => compile(`let hp: i32 = 100;\nexport function tick(): void {}`),
+    /may not have an initializer/
+  );
+});
+
+test("rejects missing tick()", () => {
+  assert.throws(() => compile(`let hp: i32;`), /no `tick\(\)` function/);
+});
+
+test("rejects a second function", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let hp: i32;\nexport function tick(): void {}\nfunction helper(): void {}`
+      ),
+    CompileError
+  );
+});
+
+test("rejects a syntax error", () => {
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { hp = ; }`),
+    CompileError
+  );
 });
