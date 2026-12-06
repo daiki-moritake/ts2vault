@@ -41,7 +41,7 @@ export default function App() {
       width: W,
       height: H,
       initial: START,
-      backend: forcedBackend === "2d" || forcedBackend === "webgl"
+      backend: ["2d", "webgl", "webgpu"].includes(forcedBackend)
         ? forcedBackend
         : "auto",
     });

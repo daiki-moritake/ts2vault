@@ -123,8 +123,10 @@ DOM として一切存在しません**（要素検証タブには `<canvas>` �
 
 描画バックエンドは差し替え可能です（`useVaultCanvas` の `backend` オプション）:
 
-- **`"auto"`（既定）**: WebGL2 が使えれば GPU バッチ描画、無ければ Canvas 2D に
-  フォールバック
+- **`"auto"`（既定）**: WebGPU が使えればそれ、無ければ WebGL2、どちらも無ければ
+  Canvas 2D へ自動フォールバック（初期化は非同期。失敗時も次段へ落ちる）
+- **`"webgpu"`**: WebGPU を強制（WGSL シェーダ＋GPUBuffer で全矩形を 1 ドローコール
+  のインスタンシング描画。WebGL と同一の絵・同一ジオメトリ）
 - **`"webgl"`**: WebGL2 を強制（全矩形を 1 ドローコールのインスタンシングで描画。
   数百〜数千要素でも高速。画面が頂点バッファ＋シェーダになるため解析もさらに困難）
 - **`"2d"`**: Canvas 2D（普遍的フォールバック）
@@ -224,7 +226,8 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       ロード・入力駆動を本番バンドルで検証、通常 CI に組込み
 - [x] M4: WebGL 描画バックエンド — GPU インスタンシングで全矩形を 1 ドローコール。
       `backend: "auto"`（WebGL2→2D フォールバック）。VM/バイトコード無変更
-- [ ] M5: WebGPU バックエンド（WebGL と同型のインスタンシングを WGSL で）
+- [x] M5: WebGPU 描画バックエンド — WebGL と同型のインスタンシングを WGSL で。
+      `backend: "auto"` は WebGPU→WebGL2→2D の 3 段フォールバック。VM/バイトコード無変更
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。
 
