@@ -50,22 +50,27 @@ docs/                   architecture.md, bytecode.md
 
 ## クイックスタート
 
+npm workspace（`packages/*` と `examples/*`）なので、**ルートで一度 `npm install`**
+すれば全パッケージが連携し、共有依存（typescript など）もホイストされます。
+
 ```bash
-# 1. VM を wasm32 にビルド
+# 0. 依存を一括インストール（ルートで一度だけ）
 rustup target add wasm32-unknown-unknown
-cargo build --release --target wasm32-unknown-unknown \
-  --manifest-path crates/ts2vault-vm/Cargo.toml
+npm install
 
-# 2. テスト（VM / コンパイラ / Vite プラグイン / E2E）
-cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
-( cd packages/compiler && npm install && npm test )
-( cd packages/vite-plugin && npm test )  # load/rotateSeed と「平文ロジック非漏洩」
-( cd packages/runtime && npm test )      # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
+# 1. 全テスト（VM wasm ビルド → Rust → コンパイラ / プラグイン / 実 wasm E2E）
+npm test             # = build:vm + test:vm + test:js
+npm run test:e2e     # 実ブラウザ E2E（Playwright。先に npm test で wasm ビルド済みが前提）
 
-# 3. デモ
-cd examples/demo-react && npm install && npm run dev
+# 個別に回す場合:
+npm run build:vm       # VM を wasm32 にビルド
+npm run test:vm        # Rust VM テスト
+npm run test:js        # コンパイラ + プラグイン + runtime(実 wasm E2E)
 
-# 4.（任意）インタプリタを IR 段階で難読化した VM をビルド
+# 2. デモ
+npm run demo           # examples/demo-react を開発サーバで起動
+
+# 3.（任意）インタプリタを IR 段階で難読化した VM をビルド
 #    自前 LLVM パスプラグインを Docker で適用（詳細は tools/README.md）
 docker build --platform=linux/arm64 -t ts2vault-obf -f tools/docker/Dockerfile .
 docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh

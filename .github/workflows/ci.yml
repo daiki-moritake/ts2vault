@@ -68,25 +68,17 @@ jobs:
       - name: Rust VM tests
         run: cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
 
-      - name: Compiler deps
-        working-directory: packages/compiler
+      # One root install wires every workspace (compiler/runtime/vite + demo) and
+      # hoists shared deps (typescript). No per-package installs needed.
+      - name: Install workspaces
         run: npm ci || npm install
 
-      - name: Compiler tests
-        working-directory: packages/compiler
-        run: npm test
-
-      # The Vite plugin's tests drive its load()/buildStart()/rotateSeed paths
-      # and assert no plaintext logic leaks into the emitted module. They need
-      # the crate wasm (built above) and the compiler source (imported by the
-      # plugin via its relative fallback).
-      - name: Vite plugin tests
-        working-directory: packages/vite-plugin
-        run: npm test
-
-      - name: End-to-end tests (real wasm)
-        working-directory: packages/runtime
-        run: npm test
+      # compiler + vite-plugin + runtime (real-wasm e2e) via the workspace script.
+      # The Vite plugin tests drive load()/buildStart()/rotateSeed and assert no
+      # plaintext logic leaks; the runtime e2e loads the wasm built above and
+      # proves JS/Rust crypto/layout/digest agree byte-for-byte.
+      - name: JS tests (compiler + plugin + runtime)
+        run: npm run test:js
 
   # Real-browser e2e: builds the demo and drives it in headless Chromium,
   # verifying the whole shipped path (plugin-emitted module + VM wasm
@@ -123,15 +115,10 @@ jobs:
           cargo build --release --target wasm32-unknown-unknown \
             --manifest-path crates/ts2vault-vm/Cargo.toml
 
-      # The demo's vite config loads the plugin, which loads the compiler, which
-      # imports `typescript`. That dep lives in packages/compiler, so install it
-      # (there is no root workspace that would hoist it).
-      - name: Compiler deps
-        working-directory: packages/compiler
-        run: npm ci || npm install
-
-      - name: Demo deps
-        working-directory: examples/demo-react
+      # One root install wires the whole workspace (demo -> plugin -> compiler,
+      # which imports `typescript`). The root workspace hoists it; no per-package
+      # installs needed.
+      - name: Install workspaces
         run: npm ci || npm install
 
       # Cache the Playwright browser download across runs.
@@ -140,7 +127,7 @@ jobs:
         id: pw-cache
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('examples/demo-react/package-lock.json') }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       # macOS self-hosted: no `--with-deps` (that's apt-based, Linux-only). The
       # Chromium bundle Playwright downloads runs on macOS without extra system
@@ -150,5 +137,4 @@ jobs:
         run: npx playwright install chromium
 
       - name: Browser e2e
-        working-directory: examples/demo-react
         run: npm run test:e2e
