@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { loadVm, VaultModule } from "./index.js";
-import { renderDrawBuffer, setupCanvas } from "./canvas.js";
+import { createBackend } from "./backends/index.js";
 
 // Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
 // (which carries module/seed/globalIndex/wasm together), with per-call extras
@@ -147,7 +147,10 @@ function readState(m, globalIndex) {
  * draw commands — so no game content (HP bars, numbers, state) ever exists as
  * DOM, and there are no per-frame React re-renders.
  *
- * DOM, and there are no per-frame React re-renders.
+ * Rendering goes through a pluggable backend (`backend` option): "auto"
+ * (default) uses GPU-batched WebGL2 when available and falls back to Canvas 2D;
+ * "webgl" or "2d" force one. All backends paint the same picture. The chosen
+ * one is reported as `backendName`.
  *
  * On a trap the rAF loop STOPS (it does not keep hammering a dead VM every
  * frame) and `trap` is set to the trap name. `recover(initial?)` rebuilds a
@@ -156,8 +159,9 @@ function readState(m, globalIndex) {
  *
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
  * @param {{ width?: number, height?: number,
- *           initial?: Record<string,number>, loop?: boolean }} [extra]
- * @returns {{ ready, error, trap, canvasRef, set, recover, module }}
+ *           initial?: Record<string,number>, loop?: boolean,
+ *           backend?: "auto"|"webgl"|"2d" }} [extra]
+ * @returns {{ ready, error, trap, canvasRef, set, recover, backendName, module }}
  */
 export function useVaultCanvas(logic, extra) {
   const {
@@ -169,14 +173,16 @@ export function useVaultCanvas(logic, extra) {
     height,
     initial,
     loop = true,
+    backend = "auto",
   } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
   const [trap, setTrap] = useState(null);
+  const [backendName, setBackendName] = useState(null);
   const canvasRef = useRef(null);
   const modRef = useRef(null);
   const vmRef = useRef(null);
-  const ctxRef = useRef(null);
+  const backendRef = useRef(null);
   const aliveRef = useRef(false);
   const rafRef = useRef(0);
   const loopRef = useRef(loop);
@@ -188,11 +194,11 @@ export function useVaultCanvas(logic, extra) {
   frameRef.current = () => {
     if (!aliveRef.current) return;
     const m = modRef.current;
-    const ctx = ctxRef.current;
-    if (!m || !ctx) return;
+    const be = backendRef.current;
+    if (!m || !be) return;
     const r = m.tick();
     if (r === "ok") {
-      renderDrawBuffer(ctx, m.drawCommands());
+      be.render(m.drawCommands());
       if (loopRef.current) rafRef.current = requestAnimationFrame(frameRef.current);
     } else {
       // Trapped: stop the loop and surface it. Paint whatever the last good
@@ -220,7 +226,12 @@ export function useVaultCanvas(logic, extra) {
         if (!aliveRef.current || !canvasRef.current) return;
         vmRef.current = vm;
         instantiate(initial);
-        ctxRef.current = setupCanvas(canvasRef.current, width, height);
+        const be = createBackend(canvasRef.current, { prefer: backend });
+        const dpr =
+          (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+        be.resize(width, height, dpr);
+        backendRef.current = be;
+        setBackendName(be.name);
         setTrap(null);
         setReady(true);
         frameRef.current();
@@ -233,6 +244,10 @@ export function useVaultCanvas(logic, extra) {
       aliveRef.current = false;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
+      if (backendRef.current) {
+        backendRef.current.destroy();
+        backendRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [module, seed]);
@@ -257,5 +272,5 @@ export function useVaultCanvas(logic, extra) {
     [instantiate]
   );
 
-  return { ready, error, trap, canvasRef, set, recover, module: modRef };
+  return { ready, error, trap, backendName, canvasRef, set, recover, module: modRef };
 }

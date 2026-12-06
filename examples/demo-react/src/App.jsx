@@ -28,11 +28,29 @@ export default function App() {
   // are wired by the plugin + hook. Only per-view extras are spelled out here.
   // `trap` is null unless the VM traps (e.g. step-limit); `recover` rebuilds a
   // fresh VM and restarts the render loop.
-  const { ready, error, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
-    width: W,
-    height: H,
-    initial: START,
-  });
+  // backend defaults to "auto" (WebGL2 when available, else Canvas 2D). A
+  // ?backend=2d|webgl URL param can force one — handy for the e2e suite to
+  // exercise both renderers; harmless otherwise.
+  const forcedBackend =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("backend")
+      : null;
+
+  const { ready, error, trap, backendName, canvasRef, set, recover } =
+    useVaultCanvas(logic, {
+      width: W,
+      height: H,
+      initial: START,
+      backend: forcedBackend === "2d" || forcedBackend === "webgl"
+        ? forcedBackend
+        : "auto",
+    });
+
+  // Expose the selected backend for the e2e test (not game state — just which
+  // renderer is active). Harmless in the browser; used to assert WebGL runs.
+  useEffect(() => {
+    if (backendName) window.__ts2vaultBackend = backendName;
+  }, [backendName]);
 
   // Space bar also attacks.
   useEffect(() => {
