@@ -21,6 +21,25 @@ offset  size   field
 ロード時、バイトコードは XOR ローリングキーで暗号化されている（`src/crypto.rs`）。
 VM は復号してから検証・実行する。
 
+## 分割鍵復号（split key / M7-A）
+
+実効キーストリーム seed は **1 つの seed ではなく 2 つの合成** `K = key_schedule(seedA, seedB)`:
+
+- `seedA`: JS が `d(ptr, len, seedA)` に渡す値。**バンドルに乗る**（従来の seed）。
+- `seedB`: **wasm にビルド時に焼き込む秘密**（`build.rs` が `TS2VAULT_KEY_B` から注入、
+  なければ既定値）。JS バンドルには一切現れず、OLLVM 難読化でさらに隠れる。
+- `key_schedule(a,b)`: 非可換な混合（`a ^ rotl(b,16)` → xorshift32 → `*0x9E3779B1` →
+  `^ b`）。コンパイラ (`crypto.js: keySchedule`) と VM (`crypto.rs: key_schedule`) は
+  バイト一致でミラー。
+
+狙いは**「バンドルの seed を読めばオフライン復号できる」ショートカットの封じ込め**。
+従来は seed も `xorInPlace` も JS 側にあり、devtools で seed を読めば完全な復号器が
+揃った。分割鍵により、JS 側の seed（＝ seedA）だけでは鍵が決まらず、攻撃者は
+難読化された wasm から seedB と key_schedule を復元しなければならない。seedB が
+一致しなければ復号結果はゴミになり、**ダイジェスト照合で `bad-digest` trap** する
+（既存の整合性層がそのまま効く）。リリースでは wasm ビルドとコンパイラの双方に
+同一の `TS2VAULT_KEY_B` を注入して per-release 鍵にできる。
+
 ## 改ざん検知ダイジェスト (v3 / M4)
 
 `digest` は `layout_seed` で鍵付けした非暗号学的ハッシュ（FNV-1a + avalanche）で、

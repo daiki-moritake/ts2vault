@@ -190,3 +190,12 @@ v0 は「動く最小核」。将来の拡張:
       （フレームはディスパッチャ状態 ID の下に置かれるので `LOADL`/`STOREL` と平坦化は
       両立）。`tick()` 本体のローカルは `CALL` を持たないのでエントリで 0 予約。
       平坦/直線・実 wasm・実ブラウザ（難読化バンドル）で挙動一致を検証。
+- [x] M7: 分割鍵復号（動的解析耐性）— 実効キーストリーム seed を
+      `K = key_schedule(seedA, seedB)` に分割。`seedA` は JS が `d()` に渡す値
+      （バンドルに乗る従来の seed）、`seedB` は `build.rs` が `TS2VAULT_KEY_B` から
+      wasm に焼き込む秘密（JS には存在せず OLLVM 難読化対象）。`key_schedule` は
+      非可換混合で、コンパイラ (`crypto.js`) と VM (`crypto.rs`) がバイト一致。
+      狙いは「バンドルの seed を読めばオフライン復号できる」ショートカットの封じ込め。
+      seedB 不一致なら復号がゴミ→既存ダイジェストで `bad-digest` trap と安全失敗。
+      runtime E2E で「誤った keyB では復号不可（＝ seedA 単体では不十分）」を実証、
+      実ブラウザで既定 keyB の正常動作も確認。
