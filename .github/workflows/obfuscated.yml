@@ -60,6 +60,14 @@ jobs:
           docker build --platform=linux/arm64 \
             -t ts2vault-obf:ci -f tools/docker/Dockerfile .
 
+      # The in-container e2e imports the compiler (-> typescript). The image
+      # ships node but not npm, so install the compiler's deps HERE on the
+      # runner; the repo is bind-mounted into the container, so node_modules is
+      # visible to the e2e. Requires npm on the self-hosted host.
+      - name: Install compiler deps for the e2e (on the runner)
+        working-directory: packages/compiler
+        run: npm ci || npm install
+
       # Build the plugin, compile the obfuscated VM, and run the e2e suite
       # against it (the script runs node inside the image; it exits non-zero if
       # the obfuscation changed behavior or the plugin failed to build/load).

@@ -78,12 +78,19 @@ echo "   wasm size: $(wc -c < "$WASM") bytes"
 # obfuscation changed behavior, these fail. Node ships in the image's apt? No —
 # so this step is best-effort: run it only if node is present.
 if command -v node >/dev/null 2>&1; then
-  # The runtime e2e imports the compiler, which imports `typescript`. Ensure
-  # that dep is present (the image doesn't ship it); install into the mounted
-  # compiler package if missing. Prefer a clean install, fall back to install.
+  # The runtime e2e imports the compiler, which imports `typescript`. The image
+  # ships node but not npm, so the deps are installed on the HOST before
+  # `docker run` (the repo is bind-mounted, so node_modules shows up here). If
+  # they're still missing — e.g. someone runs this script by hand — try to
+  # install, but only when npm is actually available.
   if [ ! -d "$REPO/packages/compiler/node_modules/typescript" ]; then
-    echo "   installing compiler deps (typescript) for the e2e..."
-    ( cd "$REPO/packages/compiler" && (npm ci --silent || npm install --silent) )
+    if command -v npm >/dev/null 2>&1; then
+      echo "   installing compiler deps (typescript) for the e2e..."
+      ( cd "$REPO/packages/compiler" && (npm ci --silent || npm install --silent) )
+    else
+      echo "   WARNING: packages/compiler deps missing and npm not available;"
+      echo "   install them on the host first: (cd packages/compiler && npm ci)"
+    fi
   fi
   echo "   running e2e against the obfuscated wasm..."
   ( cd "$REPO/packages/runtime" && node --test ) && \
