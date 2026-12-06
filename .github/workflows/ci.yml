@@ -4,6 +4,16 @@ name: CI
 # tests, the Vite plugin tests, and the Node e2e tests (which load the *real*
 # wasm and prove the JS and Rust crypto/layout/digest agree byte-for-byte).
 # `browser`: builds the demo and drives it in headless Chromium (Playwright).
+#
+# Runner: SELF-HOSTED Apple Silicon Mac (labels: self-hosted, macOS, ARM64) — the
+# same host as obfuscated.yml. This avoids GitHub-hosted minutes (billing).
+#
+# SECURITY: this workflow has a `pull_request` trigger, and self-hosted runners
+# execute job code on our own machine. A fork PR must therefore NEVER run here,
+# or an outside contributor could run arbitrary code on the host. Every job is
+# gated on `is-trusted` below, which is true only for pushes and for PRs that
+# come from a branch in THIS repository (not a fork). Fork PRs are skipped
+# entirely. (Public-repo note: review this before accepting outside PRs.)
 
 on:
   push:
@@ -12,8 +22,21 @@ on:
     branches: [main, develop]
 
 jobs:
+  # Gate: only pushes, and PRs whose source branch lives in this repo (not a
+  # fork), are allowed to run on the self-hosted host. Other jobs depend on this
+  # and inherit the same `if`, so a fork PR runs nothing on our machine.
+  gate:
+    runs-on: [self-hosted, macOS, ARM64]
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Trusted trigger
+        run: echo "event=${{ github.event_name }} — trusted, running on self-hosted"
+
   test:
-    runs-on: ubuntu-latest
+    needs: gate
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v4
 
@@ -70,7 +93,8 @@ jobs:
   # instantiated in-browser + canvas render loop + input-driven ticks), which
   # the Node suite can't cover. Separate job so it runs in parallel.
   browser:
-    runs-on: ubuntu-latest
+    needs: gate
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v4
 
@@ -110,7 +134,7 @@ jobs:
         working-directory: examples/demo-react
         run: npm ci || npm install
 
-      # Cache the Playwright browser download (~100MB) across runs.
+      # Cache the Playwright browser download across runs.
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         id: pw-cache
@@ -118,9 +142,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('examples/demo-react/package-lock.json') }}
 
+      # macOS self-hosted: no `--with-deps` (that's apt-based, Linux-only). The
+      # Chromium bundle Playwright downloads runs on macOS without extra system
+      # packages.
       - name: Install Playwright Chromium
         working-directory: examples/demo-react
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
 
       - name: Browser e2e
         working-directory: examples/demo-react
