@@ -53,7 +53,7 @@ function normalize(logicOrOpts, extra) {
  *   message and offer "restart" instead of silently freezing.
  */
 export function useVault(logic, extra) {
-  const { wasm, module, seed, globalIndex, initial } = normalize(logic, extra);
+  const { wasm, module, seed, globalIndex, initial, nonce = 0 } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
   const [trap, setTrap] = useState(null);
@@ -64,15 +64,17 @@ export function useVault(logic, extra) {
   // (Re)create the VaultModule from the already-loaded wasm, applying initial
   // slot values. Re-calling create() reruns the VM's `d()` entry, which rebuilds
   // the VM with zeroed state — so this is a clean reset, no wasm re-instantiate.
+  // `nonce` is the per-session key rotation (M12); it must match the nonce the
+  // module was encrypted with (0 by default).
   const instantiate = useCallback(
     (init) => {
-      const m = VaultModule.create(vmRef.current, module, seed, globalIndex);
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce);
       if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
       modRef.current = m;
       setState(readState(m, globalIndex));
       return m;
     },
-    [module, seed, globalIndex]
+    [module, seed, globalIndex, nonce]
   );
 
   useEffect(() => {
@@ -174,6 +176,7 @@ export function useVaultCanvas(logic, extra) {
     initial,
     loop = true,
     backend = "auto",
+    nonce = 0,
   } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
@@ -210,12 +213,12 @@ export function useVaultCanvas(logic, extra) {
 
   const instantiate = useCallback(
     (init) => {
-      const m = VaultModule.create(vmRef.current, module, seed, globalIndex);
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce);
       if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
       modRef.current = m;
       return m;
     },
-    [module, seed, globalIndex]
+    [module, seed, globalIndex, nonce]
   );
 
   useEffect(() => {

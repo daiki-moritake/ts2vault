@@ -5,6 +5,7 @@
 //! to HALT) per `tick()` call. Globals are the only state the JS boundary ever
 //! touches; the operand stack lives entirely inside the VM.
 
+use crate::crypto;
 use crate::opcodes::{self as op, OpLayout};
 
 /// Why a tick stopped other than reaching HALT.
@@ -40,12 +41,37 @@ const DRAW_CAP: usize = 65_536;
 /// recursive call traps (`CallOverflow`) rather than growing without bound.
 const CALL_CAP: usize = 256;
 
+/// How often (in ticks) the VM re-verifies its own code integrity at runtime.
+/// The first tick always checks (counter starts at the interval); after that,
+/// once every this-many ticks. Small enough to catch a live patch quickly,
+/// large enough that the per-tick cost is negligible (~once every ~4s at 60fps).
+const INTEGRITY_CHECK_INTERVAL: u32 = 240;
+
 #[derive(Debug)]
 pub struct Module {
     pub num_globals: usize,
     consts: Vec<i32>,
-    code: Vec<u8>,
+    /// The code region, kept MASKED in memory (M12 "always-encrypted"). The
+    /// plaintext is never resident between ticks: `tick()` unmasks into a
+    /// scratch buffer, runs, then wipes the scratch. A memory dump taken while
+    /// the VM is idle (e.g. a paused debugger between frames) shows masked
+    /// bytes, not the bytecode. The mask is keyed by `code_mask_seed`, whose
+    /// derivation lives only in the (obfuscated) wasm.
+    code_enc: Vec<u8>,
+    /// Keystream seed for `code_enc` (in-memory mask only; distinct from the
+    /// at-rest file key).
+    code_mask_seed: u32,
     layout: OpLayout,
+    /// The layout seed the digest is keyed by (header [10..14]).
+    layout_seed: u32,
+    /// The header's integrity bytes [6..14] (num_globals, num_consts,
+    /// layout_seed), retained so the digest can be recomputed at runtime over
+    /// exactly the same input as the parse-time check.
+    header_integrity: [u8; 8],
+    /// The digest stored in the module header, re-checked periodically while the
+    /// VM runs so an in-memory patch of the decrypted code is caught, not just a
+    /// patch of the on-disk/at-rest bytes (which the parse-time check covers).
+    stored_digest: u32,
 }
 
 impl Module {
@@ -99,13 +125,76 @@ impl Module {
             consts.push(i32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]));
         }
 
+        let mut header_integrity = [0u8; 8];
+        header_integrity.copy_from_slice(&buf[6..14]);
+
+        // Mask the code in memory so the plaintext bytecode is not resident
+        // between ticks. The mask seed is derived from layout_seed (its
+        // derivation is hidden inside the obfuscated wasm); the plaintext only
+        // ever materializes in the per-tick scratch buffer, which is wiped.
+        let code_mask_seed = code_mask_seed_from(layout_seed);
+        let mut code_enc = buf[code_start..].to_vec();
+        crypto::xor_in_place(code_mask_seed, &mut code_enc);
+
         Ok(Module {
             num_globals,
             consts,
-            code: buf[code_start..].to_vec(),
+            code_enc,
+            code_mask_seed,
             layout: OpLayout::derive(layout_seed),
+            layout_seed,
+            header_integrity,
+            stored_digest,
         })
     }
+
+    /// Unmask the code region into `out` (resized to fit). The caller runs the
+    /// interpreter against `out` and must wipe it afterward.
+    fn unmask_code_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.extend_from_slice(&self.code_enc);
+        crypto::xor_in_place(self.code_mask_seed, out);
+    }
+
+    /// Recompute the digest over the live (decrypted, in-memory) module and
+    /// compare it to the digest stored in the header. Returns `Err(BadDigest)`
+    /// if they differ — i.e. the code or consts were patched in memory after
+    /// load. Mirrors exactly the input the parse-time check hashed: the header
+    /// integrity bytes [6..14] followed by the consts-and-code body [18..].
+    fn verify_integrity(&self) -> Result<(), Trap> {
+        let mut code = Vec::new();
+        self.unmask_code_into(&mut code);
+        let mut integrity: Vec<u8> =
+            Vec::with_capacity(8 + self.consts.len() * 4 + code.len());
+        integrity.extend_from_slice(&self.header_integrity);
+        for c in &self.consts {
+            integrity.extend_from_slice(&c.to_le_bytes());
+        }
+        integrity.extend_from_slice(&code);
+        let ok = op::digest(self.layout_seed, &integrity) == self.stored_digest;
+        // Wipe the transient plaintext.
+        for b in code.iter_mut() {
+            *b = 0;
+        }
+        if !ok {
+            return Err(Trap::BadDigest);
+        }
+        Ok(())
+    }
+}
+
+/// Derive the in-memory code mask seed from the module's layout seed. This is
+/// NOT the at-rest file key (which involves the split key + nonce); it only
+/// obfuscates the code while it sits in linear memory between ticks. Keeping the
+/// derivation here means it lives inside the obfuscated wasm, not the bundle.
+#[inline]
+fn code_mask_seed_from(layout_seed: u32) -> u32 {
+    // A distinct avalanche so the mask seed is not simply the layout seed.
+    let mut x = layout_seed ^ 0x5151_7E57;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x.rotate_left(13) ^ 0xA5A5_1234
 }
 
 /// What a handler tells the dispatch loop to do next.
@@ -141,6 +230,15 @@ pub struct Vm {
     fp: usize,
     /// Suspended callers. CALL pushes, RET pops. Bounded by `CALL_CAP`.
     call_stack: Vec<Frame>,
+    /// Ticks executed since the last runtime integrity re-check. The digest is
+    /// re-verified every `INTEGRITY_CHECK_INTERVAL` ticks so an attacker who
+    /// patches the decrypted code in memory after load is caught mid-run, not
+    /// just at parse time.
+    ticks_since_check: u32,
+    /// Per-tick scratch holding the UNMASKED code. Filled from `module.code_enc`
+    /// at the start of each tick and wiped (zeroed) at the end, so the plaintext
+    /// bytecode is never resident between ticks (M12 always-encrypted memory).
+    code_scratch: Vec<u8>,
     /// Indirect dispatch table, filled at construction from the module's
     /// per-build `dispatch` permutation. `handlers[layout.dispatch[slot]]` is
     /// the handler for logical opcode `slot`. Because the table is populated
@@ -176,6 +274,8 @@ impl Vm {
             draw: Vec::new(),
             fp: 0,
             call_stack: Vec::with_capacity(16),
+            ticks_since_check: 0,
+            code_scratch: Vec::new(),
             handlers,
         }
     }
@@ -226,6 +326,34 @@ impl Vm {
     /// and the handler is called via a function pointer. There is no `match`
     /// on the opcode, so the emitted wasm has no opcode-keyed `br_table`.
     pub fn tick(&mut self) -> Result<(), Trap> {
+        // Runtime anti-tamper: re-verify the decrypted module's digest on the
+        // first tick and every INTEGRITY_CHECK_INTERVAL ticks thereafter. A
+        // patch to the in-memory code between ticks (e.g. via a debugger) is
+        // caught here and traps, not silently executed.
+        if self.ticks_since_check == 0 {
+            self.module.verify_integrity()?;
+            self.ticks_since_check = INTEGRITY_CHECK_INTERVAL;
+        }
+        self.ticks_since_check -= 1;
+
+        // Unmask the code into the scratch for just this tick; wipe it on exit.
+        // The plaintext bytecode is only resident while a tick is running.
+        self.code_scratch.clear();
+        self.code_scratch.extend_from_slice(&self.module.code_enc);
+        crypto::xor_in_place(self.module.code_mask_seed, &mut self.code_scratch);
+
+        let result = self.run_unmasked();
+
+        // Wipe the plaintext scratch regardless of how the tick ended.
+        for b in self.code_scratch.iter_mut() {
+            *b = 0;
+        }
+        result
+    }
+
+    /// The interpreter loop, reading from `self.code_scratch` (already unmasked
+    /// by `tick`). Separated so `tick` can always wipe the scratch afterward.
+    fn run_unmasked(&mut self) -> Result<(), Trap> {
         let mut pc: usize = 0;
         let mut steps: u32 = 0;
         self.stack.clear();
@@ -238,11 +366,11 @@ impl Vm {
             if steps > STEP_LIMIT {
                 return Err(Trap::StepLimit);
             }
-            let code_len = self.module.code.len();
+            let code_len = self.code_scratch.len();
             if pc >= code_len {
                 return Err(Trap::Truncated);
             }
-            let raw = self.module.code[pc];
+            let raw = self.code_scratch[pc];
             pc += 1;
             // physical byte -> logical slot -> table index -> handler
             let slot = match self.module.layout.decode(raw) {
@@ -261,9 +389,11 @@ impl Vm {
 
 // --- operand readers (free fns so handlers stay small) ---
 
+// Operand readers pull from the per-tick unmasked scratch (`vm.code_scratch`),
+// not the masked `module.code_enc`.
 #[inline]
 fn read_u16(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
-    let code = &vm.module.code;
+    let code = &vm.code_scratch;
     if *pc + 2 > code.len() {
         return Err(Trap::Truncated);
     }
@@ -274,7 +404,7 @@ fn read_u16(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
 
 #[inline]
 fn read_i32(vm: &Vm, pc: &mut usize) -> Result<i32, Trap> {
-    let code = &vm.module.code;
+    let code = &vm.code_scratch;
     if *pc + 4 > code.len() {
         return Err(Trap::Truncated);
     }
@@ -285,7 +415,7 @@ fn read_i32(vm: &Vm, pc: &mut usize) -> Result<i32, Trap> {
 
 #[inline]
 fn read_u8(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
-    let code = &vm.module.code;
+    let code = &vm.code_scratch;
     if *pc + 1 > code.len() {
         return Err(Trap::Truncated);
     }
@@ -381,7 +511,7 @@ fn h_call(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let addr = read_u16(vm, pc)?;
     let nargs = read_u8(vm, pc)?;
     let nlocals = read_u8(vm, pc)?;
-    if addr >= vm.module.code.len() {
+    if addr >= vm.code_scratch.len() {
         return Err(Trap::BadJump);
     }
     if vm.call_stack.len() >= CALL_CAP {
@@ -511,7 +641,7 @@ fn h_not(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
 
 fn h_jmp(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let addr = read_u16(vm, pc)?;
-    if addr >= vm.module.code.len() {
+    if addr >= vm.code_scratch.len() {
         return Err(Trap::BadJump);
     }
     *pc = addr;
@@ -522,7 +652,7 @@ fn h_jz(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let addr = read_u16(vm, pc)?;
     let v = vm.pop()?;
     if v == 0 {
-        if addr >= vm.module.code.len() {
+        if addr >= vm.code_scratch.len() {
             return Err(Trap::BadJump);
         }
         *pc = addr;
@@ -534,7 +664,7 @@ fn h_jnz(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let addr = read_u16(vm, pc)?;
     let v = vm.pop()?;
     if v != 0 {
-        if addr >= vm.module.code.len() {
+        if addr >= vm.code_scratch.len() {
             return Err(Trap::BadJump);
         }
         *pc = addr;
@@ -719,6 +849,63 @@ mod tests {
     fn a_valid_module_passes_the_digest() {
         // Sanity: an untampered module parses (digest matches).
         assert!(Module::parse(&damage_module()).is_ok());
+    }
+
+    #[test]
+    fn runtime_integrity_check_catches_an_in_memory_patch() {
+        // Parse a valid module and run it once (first tick re-verifies and
+        // passes). Then patch the live decrypted code in memory — simulating a
+        // debugger NOP-ing out a bounds check — and run until the next periodic
+        // re-check fires; it must trap with BadDigest instead of executing the
+        // tampered code forever.
+        let m = Module::parse(&damage_module()).unwrap();
+        let mut vm = Vm::new(m);
+        vm.set_global(0, 50);
+        assert_eq!(vm.tick(), Ok(())); // first tick verifies, passes
+
+        // Flip a code byte in memory (not on disk): the parse-time check already
+        // passed, so only a runtime re-check can catch this. The code is stored
+        // masked (code_enc); flipping a masked byte unmasks to a wrong plaintext
+        // byte, exactly as an in-memory patch of the running code would.
+        vm.module.code_enc[0] ^= 0x01;
+
+        // Run up to the check interval; one of these ticks hits the re-check.
+        let mut hit = Err(Trap::StepLimit);
+        for _ in 0..=INTEGRITY_CHECK_INTERVAL {
+            let r = vm.tick();
+            if r == Err(Trap::BadDigest) {
+                hit = r;
+                break;
+            }
+        }
+        assert_eq!(hit, Err(Trap::BadDigest), "runtime re-check must catch the patch");
+    }
+
+    #[test]
+    fn first_tick_verifies_integrity() {
+        // The very first tick re-checks (counter starts at 0): a module whose
+        // code is patched before it ever runs traps on tick 1.
+        let m = Module::parse(&damage_module()).unwrap();
+        let mut vm = Vm::new(m);
+        vm.module.code_enc[0] ^= 0x01;
+        assert_eq!(vm.tick(), Err(Trap::BadDigest));
+    }
+
+    #[test]
+    fn code_is_masked_in_memory_between_ticks() {
+        // The stored code must NOT equal the plaintext bytecode: a memory dump
+        // between ticks sees masked bytes. Unmasking reproduces valid opcodes.
+        let plain = {
+            // Re-derive the plaintext code the module was built from.
+            let buf = damage_module();
+            // code starts after the 18-byte header + consts (0 here).
+            buf[18..].to_vec()
+        };
+        let m = Module::parse(&damage_module()).unwrap();
+        assert_ne!(m.code_enc, plain, "code must be masked in memory");
+        let mut unmasked = Vec::new();
+        m.unmask_code_into(&mut unmasked);
+        assert_eq!(unmasked, plain, "unmasking restores the plaintext code");
     }
 
     // --- M6: function support (CALL/RET + frame-relative locals) ---

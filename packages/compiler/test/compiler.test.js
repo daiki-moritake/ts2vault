@@ -70,6 +70,25 @@ test("different flatten seeds scramble the bytecode differently", () => {
   assert.notDeepEqual([...x.module], [...y.module], "flatten seed must change bytes");
 });
 
+test("flattening injects decoy blocks (bytecode grows vs. straight-line)", () => {
+  // The flattened module carries dead decoy dispatcher arms, so it must be
+  // meaningfully larger than the straight-line (unflattened) build of the same
+  // program. (Flattening itself also adds the dispatcher; decoys add more.)
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      if (a > 0) { b = 1; } else { b = 2; }
+    }
+  `;
+  const straight = compile(src, { seed: 1, layoutSeed: 1, flatten: false });
+  const flat = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5 });
+  assert.ok(
+    flat.plaintextSize > straight.plaintextSize,
+    `flattened+decoys (${flat.plaintextSize}) should exceed straight-line (${straight.plaintextSize})`
+  );
+});
+
 test("if/else compiles", () => {
   const src = `
     let hp: i32;
@@ -569,4 +588,29 @@ test("compile encrypts under the split key and reports keyB", async () => {
   const right = module.slice();
   xorInPlace(keySchedule(seed, keyB), right);
   assert.deepEqual([...right.slice(0, 4)], MAGIC, "split key decrypts to magic");
+});
+
+test("mixNonce matches the Rust known vector and is identity at 0", async () => {
+  const { mixNonce, keySchedule, keySchedule3 } = await import("../src/crypto.js");
+  assert.equal(mixNonce(0) >>> 0, 0, "nonce 0 is identity");
+  assert.equal(mixNonce(1) >>> 0, 0x688990c0, "asserted in Rust too");
+  // keySchedule3(a,b,0) === keySchedule(a,b)
+  assert.equal(keySchedule3(0x1234, 0x5678, 0) >>> 0, keySchedule(0x1234, 0x5678) >>> 0);
+  // A nonzero nonce rotates the key; distinct nonces give distinct keys.
+  assert.notEqual(keySchedule3(0x1234, 0x5678, 1), keySchedule(0x1234, 0x5678));
+  assert.notEqual(keySchedule3(0x1234, 0x5678, 1), keySchedule3(0x1234, 0x5678, 2));
+});
+
+test("compile with a nonce encrypts under the rotated key", async () => {
+  const { keySchedule3 } = await import("../src/crypto.js");
+  const nonce = 0xcafe1234;
+  const { module, seed, keyB } = compile(DAMAGE, { seed: 0x11112222, nonce });
+  // The matching nonce decrypts to the magic...
+  const right = module.slice();
+  xorInPlace(keySchedule3(seed, keyB, nonce), right);
+  assert.deepEqual([...right.slice(0, 4)], MAGIC, "matching nonce decrypts");
+  // ...a different nonce does not.
+  const wrong = module.slice();
+  xorInPlace(keySchedule3(seed, keyB, nonce + 1), wrong);
+  assert.notDeepEqual([...wrong.slice(0, 4)], MAGIC, "wrong nonce must not decrypt");
 });

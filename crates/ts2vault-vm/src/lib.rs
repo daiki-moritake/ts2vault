@@ -81,18 +81,20 @@ const KEY_B: u32 = {
     parse(env!("TS2VAULT_KEY_B_RESOLVED"))
 };
 
-/// `d(ptr, len, seed)` — decrypt the `len` bytes at `ptr` with the keystream
-/// derived from `key_schedule(seed, KEY_B)` (split key: `seed` is `seedA` from
-/// JS, `KEY_B` is embedded here), parse as a module, build the VM. Returns a
-/// pointer to the i32 state window on success, or 0 on failure.
+/// `d(ptr, len, seed, nonce)` — decrypt the `len` bytes at `ptr` with the
+/// keystream derived from `key_schedule3(seed, KEY_B, nonce)` (split key +
+/// per-session nonce: `seed` is `seedA` from JS, `KEY_B` is embedded here,
+/// `nonce` is a per-load value from JS), parse as a module, build the VM.
+/// Returns a pointer to the i32 state window on success, or 0 on failure.
+/// `nonce == 0` reproduces the plain split-key behavior (default/dev path).
 #[no_mangle]
-pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32) -> *mut i32 {
+pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32, nonce: u32) -> *mut i32 {
     unsafe {
         if ptr.is_null() || len == 0 {
             return core::ptr::null_mut();
         }
         let mut bytes = core::slice::from_raw_parts(ptr, len).to_vec();
-        let k = crypto::key_schedule(seed, KEY_B);
+        let k = crypto::key_schedule3(seed, KEY_B, nonce);
         crypto::xor_in_place(k, &mut bytes);
 
         match Module::parse(&bytes) {

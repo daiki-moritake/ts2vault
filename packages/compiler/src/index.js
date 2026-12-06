@@ -11,22 +11,26 @@ import { compileSource } from "./frontend-ts.js";
 import { generate } from "./codegen.js";
 import { flatten } from "./flatten.js";
 import { Assembler } from "./assembler.js";
-import { xorInPlace, keySchedule, DEFAULT_KEY_B } from "./crypto.js";
+import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 
 /**
  * @param {string} source  ts2vault logic source
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
- *           keyB?: number, flatten?: boolean }} [opts]
+ *           keyB?: number, nonce?: number, flatten?: boolean }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening. All default to random per build and are
  *   independent. `keyB` is the split-key secret (`seedB`) that is *also embedded
- *   in the wasm VM*; the effective keystream seed is `keySchedule(seed, keyB)`,
- *   so the bundle-side `seed` alone cannot decrypt a module. `keyB` MUST match
- *   the value baked into the VM (its build.rs `TS2VAULT_KEY_B`); it defaults to
- *   the shared `DEFAULT_KEY_B`. `flatten` defaults to true.
+ *   in the wasm VM*; the effective keystream seed is `keySchedule3(seed, keyB,
+ *   nonce)`, so the bundle-side `seed` alone cannot decrypt a module. `keyB`
+ *   MUST match the value baked into the VM (its build.rs `TS2VAULT_KEY_B`); it
+ *   defaults to the shared `DEFAULT_KEY_B`. `nonce` is a per-session key
+ *   rotation (M12): 0 (default) reproduces the plain split-key behavior; a
+ *   nonzero value must equal the nonce the host passes to the VM at load, so a
+ *   module encrypted for one session's nonce fails to load under another.
+ *   `flatten` defaults to true.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
- *            flattenSeed: number, keyB: number, globals: string[],
+ *            flattenSeed: number, keyB: number, nonce: number, globals: string[],
  *            globalIndex: Map<string,number>, plaintextSize: number }}
  */
 export function compile(source, opts = {}) {
@@ -39,6 +43,7 @@ export function compile(source, opts = {}) {
   const flattenSeed =
     opts.flattenSeed !== undefined ? opts.flattenSeed >>> 0 : rand();
   const keyB = opts.keyB !== undefined ? opts.keyB >>> 0 : DEFAULT_KEY_B;
+  const nonce = opts.nonce !== undefined ? opts.nonce >>> 0 : 0;
 
   // Control-flow flattening on by default: scrambles the program into a
   // dispatcher loop so the bytecode's structure isn't readable linearly.
@@ -54,7 +59,7 @@ export function compile(source, opts = {}) {
   // schedule of the bundle-side `seed` and the wasm-embedded `keyB`; the VM runs
   // the same schedule at load, so the bundle alone can't reconstruct the key.
   const module = plaintext.slice();
-  xorInPlace(keySchedule(seed, keyB), module);
+  xorInPlace(keySchedule3(seed, keyB, nonce), module);
 
   return {
     module,
@@ -62,6 +67,7 @@ export function compile(source, opts = {}) {
     layoutSeed,
     flattenSeed,
     keyB,
+    nonce,
     globals: program.globals,
     globalIndex: program.globalIndex,
     plaintextSize,
