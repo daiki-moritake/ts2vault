@@ -12,13 +12,30 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { loadVm, VaultModule } from "./index.js";
 import { renderDrawBuffer, setupCanvas } from "./canvas.js";
 
+// Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
+// (which carries module/seed/globalIndex/wasm together), with per-call extras
+// (initial, width, height, loop) as an optional second argument:
+//
+//     import logic from "./game.ts2?vault";
+//     const vm = useVault(logic, { initial });
+//     const vm = useVaultCanvas(logic, { width, height, initial });
+//
+// The legacy single-object form `useVault({ wasm, module, seed, ... })` still
+// works: `normalize` detects which shape it was given. `wasm` may be a fetch
+// Response/Promise (what the plugin emits) or raw bytes — loadVm handles both.
+function normalize(logicOrOpts, extra) {
+  const o = logicOrOpts || {};
+  // Legacy call style: everything in one object, no separate `extra`.
+  if (extra === undefined && ("initial" in o || "width" in o || "loop" in o)) {
+    return o;
+  }
+  return { ...o, ...(extra || {}) };
+}
+
 /**
- * @param {object} opts
- * @param {BufferSource|Response|Promise<Response>} opts.wasm  VM wasm source
- * @param {Uint8Array} opts.module    encrypted .b2v bytes
- * @param {number} opts.seed          compiler build seed
- * @param {Map<string,number>} [opts.globalIndex]  name->slot map
- * @param {Record<string,number>} [opts.initial]   initial slot values by name
+ * @param {object} logic  the plugin's logic object (module/seed/globalIndex/
+ *   wasm), OR a legacy options object with those plus initial.
+ * @param {{ initial?: Record<string,number> }} [extra]
  * @returns {{
  *   ready: boolean,
  *   error: Error|null,
@@ -27,7 +44,8 @@ import { renderDrawBuffer, setupCanvas } from "./canvas.js";
  *   set: (name: string, v: number) => void,
  * }}
  */
-export function useVault({ wasm, module, seed, globalIndex, initial }) {
+export function useVault(logic, extra) {
+  const { wasm, module, seed, globalIndex, initial } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
   const [state, setState] = useState(globalIndex ? {} : []);
@@ -93,23 +111,22 @@ function readState(m, globalIndex) {
  * draw commands — so no game content (HP bars, numbers, state) ever exists as
  * DOM, and there are no per-frame React re-renders.
  *
- * @param {object} opts
- * @param {*} opts.wasm, opts.module, opts.seed, opts.globalIndex  as useVault
- * @param {number} opts.width, opts.height   logical canvas size (px)
- * @param {Record<string,number>} [opts.initial]  initial slot values
- * @param {boolean} [opts.loop=true]  run a rAF tick/render loop
+ * @param {object} logic  the plugin's logic object, OR a legacy options object.
+ * @param {{ width?: number, height?: number,
+ *           initial?: Record<string,number>, loop?: boolean }} [extra]
  * @returns {{ ready, error, canvasRef, set, module }}
  */
-export function useVaultCanvas({
-  wasm,
-  module,
-  seed,
-  globalIndex,
-  width,
-  height,
-  initial,
-  loop = true,
-}) {
+export function useVaultCanvas(logic, extra) {
+  const {
+    wasm,
+    module,
+    seed,
+    globalIndex,
+    width,
+    height,
+    initial,
+    loop = true,
+  } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
   const canvasRef = useRef(null);

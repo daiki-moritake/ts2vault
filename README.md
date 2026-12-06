@@ -9,7 +9,8 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 
 > ステータス: **M1–M3 実装済み**（独自 VM・オペコード多態化・TS Compiler API
 > 前段・`<canvas>` ドライバ・ディスパッチ難読化・バイトコード平坦化・言語機能拡充・
-> 自前 LLVM パスによるインタプリタ IR 難読化）。詳細はロードマップ参照。
+> 自前 LLVM パスによるインタプリタ IR 難読化）。**M4 進行中**（DX: `@ts2vault/vite`
+> プラグイン独立化と API 簡素化）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
@@ -37,6 +38,7 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 ```text
 crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対象）
 packages/compiler/      TS Compiler API で TSサブセット → 独自バイトコード（+ 多態化 + 暗号化）
+packages/vite-plugin/   @ts2vault/vite — .ts2 を暗号化バイトコードへ、VM wasm 配信も自動
 packages/runtime/       Wasm ロード / 線形メモリ境界 / React フック
 examples/demo-react/    Vite + React 動作デモ（バトル）
 tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
@@ -51,10 +53,11 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown \
   --manifest-path crates/ts2vault-vm/Cargo.toml
 
-# 2. テスト（VM / コンパイラ / E2E）
+# 2. テスト（VM / コンパイラ / Vite プラグイン / E2E）
 cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
 ( cd packages/compiler && npm install && npm test )
-( cd packages/runtime && npm test )   # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
+( cd packages/vite-plugin && npm test )  # load/rotateSeed と「平文ロジック非漏洩」
+( cd packages/runtime && npm test )      # 実 wasm を読み込む E2E（先に wasm ビルドが必要）
 
 # 3. デモ
 cd examples/demo-react && npm install && npm run dev
@@ -111,29 +114,49 @@ export function tick(): void {
 }
 ```
 
-React 側は `useVaultCanvas` で canvas を 1 枚マウントするだけ:
+### Vite プラグインが配線する（`@ts2vault/vite`）
+
+`vite.config` にプラグインを足すと、`import logic from "./game.ts2?vault"` の
+**戻り 1 つ**に暗号化バイトコード・ビルド seed・スロット名マップ・そして
+**VM wasm のフェッチ**まで含まれます。アプリ側で `fetch(wasmUrl)` したり seed を
+手渡ししたりする配線は不要です（平文 `.ts2` はブラウザに届きません）:
+
+```js
+// vite.config.js
+import ts2vault from "@ts2vault/vite";
+export default {
+  plugins: [
+    ts2vault({
+      wasm: "plain",      // または "obfuscated"（tools/ の難読化ビルド成果物を使う）
+      rotateSeed: true,   // ビルドごとに全 seed を乱択＋台帳(JSON)を出力
+    }),
+  ],
+};
+```
+
+主なオプション: `wasm`（`"plain"`/`"obfuscated"`/パス文字列）、`wasmPath`（明示パス）、
+`rotateSeed`（ビルドごと seed ローテーション）、`manifest`（seed 台帳の出力先）、
+`flatten`（false で直線バイトコード、デバッグ用）。`.ts2` の保存で HMR 再コンパイル。
+
+React 側は `logic` をそのまま渡すだけ。canvas を 1 枚マウントする場合:
 
 ```jsx
 import { useVaultCanvas } from "@ts2vault/runtime/react";
-const { canvasRef, set } = useVaultCanvas({
-  wasm: fetch(wasmUrl), module: logic.module, seed: logic.seed,
-  globalIndex: logic.globalIndex, width: 320, height: 180,
-  initial: { hp: 100 },
+import logic from "./game.ts2?vault";
+
+const { canvasRef, set } = useVaultCanvas(logic, {
+  width: 320, height: 180, initial: { hp: 100 },
 });
 // <canvas ref={canvasRef} onClick={() => set("attack", 1)} />
 ```
 
-Vite プラグインがビルド時にこれを暗号化バイトコードへコンパイルし、React からは
-名前付きスロットとして読み書きするだけ:
+DOM に状態を表示する素朴な使い方なら `useVault`:
 
 ```jsx
+import { useVault } from "@ts2vault/runtime/react";
 import logic from "./game.ts2?vault";
-import wasmUrl from "@ts2vault/vm.wasm?url";
 
-const { state, tick, set } = useVault({
-  wasm: fetch(wasmUrl), module: logic.module, seed: logic.seed,
-  globalIndex: logic.globalIndex, initial: { hp: 50, atk: 20 },
-});
+const { state, tick, set } = useVault(logic, { initial: { hp: 50, atk: 20 } });
 // state.hp を表示、tick() で 1 ティック進める
 ```
 
@@ -148,6 +171,10 @@ const { state, tick, set } = useVault({
 - [x] M3: 言語機能拡充（`&&` `||` `!`・`while`・複合代入）— VM 命令追加なし
 - [x] M3: インタプリタの IR 段階難読化（**自前** LLVM パスプラグイン：制御フロー
       平坦化・偽制御フロー・命令置換）。OLLVM フォーク非依存。`tools/` 参照。
+- [x] M4: DX — `@ts2vault/vite` 独立パッケージ化（wasm 自動配信・難読化 wasm 差し替え・
+      `rotateSeed` 運用・HMR）、`useVault(logic)` へ API 簡素化
+- [ ] M4: trap のアプリ回復 + 行・列つきコンパイルエラー診断
+- [ ] M4: 固定長配列 `let board: i32[N];`
 - [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。

@@ -1,0 +1,254 @@
+// @ts2vault/vite — the one piece of wiring an app needs.
+//
+// With this plugin installed, an app writes its game logic in a typed .ts2
+// module and imports it with the `?vault` query:
+//
+//     import logic from "./game.ts2?vault";
+//     const vm = useVaultCanvas(logic, { width, height, initial });
+//
+// The returned `logic` object carries EVERYTHING the runtime needs — the
+// encrypted bytecode, the build seed, the state-slot name map, AND a URL to the
+// VM wasm — so the app never hand-wires `fetch(wasmUrl)` or threads the seed by
+// hand. The plaintext .ts2 never reaches the browser; only the encrypted bytes
+// (base64 in the emitted JS) and the opaque wasm do.
+//
+// Options (all optional):
+//   wasm        "plain" | "obfuscated" | "<absolute-or-cwd-relative path>"
+//               Which VM wasm to ship. "plain" and "obfuscated" resolve to the
+//               crate's build output (the obfuscated build writes back to the
+//               same path via tools/docker). A string path uses that file
+//               verbatim. Default: "plain".
+//   wasmPath    Explicit override for where to find the wasm, regardless of the
+//               `wasm` mode's default location. Useful for custom build dirs.
+//   rotateSeed  If true, pick fresh random seeds PER BUILD (crypto + layout +
+//               flatten) so two builds of the same source are different blobs,
+//               and a manifest of the seeds is written (see `manifest`). If
+//               false (default), the compiler still randomizes per invocation.
+//   manifest    Path to write a JSON seed ledger to when rotateSeed is on.
+//               Default: "ts2vault-build-manifest.json" in the project root.
+//   flatten     Passed through to the compiler (default true). false emits
+//               straight-line bytecode for debugging.
+
+import { readFile, writeFile, access } from "node:fs/promises";
+import { constants as FS } from "node:fs";
+import { resolve, isAbsolute, basename } from "node:path";
+// The compiler is a sibling package. We import it by relative path so the
+// plugin works in this monorepo without a root npm workspace / symlink; when
+// published, "@ts2vault/compiler" (declared in package.json deps) resolves
+// normally. Prefer the package specifier, fall back to the relative path.
+import { compile } from "./compiler.js";
+
+// Match the `vault` query flag anywhere in the id's query string. Vite reorders
+// and augments queries (e.g. a bare `?vault` import becomes `?import&vault`), so
+// an exact `endsWith("?vault")` check misses it in dev. We treat any id with a
+// `vault` query param as a request to compile, and strip the whole query to get
+// the source file path.
+function vaultTarget(id) {
+  const q = id.indexOf("?");
+  if (q === -1) return null;
+  const file = id.slice(0, q);
+  const params = new URLSearchParams(id.slice(q + 1));
+  return params.has("vault") ? file : null;
+}
+
+// Where the crate build writes the VM wasm. The obfuscated Docker build writes
+// back to the SAME path, so "plain" and "obfuscated" share a default location;
+// `wasmPath` or a string `wasm` lets you point elsewhere when you keep both.
+const DEFAULT_WASM_REL =
+  "crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm";
+
+function rnd() {
+  return (Math.random() * 0xffffffff) >>> 0;
+}
+
+/**
+ * @param {{
+ *   wasm?: "plain"|"obfuscated"|string,
+ *   wasmPath?: string,
+ *   rotateSeed?: boolean,
+ *   manifest?: string,
+ *   flatten?: boolean,
+ * }} [opts]
+ */
+export default function ts2vault(opts = {}) {
+  const {
+    wasm = "plain",
+    wasmPath,
+    rotateSeed = false,
+    manifest = "ts2vault-build-manifest.json",
+    flatten = true,
+  } = opts;
+
+  let root = process.cwd();
+  let isBuild = false;
+  /** per-build seed ledger, filled as modules compile */
+  const ledger = [];
+  /** cache: resolved absolute wasm path (computed once) */
+  let resolvedWasmPath = null;
+
+  function wasmLocation() {
+    if (resolvedWasmPath) return resolvedWasmPath;
+    let p;
+    if (wasmPath) {
+      p = isAbsolute(wasmPath) ? wasmPath : resolve(root, wasmPath);
+    } else if (wasm === "plain" || wasm === "obfuscated") {
+      p = resolve(root, DEFAULT_WASM_REL);
+    } else {
+      // treat `wasm` as a path
+      p = isAbsolute(wasm) ? wasm : resolve(root, wasm);
+    }
+    resolvedWasmPath = p;
+    return p;
+  }
+
+  return {
+    name: "vite-plugin-ts2vault",
+    enforce: "pre",
+
+    configResolved(config) {
+      root = config.root || root;
+      isBuild = config.command === "build";
+      // reset the cache in case root changed
+      resolvedWasmPath = null;
+    },
+
+    async buildStart() {
+      // Fail early and clearly if the VM wasm can't be found — this is the #1
+      // thing a new user gets wrong (they didn't build the crate / didn't run
+      // the obfuscated build). A cryptic 404 at runtime is far worse.
+      const p = wasmLocation();
+      try {
+        await access(p, FS.R_OK);
+      } catch {
+        const how =
+          wasm === "obfuscated"
+            ? "Run the obfuscated build first (see tools/README.md: docker run ... build-obfuscated.sh)."
+            : "Build the VM first: (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown).";
+        this.error(
+          `[ts2vault] VM wasm not found at:\n    ${p}\n` +
+            `  (wasm mode: "${wasm}"). ${how}\n` +
+            `  Or set { wasmPath } / { wasm: "<path>" } to point at an existing .wasm.`
+        );
+      }
+    },
+
+    async load(id) {
+      const file = vaultTarget(id);
+      if (!file) return null;
+      const source = await readFile(file, "utf8");
+
+      // Per-build seed selection. When rotateSeed is on we choose the seeds here
+      // (and record them) so the whole build uses a known, logged set; otherwise
+      // we let the compiler randomize (still different every build).
+      const seeds = rotateSeed
+        ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd() }
+        : {};
+
+      const { module, seed, layoutSeed, flattenSeed, globals, globalIndex } =
+        compile(source, { ...seeds, flatten });
+
+      if (rotateSeed) {
+        ledger.push({
+          source: file,
+          seed: seed >>> 0,
+          layoutSeed: layoutSeed >>> 0,
+          flattenSeed: flattenSeed >>> 0,
+        });
+      }
+
+      // Emit the VM wasm as a Vite asset so the app gets a URL it can fetch,
+      // without importing the .wasm itself. In build, this goes through Rollup's
+      // asset pipeline (hashed filename); in dev, we expose it via a stable
+      // virtual id resolved in resolveId/load below.
+      let wasmRef;
+      if (isBuild) {
+        const wasmBytes = await readFile(wasmLocation());
+        const refId = this.emitFile({
+          type: "asset",
+          name: basename(wasmLocation()),
+          source: wasmBytes,
+        });
+        // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL.
+        wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
+      } else {
+        // dev: the bytes are served by configureServer at a fixed URL (loaded
+        // eagerly at server start, so the fetch never races the first compile).
+        wasmRef = JSON.stringify(DEV_WASM_URL);
+      }
+
+      const b64 = Buffer.from(module).toString("base64");
+      const indexEntries = [...globalIndex.entries()];
+
+      return `
+const _b64 = "${b64}";
+const _bin = typeof atob === "function"
+  ? Uint8Array.from(atob(_b64), c => c.charCodeAt(0))
+  : Uint8Array.from(Buffer.from(_b64, "base64"));
+export const module = _bin;
+export const seed = ${seed >>> 0};
+export const globals = ${JSON.stringify(globals)};
+export const globalIndex = new Map(${JSON.stringify(indexEntries)});
+// A fetch of the VM wasm the runtime should instantiate. Passing the whole
+// logic object to useVault/useVaultCanvas wires this automatically.
+export const wasm = fetch(${wasmRef});
+export default { module, seed, globals, globalIndex, wasm };
+`;
+    },
+
+    // --- HMR: a .ts2 edit should invalidate its ?vault module ----------------
+    handleHotUpdate(ctx) {
+      if (!ctx.file.endsWith(".ts2")) return;
+      // getModulesByFile returns every module for this file regardless of query,
+      // so this catches the compiled `...?import&vault` module. Returning it
+      // makes Vite re-run our load() and push the new bytes to the client.
+      const mods = ctx.server.moduleGraph.getModulesByFile(ctx.file);
+      return mods && mods.size ? [...mods] : undefined;
+    },
+
+    async buildEnd() {
+      if (rotateSeed && ledger.length) {
+        const out = isAbsolute(manifest) ? manifest : resolve(root, manifest);
+        await writeFile(
+          out,
+          JSON.stringify(
+            { generatedAt: new Date().toISOString(), modules: ledger },
+            null,
+            2
+          )
+        );
+      }
+    },
+
+    configureServer(server) {
+      // Load the VM wasm once at server start so it is ready before the first
+      // ?vault module's fetch fires (no race, no 404-until-compiled window).
+      const readyP = readFile(wasmLocation())
+        .then((b) => (devWasmBytes = b))
+        .catch((e) => {
+          server.config.logger.error(
+            `[ts2vault] could not read VM wasm at ${wasmLocation()}: ${e.message}`
+          );
+        });
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url && req.url.split("?")[0] === DEV_WASM_URL) {
+          await readyP;
+          if (!devWasmBytes) {
+            res.statusCode = 404;
+            res.end("ts2vault: wasm not available");
+            return;
+          }
+          res.setHeader("Content-Type", "application/wasm");
+          res.end(devWasmBytes);
+          return;
+        }
+        next();
+      });
+    },
+  };
+}
+
+// Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the
+// bytes are served from memory by configureServer. The emitted dev module does
+// `fetch("/@ts2vault/vm.wasm")`, which this middleware answers.
+const DEV_WASM_URL = "/@ts2vault/vm.wasm";
+let devWasmBytes = null;

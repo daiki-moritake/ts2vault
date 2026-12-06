@@ -2,10 +2,10 @@ import { useEffect } from "react";
 import { useVaultCanvas } from "@ts2vault/runtime/react";
 
 // Game logic — compiled + encrypted + polymorphized at build time by the Vite
-// plugin. What ships to the browser is the encrypted `module` bytes; the logic
-// (and its rendering) live inside the Wasm VM.
+// plugin. The single `logic` object carries the encrypted bytecode, the build
+// seed, the state-slot name map AND the VM wasm; the plaintext .ts2 and the
+// logic itself live inside the Wasm VM and never reach the browser.
 import logic from "./game.ts2?vault";
-import wasmUrl from "./ts2vault_vm.wasm?url";
 
 const W = 320;
 const H = 180;
@@ -24,11 +24,9 @@ const START = {
 };
 
 export default function App() {
-  const { ready, error, canvasRef, set } = useVaultCanvas({
-    wasm: fetch(wasmUrl),
-    module: logic.module,
-    seed: logic.seed,
-    globalIndex: logic.globalIndex,
+  // The whole `logic` object is passed straight through; wasm/seed/globalIndex
+  // are wired by the plugin + hook. Only per-view extras are spelled out here.
+  const { ready, error, canvasRef, set } = useVaultCanvas(logic, {
     width: W,
     height: H,
     initial: START,

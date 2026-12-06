@@ -52,6 +52,14 @@ jobs:
         working-directory: packages/compiler
         run: npm test
 
+      # The Vite plugin's tests drive its load()/buildStart()/rotateSeed paths
+      # and assert no plaintext logic leaks into the emitted module. They need
+      # the crate wasm (built above) and the compiler source (imported by the
+      # plugin via its relative fallback).
+      - name: Vite plugin tests
+        working-directory: packages/vite-plugin
+        run: npm test
+
       - name: End-to-end tests (real wasm)
         working-directory: packages/runtime
         run: npm test
