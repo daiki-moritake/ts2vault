@@ -99,6 +99,13 @@ jobs:
           cargo build --release --target wasm32-unknown-unknown \
             --manifest-path crates/ts2vault-vm/Cargo.toml
 
+      # The demo's vite config loads the plugin, which loads the compiler, which
+      # imports `typescript`. That dep lives in packages/compiler, so install it
+      # (there is no root workspace that would hoist it).
+      - name: Compiler deps
+        working-directory: packages/compiler
+        run: npm ci || npm install
+
       - name: Demo deps
         working-directory: examples/demo-react
         run: npm ci || npm install
