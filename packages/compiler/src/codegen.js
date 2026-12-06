@@ -13,6 +13,16 @@ export function emitExpr(instrs, node) {
     case "load":
       instrs.push({ op: "LOADG", g: node.g });
       break;
+    case "local-load":
+      instrs.push({ op: "LOADL", l: node.slot });
+      break;
+    case "call":
+      // Push args left-to-right (so arg0 is deepest), then CALL. The assembler
+      // resolves the function label to an absolute code offset. nargs/nlocals
+      // come from the function's signature (filled in by the program emitter).
+      for (const a of node.args) emitExpr(instrs, a);
+      instrs.push({ op: "CALL", fn: node.name });
+      break;
     case "index":
       // arr[i]  ->  push (base + i), LOADI. The VM bounds-checks the resulting
       // absolute index against the globals window (out of range -> trap).
@@ -76,6 +86,10 @@ export function emitLinearStmt(instrs, node) {
       emitExpr(instrs, node.expr);
       instrs.push({ op: "STOREG", g: node.g });
       break;
+    case "local-store":
+      emitExpr(instrs, node.expr);
+      instrs.push({ op: "STOREL", l: node.slot });
+      break;
     case "store-index":
       // arr[i] = e  ->  push e, push (base + i), STOREI. STOREI pops index then
       // value, so value must be pushed first.
@@ -99,13 +113,19 @@ export function generate(program) {
   const instrs = [];
   let labelSeq = 0;
   const freshLabel = (base) => `${base}_${labelSeq++}`;
+  const fnTable = functionTable(program);
 
   function emitStmt(node) {
     switch (node.kind) {
       case "assign":
+      case "local-store":
       case "store-index":
       case "emit":
         emitLinearStmt(instrs, node);
+        break;
+      case "return":
+        emitExpr(instrs, node.expr);
+        instrs.push({ op: "RET" });
         break;
       case "block":
         for (const s of node.stmts) emitStmt(s);
@@ -144,7 +164,53 @@ export function generate(program) {
     }
   }
 
+  // Reserve tick()'s own local slots (fp = 0 at tick entry, so locals live at
+  // stack[0..tickLocals]). Unlike a called function, the tick body gets no CALL
+  // to reserve its frame, so we zero-fill the slots here.
+  const tickLocals = program.tickLocals || 0;
+  for (let i = 0; i < tickLocals; i++) instrs.push({ op: "PUSHI", i: 0 });
+
+  // tick() body, then HALT (the entry never RETs).
   for (const s of program.stmts) emitStmt(s);
   instrs.push({ op: "HALT" });
+
+  // Then each user function: label, body, and a safety trailer so a function
+  // that falls off its end still returns a value (0) rather than running past.
+  for (const fn of program.functions || []) {
+    instrs.push({ label: fnLabel(fn.name) });
+    for (const s of fn.stmts) emitStmt(s);
+    instrs.push({ op: "PUSHI", i: 0 });
+    instrs.push({ op: "RET" });
+  }
+
+  resolveCalls(instrs, fnTable);
   return instrs;
+}
+
+// Label for a function's entry point.
+export function fnLabel(name) {
+  return `fn$${name}`;
+}
+
+// Build name -> { nargs, nlocals } from the program's function signatures.
+export function functionTable(program) {
+  const t = new Map();
+  for (const fn of program.functions || []) {
+    t.set(fn.name, { nargs: fn.nparams, nlocals: fn.nlocals });
+  }
+  return t;
+}
+
+// Fill each CALL's label/nargs/nlocals from the function table. Shared by the
+// straight-line generator and the flattener so both resolve calls identically.
+export function resolveCalls(instrs, fnTable) {
+  for (const ins of instrs) {
+    if (ins.op === "CALL" && ins.fn !== undefined && ins.label === undefined) {
+      const sig = fnTable.get(ins.fn);
+      if (!sig) throw new Error(`call to unknown function: ${ins.fn}`);
+      ins.label = fnLabel(ins.fn);
+      ins.nargs = sig.nargs;
+      ins.nlocals = sig.nlocals;
+    }
+  }
 }

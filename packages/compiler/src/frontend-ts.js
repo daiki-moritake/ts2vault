@@ -10,17 +10,30 @@
 // Subset:
 //   let hp: i32;                       // module-level state slots (declaration
 //   let atk: i32;                      //   order = global index order)
+//   function dmg(a: i32, d: i32): i32 {// user-defined function (M6): typed i32
+//     let x: i32 = a - d;              //   params + i32 locals; returns i32
+//     return max(x, 1);
+//   }
 //   export function tick(): void {     // exactly one entry function named tick
-//     hp = max(hp - atk, 0);           // assignment to a state slot
+//     let got: i32 = dmg(atk, 3);      // local variable + user call
+//     hp = max(hp - got, 0);           // assignment to a state slot
+//     for (let i: i32 = 0; i < 3; i = i + 1) { ... }   // for loop (-> while)
 //     if (hp <= 0) { ... } else { ... }
 //   }
 // Expressions: + - * / %, unary - and !, comparisons (== === != !== < <= > >=),
-//   logical && || (see note), min(a,b), max(a,b), integer literals, state
-//   identifiers, parentheses.
-// Statements: assignment (incl. compound += -= *= /= %=), draw calls,
-//   if/else, while, blocks.
+//   logical && || (see note), min(a,b), max(a,b), user function calls, integer
+//   literals, state/local identifiers, parentheses.
+// Statements: assignment (incl. compound += -= *= /= %=), local `let` decls,
+//   draw calls, if/else, while, for, return, blocks.
 // Not supported (clear error): other types, any/unions, floats, strings,
-//   ~, member access, for/do loops, return values, user functions besides tick.
+//   ~, member access, do loops, recursion-via-mutual-forward-ref before decl.
+//
+// Functions (M6): compile to a real VM call frame (CALL/RET). Params and locals
+// live frame-relative on the operand stack (LOADL/STOREL); a call pushes a
+// return frame. `tick()` is the entry (no params, returns void); other
+// functions take i32 params and must return i32. Each function is flattened
+// independently, so the per-build control-flow obfuscation applies to all of
+// them. Locals shadow same-named globals inside a function.
 //
 // Note on && / ||: expressions in this subset are pure (no assignment or
 // side-effecting call is an expression — assignments are statements, and the
@@ -64,7 +77,12 @@ export class CompileError extends Error {
 /**
  * Parse ts2vault TypeScript-subset source into the IR.
  * @param {string} src
- * @returns {{ globals: string[], globalIndex: Map<string,number>, stmts: any[] }}
+ * @returns {{ globals: string[], globalIndex: Map<string,number>,
+ *   stmts: any[], tickLocals: number,
+ *   functions: Array<{ name: string, nparams: number, nlocals: number,
+ *     stmts: any[] }> }}
+ *   `stmts` is the tick() body; `tickLocals` the number of local slots it uses
+ *   (0 for code that declares none). `functions` are the other user functions.
  */
 export function compileSource(src) {
   const sf = ts.createSourceFile(
@@ -90,7 +108,13 @@ export function compileSource(src) {
 
   const b = new Builder(sf);
   b.run();
-  return { globals: b.globals, globalIndex: b.globalIndex, stmts: b.stmts };
+  return {
+    globals: b.globals,
+    globalIndex: b.globalIndex,
+    stmts: b.stmts,
+    tickLocals: b.tickLocals,
+    functions: b.functions,
+  };
 }
 
 // Build a { line, column, frame } for a source offset. `frame` is the offending
@@ -123,8 +147,17 @@ class Builder {
     // consecutive slots in the globals window starting at `base`; element
     // access compiles to base+index indexed load/store (LOADI/STOREI).
     this.arrays = new Map();
-    this.stmts = [];
+    this.stmts = []; // tick() body
+    this.tickLocals = 0; // local slot count used by tick()
     this.tickSeen = false;
+    // User functions (besides tick): name -> signature. Collected first so
+    // bodies may call functions declared later (forward references).
+    this.sigs = new Map(); // name -> { nparams, node }
+    this.functions = []; // [{ name, nparams, nlocals, stmts }]
+    // Active local scope while parsing a function/tick body. null at top level.
+    // `names` maps a local/param name to its frame slot; `count` is the next
+    // free slot (params occupy 0..nparams-1, locals grow after).
+    this.scope = null;
   }
 
   err(node, msg) {
@@ -136,22 +169,95 @@ class Builder {
     for (const st of this.sf.statements) {
       if (ts.isVariableStatement(st)) this.collectState(st);
     }
-    // Pass 2: find and walk the single tick() function.
+    // Pass 2: collect function signatures (names + arities), so a body can call
+    // a function declared further down. `tick` is the entry, not a callable.
+    for (const st of this.sf.statements) {
+      if (!ts.isFunctionDeclaration(st)) continue;
+      if (!st.name) throw this.err(st, "functions must be named");
+      const name = st.name.text;
+      if (name === "tick") continue;
+      this.collectSig(st);
+    }
+    // Pass 3: find and walk every function body, then the single tick().
     for (const st of this.sf.statements) {
       if (ts.isVariableStatement(st)) continue; // handled
       if (ts.isFunctionDeclaration(st)) {
-        this.collectTick(st);
+        if (st.name && st.name.text === "tick") this.collectTick(st);
+        else this.collectFunction(st);
         continue;
       }
       if (st.kind === ts.SyntaxKind.EndOfFileToken) continue;
       throw this.err(
         st,
-        "only `let <name>: i32;` state declarations and one `tick()` function are allowed at the top level"
+        "only `let <name>: i32;` state declarations, `function name(...)` definitions, and one `tick()` are allowed at the top level"
       );
     }
     if (!this.tickSeen) {
       throw new CompileError("no `tick()` function found");
     }
+  }
+
+  // --- function signatures + bodies ---
+
+  collectSig(fn) {
+    const name = fn.name.text;
+    if (DRAW_FNS[name] || name === "min" || name === "max") {
+      throw this.err(fn, `'${name}' is a built-in and cannot be redefined`);
+    }
+    if (this.sigs.has(name)) {
+      throw this.err(fn, `duplicate function '${name}'`);
+    }
+    // All params must be typed i32; return type must be i32 (non-void).
+    for (const p of fn.parameters) {
+      if (!ts.isIdentifier(p.name)) {
+        throw this.err(p, "parameters must be plain identifiers");
+      }
+      if (!p.type || !isI32Type(p.type)) {
+        throw this.err(p, `parameter '${p.name.getText(this.sf)}' must be typed i32`);
+      }
+      if (p.initializer) {
+        throw this.err(p, "default parameter values are not supported");
+      }
+      if (p.dotDotDotToken) {
+        throw this.err(p, "rest parameters are not supported");
+      }
+    }
+    if (!fn.type || fn.type.kind === ts.SyntaxKind.VoidKeyword) {
+      throw this.err(fn, `function '${name}' must declare an i32 return type (e.g. ): i32)`);
+    }
+    if (!isI32Type(fn.type)) {
+      throw this.err(fn.type, `function '${name}' must return i32`);
+    }
+    this.sigs.set(name, { nparams: fn.parameters.length, node: fn });
+  }
+
+  collectFunction(fn) {
+    const name = fn.name.text;
+    const sig = this.sigs.get(name);
+    if (!fn.body) throw this.err(fn, `function '${name}' needs a body`);
+
+    // Fresh scope: params are slots 0..nparams-1.
+    const prev = this.scope;
+    this.scope = { names: new Map(), count: 0 };
+    for (const p of fn.parameters) {
+      this.declareLocal(p, p.name.text);
+    }
+    const stmts = fn.body.statements.map((s) => this.stmt(s));
+    const nlocals = this.scope.count - sig.nparams; // slots beyond the params
+    this.scope = prev;
+
+    this.functions.push({ name, nparams: sig.nparams, nlocals, stmts });
+  }
+
+  // Declare a local/param in the active scope; returns its frame slot.
+  declareLocal(node, name) {
+    if (!this.scope) throw this.err(node, "local declared outside a function");
+    if (this.scope.names.has(name)) {
+      throw this.err(node, `duplicate local '${name}'`);
+    }
+    const slot = this.scope.count++;
+    this.scope.names.set(name, slot);
+    return slot;
   }
 
   collectState(vs) {
@@ -242,9 +348,14 @@ class Builder {
       throw this.err(fn, "`tick()` must return void");
     }
     if (!fn.body) throw this.err(fn, "`tick()` needs a body");
+    // tick() has no params but may declare locals (frame slots 0..).
+    const prev = this.scope;
+    this.scope = { names: new Map(), count: 0 };
     for (const s of fn.body.statements) {
       this.stmts.push(this.stmt(s));
     }
+    this.tickLocals = this.scope.count;
+    this.scope = prev;
   }
 
   // --- statements ---
@@ -253,13 +364,93 @@ class Builder {
     if (ts.isExpressionStatement(node)) return this.exprStmt(node);
     if (ts.isIfStatement(node)) return this.ifStmt(node);
     if (ts.isWhileStatement(node)) return this.whileStmt(node);
+    if (ts.isForStatement(node)) return this.forStmt(node);
+    if (ts.isReturnStatement(node)) return this.returnStmt(node);
+    if (ts.isVariableStatement(node)) return this.localDecl(node);
     if (ts.isBlock(node)) {
       return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
     }
     throw this.err(
       node,
-      "only assignments, draw calls, `if`/`else`, `while`, and blocks are allowed in tick()"
+      "only assignments, local `let` decls, draw calls, `if`/`else`, `while`, `for`, `return`, and blocks are allowed in a function body"
     );
+  }
+
+  // `let x: i32 = expr;` — a function-local variable. Must be inside a function
+  // (the top-level `let` form is state, handled by collectState). An initializer
+  // is required (locals start defined); it lowers to a store into the new slot.
+  localDecl(node) {
+    if (!this.scope) {
+      throw this.err(node, "`let` at the top level declares state; only i32 state and functions are allowed there");
+    }
+    const flags = node.declarationList.flags;
+    if (!(flags & ts.NodeFlags.Let)) {
+      throw this.err(node, "locals must be declared with `let`");
+    }
+    const stores = [];
+    for (const decl of node.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name)) {
+        throw this.err(decl, "local name must be a plain identifier");
+      }
+      if (decl.type && !isI32Type(decl.type)) {
+        throw this.err(decl, "locals must be typed i32 (or untyped)");
+      }
+      if (!decl.initializer) {
+        throw this.err(decl, `local '${decl.name.text}' needs an initializer, e.g. let ${decl.name.text}: i32 = 0;`);
+      }
+      // Evaluate the initializer BEFORE the name is in scope, so `let x = x` is
+      // a reference to an outer/global x, not to itself.
+      const expr = this.expr(decl.initializer);
+      const slot = this.declareLocal(decl, decl.name.text);
+      stores.push({ kind: "local-store", slot, expr });
+    }
+    return stores.length === 1 ? stores[0] : { kind: "block", stmts: stores };
+  }
+
+  returnStmt(node) {
+    if (!this.scope) throw this.err(node, "`return` outside a function");
+    // void return (`return;`) -> return 0 by convention (RET always carries a
+    // value; a void tick body never RETs, it HALTs). Value return -> that value.
+    const expr = node.expression ? this.expr(node.expression) : { kind: "num", v: 0 };
+    return { kind: "return", expr };
+  }
+
+  // `for (let i: i32 = 0; i < N; i = i + 1) body` desugars to:
+  //   { let i = 0; while (i < N) { body; i = i + 1; } }
+  // A block wraps it so the loop variable's slot is scoped to the loop. The
+  // init must be a `let` decl or assignment; condition and update are optional
+  // in TS but we require the common three-part form for clarity.
+  forStmt(node) {
+    if (!this.scope) throw this.err(node, "`for` outside a function");
+    const pre = [];
+    if (node.initializer) {
+      if (ts.isVariableDeclarationList(node.initializer)) {
+        // Wrap the declaration list in a synthetic VariableStatement-like parse.
+        for (const decl of node.initializer.declarations) {
+          if (!ts.isIdentifier(decl.name)) {
+            throw this.err(decl, "for-init variable must be a plain identifier");
+          }
+          if (!decl.initializer) {
+            throw this.err(decl, "for-init variable needs an initializer");
+          }
+          const expr = this.expr(decl.initializer);
+          const slot = this.declareLocal(decl, decl.name.text);
+          pre.push({ kind: "local-store", slot, expr });
+        }
+      } else {
+        // An expression initializer, e.g. `i = 0` — treat as an assignment.
+        pre.push(this.assignFromExpr(node.initializer, node));
+      }
+    }
+    const cond = node.condition
+      ? this.expr(node.condition)
+      : { kind: "num", v: 1 }; // `for(;;)` -> while(1), bounded by STEP_LIMIT
+    const bodyStmts = [this.stmt(node.statement)];
+    if (node.incrementor) {
+      bodyStmts.push(this.assignFromExpr(node.incrementor, node));
+    }
+    const whileNode = { kind: "while", cond, body: { kind: "block", stmts: bodyStmts } };
+    return { kind: "block", stmts: [...pre, whileNode] };
   }
 
   // An expression statement is either an assignment or a draw-intrinsic call.
@@ -282,13 +473,20 @@ class Builder {
   }
 
   assign(node) {
-    const e = node.expression;
+    return this.assignFromExpr(node.expression, node);
+  }
+
+  // Lower an assignment expression `lhs = rhs` (or compound `lhs op= rhs`) to an
+  // IR statement. `errNode` is used for diagnostics when `e` isn't an assignment.
+  // The target may be a local (frame slot), a global state slot, or an array
+  // element; locals shadow same-named globals.
+  assignFromExpr(e, errNode) {
     if (!ts.isBinaryExpression(e)) {
-      throw this.err(node, "expected an assignment `name = expr;` or a draw call");
+      throw this.err(errNode, "expected an assignment `name = expr;` or a draw call");
     }
     const compound = COMPOUND_ASSIGN[e.operatorToken.kind];
     if (e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !compound) {
-      throw this.err(node, "expected an assignment `name = expr;` or a draw call");
+      throw this.err(errNode, "expected an assignment `name = expr;` or a draw call");
     }
 
     // Array element target: `board[i] = e` (and compound forms).
@@ -309,15 +507,26 @@ class Builder {
     }
 
     if (!ts.isIdentifier(e.left)) {
-      throw this.err(e.left, "left side of assignment must be a state slot or array element");
+      throw this.err(e.left, "left side of assignment must be a variable or array element");
     }
     const name = e.left.text;
+
+    // Local (frame slot) takes precedence over a same-named global.
+    const slot = this.localSlot(name);
+    if (slot !== undefined) {
+      let expr = this.expr(e.right);
+      if (compound) {
+        expr = { kind: "binop", op: compound, left: { kind: "local-load", slot }, right: expr };
+      }
+      return { kind: "local-store", slot, expr };
+    }
+
     if (this.arrays.has(name)) {
       throw this.err(e.left, `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`);
     }
     const g = this.globalIndex.get(name);
     if (g === undefined) {
-      throw this.err(e.left, `assignment to undeclared state '${name}'`);
+      throw this.err(e.left, `assignment to undeclared variable '${name}'`);
     }
     let expr = this.expr(e.right);
     // Desugar `x op= e` to `x = x op e`.
@@ -325,6 +534,11 @@ class Builder {
       expr = { kind: "binop", op: compound, left: { kind: "load", g }, right: expr };
     }
     return { kind: "assign", g, expr };
+  }
+
+  // Look up a local/param slot in the active scope, or undefined if none.
+  localSlot(name) {
+    return this.scope ? this.scope.names.get(name) : undefined;
   }
 
   // Resolve `arr[expr]` to { base, len, index }. The index expression is lowered
@@ -371,6 +585,9 @@ class Builder {
     }
 
     if (ts.isIdentifier(node)) {
+      // Local/param shadows a same-named global.
+      const slot = this.localSlot(node.text);
+      if (slot !== undefined) return { kind: "local-load", slot };
       if (this.arrays.has(node.text)) {
         throw this.err(
           node,
@@ -378,7 +595,7 @@ class Builder {
         );
       }
       const g = this.globalIndex.get(node.text);
-      if (g === undefined) throw this.err(node, `unknown state '${node.text}'`);
+      if (g === undefined) throw this.err(node, `unknown variable '${node.text}'`);
       return { kind: "load", g };
     }
 
@@ -431,20 +648,41 @@ class Builder {
 
   call(node) {
     if (!ts.isIdentifier(node.expression)) {
-      throw this.err(node, "only min()/max() calls are supported");
+      throw this.err(node, "only direct function calls are supported (name(args))");
     }
     const fn = node.expression.text;
-    if (fn !== "min" && fn !== "max") {
-      throw this.err(node, `unknown function '${fn}' (only min/max)`);
+
+    // Built-in min/max lower to pure binops (no call frame).
+    if (fn === "min" || fn === "max") {
+      if (node.arguments.length !== 2) {
+        throw this.err(node, `${fn}() takes exactly 2 arguments`);
+      }
+      return {
+        kind: "binop",
+        op: fn === "min" ? "MIN" : "MAX",
+        left: this.expr(node.arguments[0]),
+        right: this.expr(node.arguments[1]),
+      };
     }
-    if (node.arguments.length !== 2) {
-      throw this.err(node, `${fn}() takes exactly 2 arguments`);
+
+    // User-defined function call -> a real CALL frame.
+    const sig = this.sigs.get(fn);
+    if (!sig) {
+      if (DRAW_FNS[fn]) {
+        throw this.err(node, `'${fn}()' is a draw command and may only be used as a statement, not in an expression`);
+      }
+      throw this.err(node, `unknown function '${fn}'`);
+    }
+    if (fn === "tick") {
+      throw this.err(node, "`tick()` is the entry point and cannot be called");
+    }
+    if (node.arguments.length !== sig.nparams) {
+      throw this.err(node, `${fn}() takes exactly ${sig.nparams} argument(s)`);
     }
     return {
-      kind: "binop",
-      op: fn === "min" ? "MIN" : "MAX",
-      left: this.expr(node.arguments[0]),
-      right: this.expr(node.arguments[1]),
+      kind: "call",
+      name: fn,
+      args: node.arguments.map((a) => this.expr(a)),
     };
   }
 

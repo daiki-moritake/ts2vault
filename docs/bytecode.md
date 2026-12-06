@@ -1,4 +1,4 @@
-# ts2vault 独自バイトコード仕様 (v3)
+# ts2vault 独自バイトコード仕様 (v4)
 
 スタックマシン。値は 32bit 符号付き整数（`i32`）。整数のみ。
 
@@ -9,7 +9,7 @@
 ```
 offset  size   field
 0       4      magic = 0x42 0x32 0x56 0x00  ("B2V\0")
-4       2      version (u16, LE) = 3
+4       2      version (u16, LE) = 4
 6       2      num_globals (u16, LE)   ; 状態スロット数 (= 線形メモリ state 領域)
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; オペコード多態化の seed (M2)
@@ -83,6 +83,10 @@ VM は各物理バイトを論理オペコードへ逆引きしてから実行�
 | `EMIT`    | 25 | u8 argc  | v0..v_{n-1} →  | n 値を pop し draw バッファに push 順で追記 |
 | `LOADI`   | 26 | —        | idx → v        | global[idx] を積む（idx はスタック・動的添字）。範囲外/負は bad-global trap |
 | `STOREI`  | 27 | —        | v, idx →       | global[idx] に格納（idx を先に pop、次に v）。範囲外/負は trap |
+| `LOADL`   | 28 | u16 idx  | → v            | フレーム局所 `stack[fp+idx]` を積む（引数/ローカル）。M6 |
+| `STOREL`  | 29 | u16 idx  | v →            | `stack[fp+idx]` に格納。M6 |
+| `CALL`    | 30 | u16 addr, u8 nargs, u8 nlocals | arg0..arg_{n-1} → | フレームを積み addr へ分岐（下記）。M6 |
+| `RET`     | 31 | —        | rv → （呼出元に rv） | フレームを畳んで戻り値 1 個を呼出元へ。M6 |
 
 ## 固定長配列（LOADI / STOREI / M4）
 
@@ -96,6 +100,37 @@ global index 順、配列も同じ列に並ぶ）。`board[i]` は添字を実�
 
 絶対添字（base+i）が global ウィンドウ外、または負なら `bad-global` で trap する
 （これが配列の境界チェック）。配列サイズ N は正の整数リテラルのみ（最大 4096）。
+
+## ユーザー定義関数とコールフレーム（CALL / RET / LOADL / STOREL / M6）
+
+ユーザー定義関数は**本物のコールフレーム**にコンパイルされる（インライン展開では
+ない）。引数とローカル変数はオペランドスタック上に置かれ、フレームベース `fp`
+からの相対位置（`LOADL`/`STOREL idx` = `stack[fp+idx]`）で読み書きする。VM は別途
+`call_stack: [{ret_pc, ret_fp}]` を持つ。`fp` と `call_stack` は tick 開始時にリセット。
+
+スタック上のフレーム配置:
+
+```
+[ ...呼出元の一時値 | arg0 .. arg_{n-1} | local0 .. local_{m-1} | この関数の一時値 ]
+                     ^ fp
+```
+
+- `CALL addr, nargs, nlocals`: 呼出時点でスタック上位に `nargs` 個の実引数が積まれて
+  いる。`new_fp = len - nargs` を計算し、`nlocals` 個のローカル枠を 0 で確保、
+  `{ret_pc, ret_fp=fp}` を `call_stack` に積み、`fp = new_fp`・`pc = addr` とする。
+  `addr` は code 先頭からの絶対 offset（JMP と同じ）。
+- `RET`: スタック top の戻り値 `rv` を pop し、`stack` を `fp` まで切り詰めて
+  フレーム（引数+ローカル+余剰一時値）を破棄、`call_stack` から 1 フレーム復元して
+  `fp`・`pc` を戻し、`rv` を呼出元スタックへ push する。
+
+関数は 1 つずつ独立に制御フロー平坦化される。各関数のディスパッチャ状態 ID は
+**フレームの上**（ローカルより上）に積まれるため、`fp` 相対のローカル添字は平坦化の
+影響を受けない（両立する）。`tick()` 本体は `CALL` を経ないので、エントリで自分の
+ローカル枠を 0 予約してから実行する。
+
+安全性: 再帰は `CALL_CAP`（既定 256）で上限を設け、超過は `call-overflow` で trap
+する（ホストのスタックを溢れさせない）。フレーム不整合（空フレームでの `RET` 等、
+改ざん module でのみ到達）は `bad-frame` で trap。
 
 ## 描画コマンドバッファ（EMIT / M3）
 

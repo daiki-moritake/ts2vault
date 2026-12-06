@@ -36,9 +36,15 @@ export const OP = {
   // the end so every existing opcode keeps its canonical slot index.
   LOADI: 26, //  pop index -> push globals[index]
   STOREI: 27, // pop index, pop value -> globals[index] = value
+  // Function support (M6): frame-relative locals + call/return. Appended at the
+  // end so every existing opcode keeps its canonical slot index.
+  LOADL: 28, //  u16 idx -> push stack[fp + idx]
+  STOREL: 29, // u16 idx -> v = pop; stack[fp + idx] = v
+  CALL: 30, //   u16 addr, u8 nargs, u8 nlocals -> build frame, jump
+  RET: 31, //    return value is top of stack; unwind the frame
 };
 
-export const NUM_OPS = 28;
+export const NUM_OPS = 32;
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.
@@ -49,7 +55,7 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-export const VERSION = 3; // v3: adds a tamper-detection digest to the header
+export const VERSION = 4; // v4: user-defined functions (call frames); v3 = digest
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust

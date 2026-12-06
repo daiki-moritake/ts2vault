@@ -178,3 +178,15 @@ v0 は「動く最小核」。将来の拡張:
       React フックは `await createBackend(...)`＋アンマウント安全（解決が
       アンマウント後なら `destroy()` して破棄）。headless Chromium は WebGPU 無効
       のため E2E では `auto`→`webgl` に落ちることを確認（フォールバック経路の検証）。
+- [x] M6: ユーザー定義関数（本物のコールフレーム）+ ローカル変数 + for + return
+      — VM に `call_stack: Vec<Frame{ret_pc, ret_fp}>` と `fp`（フレームベース）を
+      追加し、命令 `LOADL`/`STOREL`（`stack[fp+idx]`）・`CALL addr,nargs,nlocals`・
+      `RET` を末尾スロットに追加（NUM_OPS 28→32、header v4）。既存スロットは不変
+      なので多態化・ダイジェストは互換。関数は引数・ローカルをオペランドスタック上の
+      フレームに持ち、`CALL` が実引数の上にローカル枠を 0 で確保してフレームを積み、
+      `RET` が戻り値 1 個を運んでフレームを畳む。再帰は `CALL_CAP` で上限（超過は
+      `call-overflow` trap）。コンパイラはローカルをフレームスロットに割当（同名
+      グローバルをシャドウ）、`for` は `while` へ脱糖、関数は 1 つずつ独立に平坦化
+      （フレームはディスパッチャ状態 ID の下に置かれるので `LOADL`/`STOREL` と平坦化は
+      両立）。`tick()` 本体のローカルは `CALL` を持たないのでエントリで 0 予約。
+      平坦/直線・実 wasm・実ブラウザ（難読化バンドル）で挙動一致を検証。

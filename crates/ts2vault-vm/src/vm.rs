@@ -23,6 +23,11 @@ pub enum Trap {
     StepLimit,
     DrawOverflow,
     BadDigest,
+    /// Call depth exceeded the frame cap (runaway/deep recursion).
+    CallOverflow,
+    /// RET with no active frame, or a frame pointer that would underflow the
+    /// operand stack — only reachable from a corrupt/crafted module.
+    BadFrame,
 }
 
 /// Hard cap on executed instructions per tick — stops a crafted/corrupt module
@@ -31,6 +36,9 @@ const STEP_LIMIT: u32 = 1_000_000;
 const STACK_CAP: usize = 1024;
 /// Max i32 entries in the per-tick draw-command buffer.
 const DRAW_CAP: usize = 65_536;
+/// Max nested call frames per tick — bounds recursion so a runaway/crafted
+/// recursive call traps (`CallOverflow`) rather than growing without bound.
+const CALL_CAP: usize = 256;
 
 #[derive(Debug)]
 pub struct Module {
@@ -106,6 +114,14 @@ enum Cont {
     Halt,
 }
 
+/// One suspended caller: where to resume (`ret_pc`) and the frame base to
+/// restore (`ret_fp`). Pushed by CALL, popped by RET.
+#[derive(Clone, Copy)]
+struct Frame {
+    ret_pc: usize,
+    ret_fp: usize,
+}
+
 /// A bytecode handler. Takes the VM and a mutable program counter (already past
 /// the opcode byte), reads any operand, mutates VM state, and returns control
 /// flow. Jumps set `*pc` directly.
@@ -118,6 +134,13 @@ pub struct Vm {
     /// Draw commands appended by EMIT during a tick; read by the host after.
     /// Each command is `[tag, arg0, arg1, ...]`; the VM is agnostic to meaning.
     draw: Vec<i32>,
+    /// Frame base for the currently executing function: locals and args live at
+    /// `stack[fp + i]`. 0 at tick entry (the top-level `tick()` body). Set by
+    /// CALL, restored by RET. Lives on the VM (not the handler signature) so the
+    /// frame-relative handlers can reach it.
+    fp: usize,
+    /// Suspended callers. CALL pushes, RET pops. Bounded by `CALL_CAP`.
+    call_stack: Vec<Frame>,
     /// Indirect dispatch table, filled at construction from the module's
     /// per-build `dispatch` permutation. `handlers[layout.dispatch[slot]]` is
     /// the handler for logical opcode `slot`. Because the table is populated
@@ -138,6 +161,7 @@ impl Vm {
             h_add, h_sub, h_mul, h_div, h_mod, h_neg, h_min, h_max,
             h_eq, h_ne, h_lt, h_le, h_gt, h_ge, h_not,
             h_jmp, h_jz, h_jnz, h_emit, h_loadi, h_storei,
+            h_loadl, h_storel, h_call, h_ret,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -149,6 +173,8 @@ impl Vm {
             globals: vec![0; g],
             stack: Vec::with_capacity(64),
             draw: Vec::new(),
+            fp: 0,
+            call_stack: Vec::with_capacity(16),
             handlers,
         }
     }
@@ -203,6 +229,8 @@ impl Vm {
         let mut steps: u32 = 0;
         self.stack.clear();
         self.draw.clear();
+        self.fp = 0;
+        self.call_stack.clear();
 
         loop {
             steps += 1;
@@ -321,6 +349,71 @@ fn h_storei(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
         return Err(Trap::BadGlobal);
     }
     *vm.globals.get_mut(idx as usize).ok_or(Trap::BadGlobal)? = v;
+    Ok(Cont::Go)
+}
+
+// --- function support (M6): frame-relative locals + call/return ---
+//
+// A function's args and locals live on the operand stack starting at `fp`:
+//   stack = [ ...caller temporaries | arg0 .. arg(n-1) | local0 .. | temporaries ]
+//                                     ^ fp
+// LOADL/STOREL index relative to fp. Temporaries for the current function are
+// pushed above the locals, exactly as in the top-level tick body.
+
+fn h_loadl(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = read_u16(vm, pc)?;
+    let slot = vm.fp.checked_add(idx).ok_or(Trap::BadFrame)?;
+    let v = *vm.stack.get(slot).ok_or(Trap::BadFrame)?;
+    vm.push(v)?;
+    Ok(Cont::Go)
+}
+
+fn h_storel(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = read_u16(vm, pc)?;
+    let v = vm.pop()?;
+    let slot = vm.fp.checked_add(idx).ok_or(Trap::BadFrame)?;
+    *vm.stack.get_mut(slot).ok_or(Trap::BadFrame)? = v;
+    Ok(Cont::Go)
+}
+
+fn h_call(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    let addr = read_u16(vm, pc)?;
+    let nargs = read_u8(vm, pc)?;
+    let nlocals = read_u8(vm, pc)?;
+    if addr >= vm.module.code.len() {
+        return Err(Trap::BadJump);
+    }
+    if vm.call_stack.len() >= CALL_CAP {
+        return Err(Trap::CallOverflow);
+    }
+    // The nargs actual arguments are already on top of the stack. The new frame
+    // is based just below them; locals are reserved (zeroed) above the args.
+    let new_fp = vm.stack.len().checked_sub(nargs).ok_or(Trap::BadFrame)?;
+    if vm.stack.len() + nlocals > STACK_CAP {
+        return Err(Trap::StackOverflow);
+    }
+    for _ in 0..nlocals {
+        vm.stack.push(0);
+    }
+    vm.call_stack.push(Frame { ret_pc: *pc, ret_fp: vm.fp });
+    vm.fp = new_fp;
+    *pc = addr;
+    Ok(Cont::Go)
+}
+
+fn h_ret(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
+    // Every function leaves exactly one return value on top of its frame.
+    let rv = vm.pop()?;
+    let frame = vm.call_stack.pop().ok_or(Trap::BadFrame)?;
+    // Collapse this frame (args + locals + any leftover temporaries) back to the
+    // caller's stack height, then hand back the return value and resume.
+    if vm.fp > vm.stack.len() {
+        return Err(Trap::BadFrame);
+    }
+    vm.stack.truncate(vm.fp);
+    vm.fp = frame.ret_fp;
+    *pc = frame.ret_pc;
+    vm.push(rv)?;
     Ok(Cont::Go)
 }
 
@@ -570,5 +663,183 @@ mod tests {
     fn a_valid_module_passes_the_digest() {
         // Sanity: an untampered module parses (digest matches).
         assert!(Module::parse(&damage_module()).is_ok());
+    }
+
+    // --- M6: function support (CALL/RET + frame-relative locals) ---
+
+    // Little helpers so the function-support tests read like assembly.
+    fn emit_u16(code: &mut Vec<u8>, v: u16) {
+        code.extend_from_slice(&v.to_le_bytes());
+    }
+    fn emit_i32(code: &mut Vec<u8>, v: i32) {
+        code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn call_and_return_add_two_numbers() {
+        // global[0] = add(30, 12), where add(a,b){ return a+b; }
+        // Layout: [tick body ...][add body @ADD_OFF ...]. CALL takes an absolute
+        // code offset, so we build the body, note the offset, then append add.
+        let l = OpLayout::derive(TEST_SEED);
+
+        // --- add(a, b): a is local 0, b is local 1, no extra locals. ---
+        let mut addf = Vec::new();
+        addf.push(b(&l, Op::LoadL)); emit_u16(&mut addf, 0); // a
+        addf.push(b(&l, Op::LoadL)); emit_u16(&mut addf, 1); // b
+        addf.push(b(&l, Op::Add));
+        addf.push(b(&l, Op::Ret));
+
+        // --- tick body: push 30, 12; CALL add; STOREG 0; HALT. ---
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 30);
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 12);
+        code.push(b(&l, Op::Call)); // addr filled below
+        let call_addr_at = code.len();
+        emit_u16(&mut code, 0); // placeholder
+        code.push(2u8); // nargs
+        code.push(0u8); // nlocals
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+
+        let add_off = code.len() as u16;
+        code[call_addr_at] = (add_off & 0xff) as u8;
+        code[call_addr_at + 1] = (add_off >> 8) as u8;
+        code.extend_from_slice(&addf);
+
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), 42);
+    }
+
+    #[test]
+    fn locals_are_frame_relative_and_dont_leak() {
+        // f(x){ let t = x*x; return t + 1; }  then  global[0] = f(6) = 37.
+        // Also run twice to prove the frame is torn down cleanly each call.
+        let l = OpLayout::derive(TEST_SEED);
+
+        // f: param x = local 0; local t = local 1 (one extra local).
+        let mut f = Vec::new();
+        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // x
+        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // x
+        f.push(b(&l, Op::Mul));
+        f.push(b(&l, Op::StoreL)); emit_u16(&mut f, 1); // t = x*x
+        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 1); // t
+        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::Add));
+        f.push(b(&l, Op::Ret));
+
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 6);
+        code.push(b(&l, Op::Call));
+        let at = code.len();
+        emit_u16(&mut code, 0);
+        code.push(1u8); // nargs
+        code.push(1u8); // nlocals (t)
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let off = code.len() as u16;
+        code[at] = (off & 0xff) as u8;
+        code[at + 1] = (off >> 8) as u8;
+        code.extend_from_slice(&f);
+
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), 37);
+        vm.tick().unwrap(); // second tick: fresh frame, same result
+        assert_eq!(vm.get_global(0), 37);
+    }
+
+    #[test]
+    fn recursion_factorial() {
+        // fact(n){ if (n <= 1) return 1; return n * fact(n-1); } ; global[0]=fact(5)=120
+        let l = OpLayout::derive(TEST_SEED);
+
+        // We need fact's own offset inside its body (recursive self-call), so
+        // place fact right after the tick body and compute its offset first.
+        // tick body size is fixed, so lay it out, then build fact referencing
+        // its known start.
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 5);
+        code.push(b(&l, Op::Call));
+        let call_at = code.len();
+        emit_u16(&mut code, 0);
+        code.push(1u8); // nargs
+        code.push(0u8); // nlocals
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+
+        let fact_off = code.len();
+        code[call_at] = (fact_off as u16 & 0xff) as u8;
+        code[call_at + 1] = (fact_off as u16 >> 8) as u8;
+
+        // fact body. n = local 0. Use JZ/JMP with absolute addrs we patch.
+        // if (n <= 1) return 1; else return n * fact(n-1);
+        let mut f = Vec::new();
+        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // n
+        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::Le)); // n <= 1
+        f.push(b(&l, Op::Jz)); // if false, jump to recursive branch
+        let jz_at = f.len();
+        emit_u16(&mut f, 0); // patched to else-branch absolute addr
+        // then: return 1
+        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::Ret));
+        // else: return n * fact(n-1)
+        let else_off = (fact_off + f.len()) as u16;
+        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // n
+        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // n
+        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::Sub)); // n-1
+        f.push(b(&l, Op::Call));
+        let rec_at = f.len();
+        emit_u16(&mut f, fact_off as u16); // self
+        f.push(1u8); // nargs
+        f.push(0u8); // nlocals
+        f.push(b(&l, Op::Mul)); // n * fact(n-1)
+        f.push(b(&l, Op::Ret));
+        let _ = rec_at;
+
+        // patch the JZ target to else_off (absolute)
+        f[jz_at] = (else_off & 0xff) as u8;
+        f[jz_at + 1] = (else_off >> 8) as u8;
+
+        code.extend_from_slice(&f);
+
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), 120);
+    }
+
+    #[test]
+    fn runaway_recursion_traps_with_call_overflow() {
+        // loop(){ return loop(); } — unbounded self-recursion. Must trap with
+        // CallOverflow (bounded by CALL_CAP), not blow the host stack.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::Call));
+        let at = code.len();
+        emit_u16(&mut code, 0);
+        code.push(0u8); // nargs
+        code.push(0u8); // nlocals
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let off = code.len();
+        code[at] = (off as u16 & 0xff) as u8;
+        code[at + 1] = (off as u16 >> 8) as u8;
+
+        // loop: CALL loop (nargs 0, nlocals 0); RET
+        let mut f = Vec::new();
+        f.push(b(&l, Op::Call)); emit_u16(&mut f, off as u16);
+        f.push(0u8);
+        f.push(0u8);
+        f.push(b(&l, Op::Ret));
+        code.extend_from_slice(&f);
+
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::CallOverflow);
     }
 }
