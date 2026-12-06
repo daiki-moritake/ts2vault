@@ -2,6 +2,22 @@
   "name": "@ts2vault/compiler",
   "version": "0.0.1",
   "description": "Compiles a TypeScript-subset logic module into encrypted ts2vault bytecode (.b2v)",
+  "keywords": [
+    "ts2vault",
+    "bytecode",
+    "compiler",
+    "wasm",
+    "obfuscation",
+    "anti-tamper"
+  ],
+  "homepage": "https://github.com/daiki-moritake/ts2vault#readme",
+  "bugs": "https://github.com/daiki-moritake/ts2vault/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daiki-moritake/ts2vault.git",
+    "directory": "packages/compiler"
+  },
+  "license": "MIT",
   "type": "module",
   "main": "src/index.js",
   "exports": {
@@ -16,9 +32,14 @@
   "scripts": {
     "test": "node --test"
   },
-  "license": "MIT",
-  "private": true,
   "dependencies": {
     "typescript": "^5.9.3"
-  }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "private": true
 }

@@ -2,6 +2,23 @@
   "name": "@ts2vault/runtime",
   "version": "0.0.1",
   "description": "Loads the ts2vault VM wasm and bridges React to it over raw linear memory",
+  "keywords": [
+    "ts2vault",
+    "wasm",
+    "vm",
+    "react",
+    "canvas",
+    "webgpu",
+    "webgl"
+  ],
+  "homepage": "https://github.com/daiki-moritake/ts2vault#readme",
+  "bugs": "https://github.com/daiki-moritake/ts2vault/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daiki-moritake/ts2vault.git",
+    "directory": "packages/runtime"
+  },
+  "license": "MIT",
   "type": "module",
   "main": "src/index.js",
   "exports": {
@@ -24,6 +41,11 @@
   "scripts": {
     "test": "node --test"
   },
-  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "private": true
 }
