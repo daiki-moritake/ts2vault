@@ -1,0 +1,57 @@
+name: CI
+
+# Builds the VM to wasm32 and runs all three suites (Rust unit tests, the
+# JS compiler tests, and the end-to-end tests that load the *real* wasm and
+# prove the JS and Rust crypto/layout agree byte-for-byte).
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # The e2e suite loads this artifact from disk; build it before any JS test.
+      - name: Build VM to wasm32
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Rust VM tests
+        run: cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Compiler deps
+        working-directory: packages/compiler
+        run: npm ci || npm install
+
+      - name: Compiler tests
+        working-directory: packages/compiler
+        run: npm test
+
+      - name: End-to-end tests (real wasm)
+        working-directory: packages/runtime
+        run: node --test "test/**/*.test.js"
