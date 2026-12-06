@@ -148,7 +148,7 @@ function readState(m, globalIndex) {
  * DOM, and there are no per-frame React re-renders.
  *
  * Rendering goes through a pluggable backend (`backend` option): "auto"
- * (default) uses GPU-batched WebGL2 when available and falls back to Canvas 2D;
+ * (default) prefers WebGPU, then GPU-batched WebGL2, then Canvas 2D; "webgpu",
  * "webgl" or "2d" force one. All backends paint the same picture. The chosen
  * one is reported as `backendName`.
  *
@@ -160,7 +160,7 @@ function readState(m, globalIndex) {
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
  * @param {{ width?: number, height?: number,
  *           initial?: Record<string,number>, loop?: boolean,
- *           backend?: "auto"|"webgl"|"2d" }} [extra]
+ *           backend?: "auto"|"webgpu"|"webgl"|"2d" }} [extra]
  * @returns {{ ready, error, trap, canvasRef, set, recover, backendName, module }}
  */
 export function useVaultCanvas(logic, extra) {
@@ -226,7 +226,12 @@ export function useVaultCanvas(logic, extra) {
         if (!aliveRef.current || !canvasRef.current) return;
         vmRef.current = vm;
         instantiate(initial);
-        const be = createBackend(canvasRef.current, { prefer: backend });
+        const be = await createBackend(canvasRef.current, { prefer: backend });
+        // The async backend init (WebGPU) can resolve after unmount; bail.
+        if (!aliveRef.current) {
+          be.destroy();
+          return;
+        }
         const dpr =
           (typeof window !== "undefined" && window.devicePixelRatio) || 1;
         be.resize(width, height, dpr);

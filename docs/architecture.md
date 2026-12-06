@@ -166,3 +166,15 @@ v0 は「動く最小核」。将来の拡張:
       `-Zllvm-plugins` でロードし VM crate の IR に適用。LLVM 23.1.x を Docker
       （Linux ARM64）で固定し rustc の LLVM とバージョン一致をアサート。
       obfuscated wasm は実 wasm E2E で非難読版と挙動一致を検証。
+- [x] M4: 差し替え可能な描画バックエンド層 — 全バックエンド共通 IF
+      （`resize`/`render`/`destroy`/`name`）と共有ジオメトリ（`geometry.js`）。
+      `createBackend(canvas, {prefer})` が最適を選択。WebGL2 は単位矩形を
+      per-instance（x,y,w,h,rgba）で 1 回の `drawArraysInstanced`。VM は draw
+      コマンドの意味を解釈せず、どのバックエンドでもバイトコード無変更。
+- [x] M5: WebGPU バックエンド — WebGL と同型のインスタンシングを WGSL で。
+      非同期初期化（`requestAdapter`/`requestDevice`）のため静的 async
+      `WebGPUBackend.create(canvas)` ファクトリ。`backend:"auto"` は
+      WebGPU→WebGL2→2D の 3 段フォールバック（各段の失敗で次段へ）。
+      React フックは `await createBackend(...)`＋アンマウント安全（解決が
+      アンマウント後なら `destroy()` して破棄）。headless Chromium は WebGPU 無効
+      のため E2E では `auto`→`webgl` に落ちることを確認（フォールバック経路の検証）。
