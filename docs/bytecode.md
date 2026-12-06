@@ -66,6 +66,21 @@ VM は各物理バイトを論理オペコードへ逆引きしてから実行�
 | `JZ`      | 23 | u16 addr | v →            | v==0 なら分岐 |
 | `JNZ`     | 24 | u16 addr | v →            | v!=0 なら分岐 |
 | `EMIT`    | 25 | u8 argc  | v0..v_{n-1} →  | n 値を pop し draw バッファに push 順で追記 |
+| `LOADI`   | 26 | —        | idx → v        | global[idx] を積む（idx はスタック・動的添字）。範囲外/負は bad-global trap |
+| `STOREI`  | 27 | —        | v, idx →       | global[idx] に格納（idx を先に pop、次に v）。範囲外/負は trap |
+
+## 固定長配列（LOADI / STOREI / M4）
+
+`let board: i32[N];` は状態ウィンドウ上の **N 個の連続スロット**を予約する（宣言順＝
+global index 順、配列も同じ列に並ぶ）。`board[i]` は添字を実行時に計算するため、
+静的 u16 オペランドを持つ `LOADG`/`STOREG` では表せない。そこで添字をスタックに積む
+`LOADI`/`STOREI` を使う:
+
+- 読み `board[i]` → `PUSHI base; <i>; ADD; LOADI`
+- 書き `board[i] = e` → `<e>; PUSHI base; <i>; ADD; STOREI`
+
+絶対添字（base+i）が global ウィンドウ外、または負なら `bad-global` で trap する
+（これが配列の境界チェック）。配列サイズ N は正の整数リテラルのみ（最大 4096）。
 
 ## 描画コマンドバッファ（EMIT / M3）
 

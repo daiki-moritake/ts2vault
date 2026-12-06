@@ -236,3 +236,67 @@ test("diagnostics point at an undeclared identifier mid-line", () => {
     assert.equal(caret.indexOf("^"), srcLine.indexOf("missing"));
   }
 });
+
+test("fixed-size array declaration reserves N consecutive slots", () => {
+  const { globals, globalIndex } = compile(
+    `let board: i32[3];\nlet n: i32;\nexport function tick(): void { n = board[0]; }`
+  );
+  // 3 element slots then the scalar.
+  assert.deepEqual(globals, ["board[0]", "board[1]", "board[2]", "n"]);
+  assert.equal(globalIndex.get("board[0]"), 0);
+  assert.equal(globalIndex.get("board[2]"), 2);
+  assert.equal(globalIndex.get("n"), 3);
+});
+
+test("array element access and store compile", () => {
+  // Should not throw; exercises both `index` (read) and `store-index` (write).
+  assert.doesNotThrow(() =>
+    compile(
+      `let a: i32[4];\nlet i: i32;\nexport function tick(): void { a[i] = a[i] + 1; }`
+    )
+  );
+});
+
+test("rejects unsized array i32[]", () => {
+  assert.throws(
+    () => compile(`let a: i32[];\nexport function tick(): void {}`),
+    /fixed size/
+  );
+});
+
+test("rejects non-positive / non-literal array size", () => {
+  assert.throws(
+    () => compile(`let a: i32[0];\nexport function tick(): void {}`),
+    /positive integer/
+  );
+});
+
+test("rejects using an array name as a scalar", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32[3];\nlet x: i32;\nexport function tick(): void { x = a; }`
+      ),
+    /must be indexed/
+  );
+});
+
+test("rejects indexing a scalar", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let x: i32;\nlet y: i32;\nexport function tick(): void { y = x[0]; }`
+      ),
+    /scalar state slot, not an array/
+  );
+});
+
+test("rejects assigning to a whole array", () => {
+  assert.throws(
+    () =>
+      compile(
+        `let a: i32[3];\nlet x: i32;\nexport function tick(): void { a = x; }`
+      ),
+    /cannot assign to whole array/
+  );
+});

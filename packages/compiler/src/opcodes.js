@@ -32,9 +32,13 @@ export const OP = {
   JZ: 23,
   JNZ: 24,
   EMIT: 25,
+  // Dynamic (stack-indexed) global access for fixed-size arrays. Appended at
+  // the end so every existing opcode keeps its canonical slot index.
+  LOADI: 26, //  pop index -> push globals[index]
+  STOREI: 27, // pop index, pop value -> globals[index] = value
 };
 
-export const NUM_OPS = 26;
+export const NUM_OPS = 28;
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.

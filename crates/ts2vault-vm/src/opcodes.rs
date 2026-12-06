@@ -42,17 +42,24 @@ pub enum Op {
     Jz,
     Jnz,
     Emit,
+    // Dynamic (stack-indexed) global access, added for fixed-size arrays. The
+    // index is computed at runtime (array base + element), so it can't use the
+    // static u16 operand of LoadG/StoreG. Appended at the end so every existing
+    // opcode keeps its canonical slot index (the layout permutation depends on
+    // slot order).
+    LoadI,  // pop index -> push globals[index]
+    StoreI, // pop index, pop value -> globals[index] = value
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 26;
+pub const NUM_OPS: usize = 28;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Halt, Op::PushC, Op::PushI, Op::LoadG, Op::StoreG, Op::Dup, Op::Drop,
     Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Neg, Op::Min, Op::Max,
     Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Not,
-    Op::Jmp, Op::Jz, Op::Jnz, Op::Emit,
+    Op::Jmp, Op::Jz, Op::Jnz, Op::Emit, Op::LoadI, Op::StoreI,
 ];
 
 /// Magic header bytes: "B2V\0"

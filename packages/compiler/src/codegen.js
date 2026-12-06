@@ -13,6 +13,14 @@ export function emitExpr(instrs, node) {
     case "load":
       instrs.push({ op: "LOADG", g: node.g });
       break;
+    case "index":
+      // arr[i]  ->  push (base + i), LOADI. The VM bounds-checks the resulting
+      // absolute index against the globals window (out of range -> trap).
+      instrs.push({ op: "PUSHI", i: node.base });
+      emitExpr(instrs, node.index);
+      instrs.push({ op: "ADD" });
+      instrs.push({ op: "LOADI" });
+      break;
     case "neg":
       emitExpr(instrs, node.expr);
       instrs.push({ op: "NEG" });
@@ -68,6 +76,15 @@ export function emitLinearStmt(instrs, node) {
       emitExpr(instrs, node.expr);
       instrs.push({ op: "STOREG", g: node.g });
       break;
+    case "store-index":
+      // arr[i] = e  ->  push e, push (base + i), STOREI. STOREI pops index then
+      // value, so value must be pushed first.
+      emitExpr(instrs, node.expr);
+      instrs.push({ op: "PUSHI", i: node.base });
+      emitExpr(instrs, node.index);
+      instrs.push({ op: "ADD" });
+      instrs.push({ op: "STOREI" });
+      break;
     case "emit":
       instrs.push({ op: "PUSHI", i: node.tag | 0 });
       for (const a of node.args) emitExpr(instrs, a);
@@ -86,6 +103,7 @@ export function generate(program) {
   function emitStmt(node) {
     switch (node.kind) {
       case "assign":
+      case "store-index":
       case "emit":
         emitLinearStmt(instrs, node);
         break;

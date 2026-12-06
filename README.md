@@ -97,10 +97,13 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 
 対応している言語機能:
 
+- 状態: `let x: i32;`（スカラ）、`let board: i32[N];`（固定長配列・N は正の整数
+  リテラル）。配列は状態ウィンドウ上の連続スロットを占め、`board[i]` は動的添字で
+  読み書きできます（範囲外・負の添字は `bad-global` trap）
 - 式: `+ - * / %`、単項 `-` `!`、比較（`== === != !== < <= > >=`）、
-  論理 `&&` `||`、`min(a,b)` `max(a,b)`、整数リテラル、括弧
-- 文: 代入（複合代入 `+= -= *= /= %=` 含む）、`clear/rect/number` 描画、
-  `if`/`else`、`while`、ブロック
+  論理 `&&` `||`、`min(a,b)` `max(a,b)`、整数リテラル、括弧、`board[i]`
+- 文: 代入（複合代入 `+= -= *= /= %=` 含む／配列要素 `board[i] += e` も可）、
+  `clear/rect/number` 描画、`if`/`else`、`while`、ブロック
 
 > `&&` / `||` について: このサブセットの式は副作用を持たない（代入は文、
 > 呼べる関数は純粋な `min`/`max` のみ）ため、両辺評価は短絡と観測同値です。
@@ -198,7 +201,7 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       `rotateSeed` 運用・HMR）、`useVault(logic)` へ API 簡素化
 - [x] M4: 信頼性 — trap のアプリ回復（`trap` / `recover()`）+ 行・列・キャレットつき
       コンパイルエラー診断（`CompileError.line/column/reason/frame`）
-- [ ] M4: 固定長配列 `let board: i32[N];`
+- [x] M4: 固定長配列 `let board: i32[N];`（動的添字 LOADI/STOREI・範囲チェック付き）
 - [ ] M3: `<canvas>` を WebGL/WebGPU バックエンドへ拡張
 
 詳細は [docs/architecture.md](docs/architecture.md) と [docs/bytecode.md](docs/bytecode.md)。

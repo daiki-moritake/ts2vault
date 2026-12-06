@@ -65,6 +65,61 @@ test("if/else branch runs in the real VM", async () => {
   assert.equal(m.get("dead"), 1);
 });
 
+test("fixed-size arrays: fill and sum (both codegens)", async () => {
+  const src = `
+    let board: i32[5];
+    let i: i32;
+    let total: i32;
+    export function tick(): void {
+      i = 0;
+      while (i < 5) { board[i] = i * i; i = i + 1; }
+      total = 0;
+      i = 0;
+      while (i < 5) { total = total + board[i]; i = i + 1; }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("total"), 30, `sum of i*i for i<5 (flatten=${flatten})`);
+    assert.equal(m.get("board[2]"), 4);
+    assert.equal(m.get("board[4]"), 16);
+  }
+});
+
+test("array compound assignment into an element", async () => {
+  const src = `
+    let acc: i32[3];
+    let i: i32;
+    export function tick(): void {
+      i = 0;
+      while (i < 3) { acc[i] = 10; i = i + 1; }
+      acc[1] += 5;
+      acc[2] *= 3;
+    }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.tick(), "ok");
+  assert.equal(m.get("acc[0]"), 10);
+  assert.equal(m.get("acc[1]"), 15);
+  assert.equal(m.get("acc[2]"), 30);
+});
+
+test("array out-of-bounds and negative index trap (bounds check)", async () => {
+  const oob = `let a: i32[3]; let i: i32; export function tick(): void { i = 5; a[i] = 1; }`;
+  const neg = `let a: i32[3]; let i: i32; export function tick(): void { i = 0 - 1; a[i] = 1; }`;
+  for (const [src, label] of [[oob, "index 5 on i32[3]"], [neg, "index -1"]]) {
+    const { module, seed, globalIndex } = compile(src);
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "bad-global", label);
+  }
+});
+
 test("a trapped VM recovers by re-creating from the same module", async () => {
   // Division by a zeroable slot lets us force a div-by-zero trap on demand.
   const src = `
@@ -128,11 +183,14 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
     let b: i32;
     let c: i32;
     let flag: i32;
+    let mem: i32[3];
     export function tick(): void {
       c = (a + b) * 2 - a / 2 % 3;
       c = max(min(c, 100), 0);
       flag = c >= 50;
       if (flag != 0) { c = c - 1; } else { c = c + 1; }
+      mem[0] = c;
+      mem[flag] = mem[0] + 1;
     }
   `;
   for (const layoutSeed of [1, 2, 7, 255, 65537, 0x9e3779b9, 0xffffffff]) {
@@ -148,6 +206,9 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
     c = flag !== 0 ? c - 1 : c + 1; // 99
     assert.equal(m.get("c"), c, `layoutSeed=${layoutSeed} wrong result`);
     assert.equal(m.get("flag"), flag);
+    // mem[0]=c=99, then mem[flag=1]=mem[0]+1=100 (exercises LOADI/STOREI)
+    assert.equal(m.get("mem[0]"), 99, `layoutSeed=${layoutSeed} mem[0]`);
+    assert.equal(m.get("mem[1]"), 100, `layoutSeed=${layoutSeed} mem[1]`);
   }
 });
 

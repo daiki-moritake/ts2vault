@@ -122,7 +122,7 @@ impl Vm {
             h_halt, h_pushc, h_pushi, h_loadg, h_storeg, h_dup, h_drop,
             h_add, h_sub, h_mul, h_div, h_mod, h_neg, h_min, h_max,
             h_eq, h_ne, h_lt, h_le, h_gt, h_ge, h_not,
-            h_jmp, h_jz, h_jnz, h_emit,
+            h_jmp, h_jz, h_jnz, h_emit, h_loadi, h_storei,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -282,6 +282,30 @@ fn h_storeg(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let idx = read_u16(vm, pc)?;
     let v = vm.pop()?;
     *vm.globals.get_mut(idx).ok_or(Trap::BadGlobal)? = v;
+    Ok(Cont::Go)
+}
+
+// Dynamic indexed load/store: the index is on the stack (computed as array base
+// + element at runtime), so no bytecode operand. The index must land inside the
+// globals array; out-of-range (incl. negative) traps as BadGlobal — this is the
+// array bounds check. `as usize` of a negative i32 is huge, so it fails `get`.
+fn h_loadi(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = vm.pop()?;
+    if idx < 0 {
+        return Err(Trap::BadGlobal);
+    }
+    let v = *vm.globals.get(idx as usize).ok_or(Trap::BadGlobal)?;
+    vm.push(v)?;
+    Ok(Cont::Go)
+}
+
+fn h_storei(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let idx = vm.pop()?;
+    let v = vm.pop()?;
+    if idx < 0 {
+        return Err(Trap::BadGlobal);
+    }
+    *vm.globals.get_mut(idx as usize).ok_or(Trap::BadGlobal)? = v;
     Ok(Cont::Go)
 }
 

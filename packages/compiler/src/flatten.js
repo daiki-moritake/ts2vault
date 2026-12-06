@@ -37,6 +37,7 @@ export function flatten(program, seed) {
   function lowerStmt(node, next) {
     switch (node.kind) {
       case "assign":
+      case "store-index":
       case "emit": {
         const b = newBlock();
         emitLinearStmt(b.code, node);
