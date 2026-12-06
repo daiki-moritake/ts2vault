@@ -110,6 +110,16 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 
 `CompileError` は `.line` / `.column` / `.reason` / `.frame` を持ちます。
 
+**エディタ補完（M8）**: `.ts2` 用のアンビエント型（`i32`・`min`/`max`・`clear`/`rect`/
+`number`）を同梱しています。プロジェクトの `tsconfig`/`jsconfig` から継承すると、
+エディタが `.ts2` を TypeScript として扱い、補完・引数の数・未定義名チェックが効きます:
+
+```jsonc
+{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+```
+
+言語サブセットの完全な仕様・許容構文・例は **[docs/LANGUAGE.md](docs/LANGUAGE.md)**。
+
 対応している言語機能:
 
 - 状態: `let x: i32;`（スカラ）、`let board: i32[N];`（固定長配列・N は正の整数

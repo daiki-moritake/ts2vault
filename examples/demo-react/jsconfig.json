@@ -1,0 +1,8 @@
+{
+  "//": "Editor support for this demo's .ts2 logic: extend the shared ts2vault config so an editor treats src/game.ts2 as TypeScript and loads the i32 / min / max / clear / rect / number ambient types. This is NOT a build config — game.ts2 is compiled by the @ts2vault/vite plugin, not tsc. The JSX is built by Vite.",
+  "extends": "@ts2vault/compiler/tsconfig.ts2.json",
+  "compilerOptions": {
+    "jsx": "react-jsx"
+  },
+  "include": ["src/**/*.ts2"]
+}
