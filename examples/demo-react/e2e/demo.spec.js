@@ -18,7 +18,7 @@ async function canvasStats(page) {
     const data = ctx.getImageData(0, 0, width, height).data;
     let nonBg = 0;
     // Background is the clear() color (dark navy). Count pixels that differ
-    // from near-black/navy enough to be "content" (bars, numbers).
+    // from it enough to be "content" (bricks, paddle, ball, HUD).
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i], g = data[i + 1], b = data[i + 2];
       if (r > 40 || g > 60 || b > 90) nonBg++;
@@ -32,21 +32,19 @@ async function backendName(page) {
   return page.evaluate(() => window.__ts2vaultBackend ?? null);
 }
 
-test("renders the battle on a single canvas with no game-state DOM", async ({ page }) => {
+test("renders the game on a single canvas with no game-state DOM", async ({ page }) => {
   await page.goto("/");
 
-  // The canvas mounts.
+  // The canvas mounts — exactly one, and the board is only <canvas>.
   const canvas = page.locator("canvas");
   await expect(canvas).toHaveCount(1);
 
-  // The core privacy claim: no HP bar / number / state lives as DOM. The page
-  // chrome has a heading and buttons, but the game board is only <canvas>.
-  // There must be exactly one canvas and no elements carrying game values.
+  // The core privacy claim: no brick / ball / score lives as DOM, and the
+  // shipped page must not contain the plaintext logic identifiers.
   const html = await page.content();
-  // The damage numbers / HP are not text nodes anywhere in the DOM.
-  await expect(page.locator("canvas")).toHaveCount(1);
-  // Sanity: the shipped page must not contain the plaintext logic identifiers.
-  expect(html).not.toContain("playerAtk");
+  expect(html).not.toContain("ballVX");
+  expect(html).not.toContain("paddleX");
+  expect(html).not.toContain("bricks");
   expect(html).not.toContain("function tick");
 });
 
@@ -56,10 +54,10 @@ test("the VM runs and paints the canvas (wasm instantiated in-browser)", async (
 
   const stats = await canvasStats(page);
   expect(stats).not.toBeNull();
-  // Something was drawn: a meaningful fraction of pixels are non-background
-  // (HP bars + numbers). If the wasm failed to load or tick, the canvas stays
-  // blank and this is ~0. This works whichever backend was selected.
-  expect(stats.nonBg).toBeGreaterThan(50);
+  // Something was drawn: the brick wall + paddle + HUD mean a meaningful
+  // fraction of pixels are non-background. If the wasm failed to load or tick,
+  // the canvas stays blank and this is ~0. Works whichever backend was picked.
+  expect(stats.nonBg).toBeGreaterThan(200);
 
   // A backend was selected and reported.
   const be = await backendName(page);
@@ -67,23 +65,38 @@ test("the VM runs and paints the canvas (wasm instantiated in-browser)", async (
   console.log(`[e2e] render backend: ${be}`);
 });
 
-test("input drives the simulation (attack changes what is rendered)", async ({ page }) => {
+test("the ball is in continuous motion after a serve (real-time physics)", async ({ page }) => {
   await page.goto("/");
   await page.waitForTimeout(400);
 
+  // Serve the ball (clicking the canvas pulses `serve`).
+  await page.locator("canvas").click({ position: { x: 160, y: 90 } });
+  await page.waitForTimeout(120);
+
+  // With the ball launched, the scene must keep changing frame-to-frame with
+  // NO further input — the VM integrates velocity every tick. Two snapshots a
+  // few frames apart must differ.
+  const a = await canvasStats(page);
+  await page.waitForTimeout(160);
+  const b = await canvasStats(page);
+  expect(b.url).not.toEqual(a.url);
+});
+
+test("arrow keys move the paddle (input drives the simulation)", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForTimeout(400);
+
+  // Before serving, the ball is docked and rides the paddle. Hold ArrowRight a
+  // while: the paddle (and the docked ball with it) must slide right, so the
+  // rendered scene changes. We compare against a baseline captured first.
   const before = await canvasStats(page);
 
-  // Attack several times via the canvas click (also the Space path exists).
-  const canvas = page.locator("canvas");
-  for (let i = 0; i < 12; i++) {
-    await canvas.click({ position: { x: 10, y: 10 } });
-    await page.waitForTimeout(40);
-  }
-  await page.waitForTimeout(300);
+  await page.keyboard.down("ArrowRight");
+  await page.waitForTimeout(350);
+  await page.keyboard.up("ArrowRight");
+  await page.waitForTimeout(120);
 
   const after = await canvasStats(page);
-  // The battle advanced: the rendered board changed (HP bars shrank / numbers
-  // changed / a win-lose banner appeared). The fingerprint must differ.
   expect(after.url).not.toEqual(before.url);
 });
 
@@ -96,21 +109,19 @@ test("the Canvas 2D fallback also renders (forced via ?backend=2d)", async ({ pa
 
   const stats = await canvasStats(page);
   expect(stats).not.toBeNull();
-  expect(stats.nonBg).toBeGreaterThan(50); // the 2D backend paints the board too
+  expect(stats.nonBg).toBeGreaterThan(200); // the 2D backend paints the board too
 });
 
-test("Space bar also attacks", async ({ page }) => {
+test("Space bar serves the ball too", async ({ page }) => {
   await page.goto("/");
   await page.waitForTimeout(400);
   const before = await canvasStats(page);
 
   await page.locator("canvas").focus().catch(() => {});
-  for (let i = 0; i < 12; i++) {
-    await page.keyboard.press("Space");
-    await page.waitForTimeout(40);
-  }
-  await page.waitForTimeout(300);
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(200);
 
   const after = await canvasStats(page);
+  // After the serve the ball leaves the paddle and the scene changes.
   expect(after.url).not.toEqual(before.url);
 });
