@@ -13,7 +13,7 @@
 // dispatcher. Block ids and the physical emission order are both seed-shuffled,
 // so neither the id constants nor the layout reveal the original order.
 
-import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel } from "./codegen.js";
+import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel, resolveLoop } from "./codegen.js";
 
 /**
  * Flatten the whole program: the tick() body and every user function, each into
@@ -103,18 +103,16 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
         return b.index;
       }
       case "break": {
-        const top = loops[loops.length - 1];
-        if (!top) throw new Error("`break` outside a loop");
+        const target = resolveLoop(loops, node.label, "break");
         // An empty block that just jumps to the loop exit.
         const b = newBlock();
-        b.term = { kind: "goto", target: top.brk };
+        b.term = { kind: "goto", target: target.brk };
         return b.index;
       }
       case "continue": {
-        const top = loops[loops.length - 1];
-        if (!top) throw new Error("`continue` outside a loop");
+        const target = resolveLoop(loops, node.label, "continue");
         const b = newBlock();
-        b.term = { kind: "goto", target: top.cont };
+        b.term = { kind: "goto", target: target.cont };
         return b.index;
       }
       case "block":
@@ -130,7 +128,7 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
       case "while": {
         const header = newBlock();
         // continue -> header (re-test cond); break -> next.
-        loops.push({ brk: next, cont: header.index });
+        loops.push({ brk: next, cont: header.index, label: node.label });
         const bodyId = lowerStmt(node.body, header.index);
         loops.pop();
         emitExpr(header.code, node.cond);
@@ -142,7 +140,7 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
         // continue -> the test block; break -> next. The body's fallthrough goes
         // to the test, and the test branches back to the body or out to `next`.
         const test = newBlock();
-        loops.push({ brk: next, cont: test.index });
+        loops.push({ brk: next, cont: test.index, label: node.label });
         const bodyId = lowerStmt(node.body, test.index);
         loops.pop();
         emitExpr(test.code, node.cond);
@@ -156,7 +154,7 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
         const update = newBlock();
         if (node.update) emitLinearStmt(update.code, node.update);
         update.term = { kind: "goto", target: header.index };
-        loops.push({ brk: next, cont: update.index });
+        loops.push({ brk: next, cont: update.index, label: node.label });
         const bodyId = lowerStmt(node.body, update.index);
         loops.pop();
         emitExpr(header.code, node.cond);

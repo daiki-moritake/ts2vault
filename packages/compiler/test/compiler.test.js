@@ -366,6 +366,146 @@ test("M13: `++` works as a for-loop update (both codegens)", () => {
   assert.doesNotThrow(() => compile(src, { flatten: false }));
 });
 
+// --- M14: wider language coverage (all desugar to existing IR) ---
+
+test("M14: for-of over an array compiles (both codegens)", () => {
+  const src = `let board: i32[4];\nlet s: i32;\nexport function tick(): void { s = 0; for (const x of board) { s = s + x; } }`;
+  assert.doesNotThrow(() => compile(src, { flatten: true }));
+  assert.doesNotThrow(() => compile(src, { flatten: false }));
+});
+
+test("M14: for-of over a non-array is rejected", () => {
+  assert.throws(
+    () => compile(`let hp: i32;\nexport function tick(): void { for (const x of hp) { hp = x; } }`),
+    /not an array/
+  );
+});
+
+test("M14: for-of with destructuring is rejected", () => {
+  assert.throws(
+    () => compile(`let board: i32[4];\nexport function tick(): void { for (const [a, b] of board) {} }`),
+    /plain identifier|destructuring/
+  );
+});
+
+test("M14: labeled break targets the outer loop (both codegens)", () => {
+  const src = `let g: i32[9];\nlet hit: i32;\nexport function tick(): void {
+    hit = 0;
+    outer: for (let r: i32 = 0; r < 3; r++) {
+      for (let c: i32 = 0; c < 3; c++) {
+        if (g[r * 3 + c] == 7) { hit = 1; break outer; }
+      }
+    }
+  }`;
+  assert.doesNotThrow(() => compile(src, { flatten: true }));
+  assert.doesNotThrow(() => compile(src, { flatten: false }));
+});
+
+test("M14: labeled continue targets the outer loop (both codegens)", () => {
+  const src = `let s: i32;\nexport function tick(): void {
+    s = 0;
+    outer: for (let i: i32 = 0; i < 3; i++) {
+      for (let j: i32 = 0; j < 3; j++) {
+        if (j == 1) continue outer;
+        s = s + 1;
+      }
+    }
+  }`;
+  assert.doesNotThrow(() => compile(src, { flatten: true }));
+  assert.doesNotThrow(() => compile(src, { flatten: false }));
+});
+
+test("M14: break to an unknown label is rejected", () => {
+  assert.throws(
+    () => compile(`export function tick(): void { for (let i: i32 = 0; i < 3; i++) { break nope; } }`),
+    /no enclosing loop labeled 'nope'/
+  );
+});
+
+test("M14: a label on a non-loop statement is rejected", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { foo: x = 1; }`),
+    /may only be placed on a loop/
+  );
+});
+
+test("M14: empty-case fall-through joins the next case (both codegens)", () => {
+  const src = `let s: i32;\nlet out: i32;\nexport function tick(): void {
+    switch (s) {
+      case 0:
+      case 1: out = 100; break;
+      case 2: out = 200; break;
+      default: out = -1;
+    }
+  }`;
+  assert.doesNotThrow(() => compile(src, { flatten: true }));
+  assert.doesNotThrow(() => compile(src, { flatten: false }));
+});
+
+test("M14: a non-empty case still must end in break/return", () => {
+  assert.throws(
+    () => compile(`let s: i32;\nlet o: i32;\nexport function tick(): void { switch (s) { case 0: o = 1; case 1: o = 2; break; } }`),
+    /must end with `break;` or `return`/
+  );
+});
+
+test("M14: a local const compiles and is immutable", () => {
+  assert.doesNotThrow(() =>
+    compile(`let x: i32;\nexport function tick(): void { const k: i32 = 5; x = x + k; }`)
+  );
+  assert.throws(
+    () => compile(`export function tick(): void { const k: i32 = 5; k = 6; }`),
+    /cannot assign to const local/
+  );
+  assert.throws(
+    () => compile(`export function tick(): void { const k: i32 = 5; k++; }`),
+    /cannot modify const local/
+  );
+});
+
+test("M14: a local var is rejected", () => {
+  assert.throws(
+    () => compile(`export function tick(): void { var k: i32 = 5; }`),
+    /`let` or `const`|not `var`/
+  );
+});
+
+test("M14: `as i32` / `satisfies` / `!` assertions are erased", () => {
+  assert.doesNotThrow(() =>
+    compile(`let x: i32;\nexport function tick(): void { x = (x & 0xFF) as i32; }`)
+  );
+  assert.doesNotThrow(() =>
+    compile(`let x: i32;\nexport function tick(): void { x = (x + 1) satisfies i32; }`)
+  );
+  assert.doesNotThrow(() =>
+    compile(`const A: i32 = (1 << 8) as i32;\nlet x: i32;\nexport function tick(): void { x = A; }`)
+  );
+});
+
+test("M14: abs/sign/clamp built-ins lower and fold", () => {
+  assert.doesNotThrow(() =>
+    compile(`let x: i32;\nexport function tick(): void { x = abs(x); x = sign(x); x = clamp(x, 0, 10); }`)
+  );
+  // fold at compile time in a const expression.
+  assert.doesNotThrow(() =>
+    compile(`const A: i32 = abs(-5);\nconst B: i32 = sign(-3);\nconst C: i32 = clamp(99, 0, 10);\nlet x: i32;\nexport function tick(): void { x = A + B + C; }`)
+  );
+});
+
+test("M14: a built-in like abs cannot be redefined", () => {
+  assert.throws(
+    () => compile(`function abs(x: i32): i32 { return x; }\nexport function tick(): void {}`),
+    /built-in and cannot be redefined/
+  );
+});
+
+test("M14: a function call in an abs() argument is rejected", () => {
+  assert.throws(
+    () => compile(`function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`),
+    /may not appear in a abs\(\) argument/
+  );
+});
+
 test("const: assigning to a const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nexport function tick(): void { A = 2; }`),

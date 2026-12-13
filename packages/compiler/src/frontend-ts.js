@@ -53,6 +53,12 @@ const DRAW_FNS = {
   number: { tag: DRAW.NUMBER, argc: 4 }, // number(x, y, value, color)
 };
 
+// Built-in pure helper functions. These are compile-time macros over existing
+// IR (min/max/compare), not real call frames, so they cannot be redefined by a
+// user function and may be used in constant expressions. abs/sign take 1 arg,
+// clamp takes 3; min/max take 2 (handled alongside these in call()/evalConst()).
+const BUILTIN_PURE = new Set(["min", "max", "abs", "sign", "clamp"]);
+
 /**
  * A compile failure that points at the offending source. Beyond the message it
  * carries `line`/`column` (1-based) and a `frame`: the source line with a caret
@@ -222,7 +228,7 @@ class Builder {
 
   collectSig(fn) {
     const name = fn.name.text;
-    if (DRAW_FNS[name] || name === "min" || name === "max") {
+    if (DRAW_FNS[name] || BUILTIN_PURE.has(name)) {
       throw this.err(fn, `'${name}' is a built-in and cannot be redefined`);
     }
     if (this.sigs.has(name)) {
@@ -263,7 +269,7 @@ class Builder {
 
     // Fresh scope: params are slots 0..nparams-1.
     const prev = this.scope;
-    this.scope = { names: new Map(), count: 0 };
+    this.scope = { names: new Map(), count: 0, consts: new Set() };
     for (const p of fn.parameters) {
       this.declareLocal(p, p.name.text);
     }
@@ -388,6 +394,15 @@ class Builder {
   // runtime value (state, local, array, user call) is rejected.
   evalConst(node) {
     if (ts.isParenthesizedExpression(node)) return this.evalConst(node.expression);
+    // Type assertions are erased in a constant expression too.
+    if (
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isTypeAssertionExpression(node) ||
+      ts.isNonNullExpression(node)
+    ) {
+      return this.evalConst(node.expression);
+    }
     if (ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.NumericLiteral) {
       return this.intLiteral(node);
     }
@@ -413,7 +428,21 @@ class Builder {
         const b = this.evalConst(node.arguments[1]);
         return fn === "min" ? Math.min(a, b) | 0 : Math.max(a, b) | 0;
       }
-      throw this.err(node, "only min()/max() may be called in a constant expression");
+      if (fn === "abs" && node.arguments.length === 1) {
+        const x = this.evalConst(node.arguments[0]);
+        return Math.abs(x) | 0;
+      }
+      if (fn === "sign" && node.arguments.length === 1) {
+        const x = this.evalConst(node.arguments[0]) | 0;
+        return x > 0 ? 1 : x < 0 ? -1 : 0;
+      }
+      if (fn === "clamp" && node.arguments.length === 3) {
+        const x = this.evalConst(node.arguments[0]);
+        const lo = this.evalConst(node.arguments[1]);
+        const hi = this.evalConst(node.arguments[2]);
+        return Math.min(Math.max(x, lo), hi) | 0;
+      }
+      throw this.err(node, "only min()/max()/abs()/sign()/clamp() may be called in a constant expression");
     }
     if (ts.isBinaryExpression(node)) {
       const a = this.evalConst(node.left);
@@ -517,7 +546,7 @@ class Builder {
     if (!fn.body) throw this.err(fn, "`tick()` needs a body");
     // tick() has no params but may declare locals (frame slots 0..).
     const prev = this.scope;
-    this.scope = { names: new Map(), count: 0 };
+    this.scope = { names: new Map(), count: 0, consts: new Set() };
     for (const s of fn.body.statements) {
       this.stmts.push(this.stmt(s));
     }
@@ -533,26 +562,33 @@ class Builder {
     if (ts.isWhileStatement(node)) return this.whileStmt(node);
     if (ts.isDoStatement(node)) return this.doWhileStmt(node);
     if (ts.isForStatement(node)) return this.forStmt(node);
+    if (ts.isForOfStatement(node)) return this.forOfStmt(node);
     if (ts.isSwitchStatement(node)) return this.switchStmt(node);
     if (ts.isReturnStatement(node)) return this.returnStmt(node);
     if (ts.isBreakStatement(node)) return this.breakStmt(node);
     if (ts.isContinueStatement(node)) return this.continueStmt(node);
     if (ts.isVariableStatement(node)) return this.localDecl(node);
+    if (ts.isLabeledStatement(node)) return this.labeledStmt(node);
     if (ts.isBlock(node)) {
       return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
     }
     throw this.err(
       node,
-      "only assignments, local `let` decls, draw calls, `if`/`else`, `while`, `do`/`while`, `for`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body"
+      "only assignments, local `let`/`const` decls, draw calls, `if`/`else`, `while`, `do`/`while`, `for`, `for`/`of`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body"
     );
   }
 
   // `switch (e) { case k0: ...; break; case k1: ...; break; default: ...; }`
   // Desugars to an if/else-if chain over `e == k_i`. The case labels must be
-  // constant expressions (literals/consts). Fall-through is NOT supported: each
-  // non-empty case must end in `break` (or `return`); the trailing `break` here
-  // means "end of case" and is consumed by the desugaring, so it never reaches a
-  // loop.
+  // constant expressions (literals/consts).
+  //
+  // Fall-through: only an EMPTY `case` (no statements) falls through to the next
+  // clause — the common `case 0: case 1: doIt(); break;` form. Its label joins
+  // the label set of the next non-empty clause (or `default`), so the chain's
+  // condition for that body becomes `e == k0 || e == k1`. A NON-empty case still
+  // must end in `break;`/`return`: implicit fall-through out of a case with code
+  // is not supported (it is the classic bug source and our chain has no "next
+  // case" to fall into).
   //
   // IMPORTANT: a `break`/`continue` that is NOT the trailing end-of-case marker
   // (e.g. nested inside an `if` within the case, and not itself inside a loop)
@@ -575,17 +611,34 @@ class Builder {
     const clauses = node.caseBlock.clauses;
     let defaultStmts = null;
     const cases = [];
+    // Labels of empty `case`s seen since the last non-empty clause; they fall
+    // through and join the next clause's label set.
+    let pendingKeys = [];
+    let pendingDefault = false; // an empty `default:` falling through
     for (const cl of clauses) {
       // Strip a trailing `break;` (end-of-case marker) from each clause.
       const body = [];
       let sawBreak = false;
       for (const s of cl.statements) {
-        if (ts.isBreakStatement(s)) {
-          if (s.label) throw this.err(s, "labeled break is not supported");
+        // Only an UNLABELED `break;` is the end-of-case marker. A labeled
+        // `break L;` targets an enclosing loop, so it stays in the body and is
+        // lowered like any statement (it does not terminate the case here).
+        if (ts.isBreakStatement(s) && !s.label) {
           sawBreak = true;
           break; // ignore anything after break in a case
         }
         body.push(s);
+      }
+      const isDefault = ts.isDefaultClause(cl);
+      // An EMPTY clause (no statements at all) falls through to the next clause.
+      if (body.length === 0 && !sawBreak) {
+        if (isDefault) {
+          if (defaultStmts) throw this.err(cl, "duplicate `default` clause");
+          pendingDefault = true;
+        } else {
+          pendingKeys.push(this.evalConst(cl.expression));
+        }
+        continue;
       }
       // Reject any break/continue inside the retained body that would target the
       // switch (one not enclosed by its own loop/switch). Such a jump cannot be
@@ -604,32 +657,49 @@ class Builder {
       // too — a case need not end in `break` if it returns from the function.
       const endsWithReturn =
         body.length > 0 && ts.isReturnStatement(body[body.length - 1]);
-      if (ts.isDefaultClause(cl)) {
+      if (isDefault) {
         if (defaultStmts) throw this.err(cl, "duplicate `default` clause");
+        // An empty case above `default:` falls through INTO the default body.
+        if (pendingKeys.length) {
+          cases.push({ keys: pendingKeys, body: { kind: "block", stmts: body.map((s) => this.stmt(s)) } });
+          pendingKeys = [];
+        }
         defaultStmts = body.map((s) => this.stmt(s));
+        pendingDefault = false;
         continue;
       }
-      // A case label must be a constant expression.
-      const key = this.evalConst(cl.expression);
-      const stmts = body.map((s) => this.stmt(s));
       // A non-empty case must end in `break;` or `return` — silent fall-through
-      // is not supported and would surprise.
-      if (!sawBreak && !endsWithReturn && body.length > 0) {
-        throw this.err(cl, "each non-empty `case` must end with `break;` or `return` (fall-through is not supported)");
+      // out of a case with code is not supported and would surprise.
+      if (!sawBreak && !endsWithReturn) {
+        throw this.err(cl, "each non-empty `case` must end with `break;` or `return` (fall-through is only allowed from an empty `case`)");
       }
-      cases.push({ key, body: { kind: "block", stmts } });
+      // A case label must be a constant expression. Join any empty cases that
+      // fell through into this one.
+      const keys = [...pendingKeys, this.evalConst(cl.expression)];
+      pendingKeys = [];
+      if (pendingDefault) {
+        // `default:` with no body falling into this case: rare and ambiguous
+        // (default matches "anything else", not this specific key). Reject it.
+        throw this.err(cl, "an empty `default:` may not fall through into a `case`");
+      }
+      cases.push({ keys, body: { kind: "block", stmts: body.map((s) => this.stmt(s)) } });
+    }
+    // Trailing empty case(s) with nothing after them: they match but do nothing.
+    if (pendingKeys.length) {
+      cases.push({ keys: pendingKeys, body: { kind: "block", stmts: [] } });
     }
 
     // Build the if/else-if chain from the bottom up: default is the final else.
+    // A case with multiple keys tests `disc == k0 || disc == k1 || ...`.
     let chain = defaultStmts ? { kind: "block", stmts: defaultStmts } : null;
     for (let i = cases.length - 1; i >= 0; i--) {
       const c = cases[i];
-      chain = {
-        kind: "if",
-        cond: { kind: "binop", op: "EQ", left: { kind: "local-load", slot: discSlot }, right: { kind: "num", v: c.key } },
-        then: c.body,
-        els: chain,
-      };
+      let cond = null;
+      for (const k of c.keys) {
+        const eq = { kind: "binop", op: "EQ", left: { kind: "local-load", slot: discSlot }, right: { kind: "num", v: k } };
+        cond = cond === null ? eq : { kind: "logic", op: "OR", left: cond, right: eq };
+      }
+      chain = { kind: "if", cond, then: c.body, els: chain };
     }
     const stmts = [pre];
     if (chain) stmts.push(chain);
@@ -641,12 +711,15 @@ class Builder {
   // occurrence outside any loop is a compile error (checked in codegen via a
   // loop-context stack, but we also reject labels here).
   breakStmt(node) {
-    if (node.label) throw this.err(node, "labeled break is not supported");
-    return { kind: "break" };
+    // `break L;` targets the loop labeled L (an enclosing loop); plain `break;`
+    // targets the innermost loop/switch. The codegen resolves `label` against
+    // its loop stack.
+    const label = node.label ? node.label.text : undefined;
+    return { kind: "break", label };
   }
   continueStmt(node) {
-    if (node.label) throw this.err(node, "labeled continue is not supported");
-    return { kind: "continue" };
+    const label = node.label ? node.label.text : undefined;
+    return { kind: "continue", label };
   }
 
   // `let x: i32 = expr;` — a function-local variable. Must be inside a function
@@ -657,8 +730,12 @@ class Builder {
       throw this.err(node, "`let` at the top level declares state; only i32 state and functions are allowed there");
     }
     const flags = node.declarationList.flags;
-    if (!(flags & ts.NodeFlags.Let)) {
-      throw this.err(node, "locals must be declared with `let`");
+    // Locals may be `let` (reassignable) or `const` (assign-once). `var` is not
+    // allowed — its function-scoping and hoisting don't match this subset's
+    // block-scoped frame slots.
+    const isConst = (flags & ts.NodeFlags.Const) !== 0;
+    if (!(flags & ts.NodeFlags.Let) && !isConst) {
+      throw this.err(node, "locals must be declared with `let` or `const` (not `var`)");
     }
     const stores = [];
     for (const decl of node.declarationList.declarations) {
@@ -669,12 +746,16 @@ class Builder {
         throw this.err(decl, "locals must be typed i32 (or untyped)");
       }
       if (!decl.initializer) {
-        throw this.err(decl, `local '${decl.name.text}' needs an initializer, e.g. let ${decl.name.text}: i32 = 0;`);
+        const kw = isConst ? "const" : "let";
+        throw this.err(decl, `local '${decl.name.text}' needs an initializer, e.g. ${kw} ${decl.name.text}: i32 = 0;`);
       }
       // Evaluate the initializer BEFORE the name is in scope, so `let x = x` is
       // a reference to an outer/global x, not to itself.
       const expr = this.expr(decl.initializer);
       const slot = this.declareLocal(decl, decl.name.text);
+      // A `const` local is a real frame slot (stored once) but may not be
+      // reassigned; record the name so assignment/`++`/`--` can reject it.
+      if (isConst) this.scope.consts.add(decl.name.text);
       stores.push({ kind: "local-store", slot, expr });
     }
     return stores.length === 1 ? stores[0] : { kind: "block", stmts: stores };
@@ -694,7 +775,7 @@ class Builder {
   // loop variable's slot is scoped to the loop. Keeping `update` separate (vs.
   // the old for->while desugaring that appended it to the body) is what lets
   // `continue` run the update before re-testing the condition.
-  forStmt(node) {
+  forStmt(node, label) {
     if (!this.scope) throw this.err(node, "`for` outside a function");
     const pre = [];
     if (node.initializer) {
@@ -722,8 +803,89 @@ class Builder {
       ? this.updateExpr(node.incrementor, node)
       : null;
     const body = this.stmt(node.statement);
-    const forNode = { kind: "for", cond, update, body };
+    const forNode = { kind: "for", cond, update, body, label };
     return pre.length ? { kind: "block", stmts: [...pre, forNode] } : forNode;
+  }
+
+  // `for (const x of arr) { BODY }` iterates an array's elements in flat
+  // (row-major) order. It desugars to an index loop over existing IR — no new
+  // VM op. A synthetic index slot `#foN` drives the loop; each iteration binds
+  // the element value to the loop variable:
+  //
+  //   { let #foN = 0;
+  //     for (; #foN < len; #foN++) { let x = arr[#foN]; BODY } }
+  //
+  // `x` is a by-value copy (i32), so writing it does not change the array —
+  // identical to `for..of` over numbers in real TS. Only a fixed-size array may
+  // be iterated; the loop variable must be a single `let`/`const` identifier
+  // (no destructuring), and `await`/index forms are rejected.
+  forOfStmt(node, label) {
+    if (!this.scope) throw this.err(node, "`for` outside a function");
+    if (node.awaitModifier) {
+      throw this.err(node, "`for await` is not supported");
+    }
+    // The iterable must be a bare array name.
+    if (!ts.isIdentifier(node.expression)) {
+      throw this.err(node.expression, "`for..of` may only iterate a fixed-size array by name, e.g. for (const x of board)");
+    }
+    const arrName = node.expression.text;
+    const arr = this.arrays.get(arrName);
+    if (!arr) {
+      if (this.globalIndex.has(arrName) || this.consts.has(arrName)) {
+        throw this.err(node.expression, `'${arrName}' is not an array`);
+      }
+      throw this.err(node.expression, `unknown array '${arrName}'`);
+    }
+
+    // The loop variable: a single `let`/`const` plain identifier.
+    const init = node.initializer;
+    if (!ts.isVariableDeclarationList(init) || init.declarations.length !== 1) {
+      throw this.err(node.initializer, "`for..of` needs a single `let`/`const` loop variable, e.g. for (const x of board)");
+    }
+    const flags = init.flags;
+    const elemIsConst = (flags & ts.NodeFlags.Const) !== 0;
+    if (!(flags & ts.NodeFlags.Let) && !elemIsConst) {
+      throw this.err(node.initializer, "`for..of` loop variable must be `let` or `const`");
+    }
+    const decl = init.declarations[0];
+    if (!ts.isIdentifier(decl.name)) {
+      throw this.err(decl.name, "`for..of` loop variable must be a plain identifier (no destructuring)");
+    }
+    if (decl.type && !isI32Type(decl.type)) {
+      throw this.err(decl, "`for..of` loop variable must be typed i32 (or untyped)");
+    }
+    const elemName = decl.name.text;
+
+    // Synthetic index slot. `#` can't appear in a user identifier, so it never
+    // collides with a user local (declareLocal's duplicate check is still safe).
+    const idxSlot = this.declareLocal(node, `#fo${this.scope.count}`);
+    const pre = { kind: "local-store", slot: idxSlot, expr: { kind: "num", v: 0 } };
+
+    const cond = {
+      kind: "binop",
+      op: "LT",
+      left: { kind: "local-load", slot: idxSlot },
+      right: { kind: "num", v: arr.len },
+    };
+    const update = {
+      kind: "local-store",
+      slot: idxSlot,
+      expr: { kind: "binop", op: "ADD", left: { kind: "local-load", slot: idxSlot }, right: { kind: "num", v: 1 } },
+    };
+
+    // Bind the element value at the top of the body: `let/const x = arr[#foN];`.
+    const elemSlot = this.declareLocal(decl, elemName);
+    if (elemIsConst) this.scope.consts.add(elemName);
+    const bindElem = {
+      kind: "local-store",
+      slot: elemSlot,
+      expr: { kind: "index", base: arr.base, len: arr.len, index: { kind: "local-load", slot: idxSlot } },
+    };
+
+    const userBody = this.stmt(node.statement);
+    const body = { kind: "block", stmts: [bindElem, userBody] };
+    const forNode = { kind: "for", cond, update, body, label };
+    return { kind: "block", stmts: [pre, forNode] };
   }
 
   // Lower a for-loop update/initializer expression to an IR statement. Accepts
@@ -792,6 +954,9 @@ class Builder {
     const name = target.text;
     const slot = this.localSlot(name);
     if (slot !== undefined) {
+      if (this.isConstLocal(name)) {
+        throw this.err(target, `cannot modify const local '${name}'`);
+      }
       return {
         kind: "local-store",
         slot,
@@ -863,6 +1028,9 @@ class Builder {
     // Local (frame slot) takes precedence over a same-named global.
     const slot = this.localSlot(name);
     if (slot !== undefined) {
+      if (this.isConstLocal(name)) {
+        throw this.err(e.left, `cannot assign to const local '${name}'`);
+      }
       let expr = this.expr(e.right);
       if (compound) {
         expr = { kind: "binop", op: compound, left: { kind: "local-load", slot }, right: expr };
@@ -891,6 +1059,11 @@ class Builder {
   // Look up a local/param slot in the active scope, or undefined if none.
   localSlot(name) {
     return this.scope ? this.scope.names.get(name) : undefined;
+  }
+
+  // Is `name` a `const` local in the active scope (so reassignment is illegal)?
+  isConstLocal(name) {
+    return !!(this.scope && this.scope.consts && this.scope.consts.has(name));
   }
 
   // Resolve `arr[i]` or `grid[r][c]` (any rank) to { base, len, index }, where
@@ -949,25 +1122,59 @@ class Builder {
     return { kind: "if", cond, then, els };
   }
 
-  whileStmt(node) {
+  whileStmt(node, label) {
     const cond = this.expr(node.expression);
     const body = this.stmt(node.statement);
-    return { kind: "while", cond, body };
+    return { kind: "while", cond, body, label };
   }
 
   // `do { body } while (cond);` — runs the body once, then repeats while cond is
   // nonzero. A dedicated IR node (not desugared to `while`) so break/continue
   // get the right targets: break -> after the loop, continue -> the cond test.
-  doWhileStmt(node) {
+  doWhileStmt(node, label) {
     const body = this.stmt(node.statement);
     const cond = this.expr(node.expression);
-    return { kind: "dowhile", cond, body };
+    return { kind: "dowhile", cond, body, label };
+  }
+
+  // `L: <loop>` — a labeled loop, so a `break L;`/`continue L;` anywhere inside
+  // can target THIS loop (not just the innermost one). Only loops may be
+  // labeled in this subset — a label on any other statement is rejected, since
+  // `break L` to a non-loop block is the one JS form we don't lower. The label
+  // is attached to the loop's IR node and matched by the codegen loop stack.
+  labeledStmt(node) {
+    const label = node.label.text;
+    const inner = node.statement;
+    if (ts.isWhileStatement(inner)) return this.whileStmt(inner, label);
+    if (ts.isDoStatement(inner)) return this.doWhileStmt(inner, label);
+    if (ts.isForStatement(inner)) return this.forStmt(inner, label);
+    if (ts.isForOfStatement(inner)) return this.forOfStmt(inner, label);
+    throw this.err(
+      node,
+      `label '${label}:' may only be placed on a loop (for/for-of/while/do-while); a label on any other statement is not supported`
+    );
   }
 
   // --- expressions ---
 
   expr(node) {
     if (ts.isParenthesizedExpression(node)) return this.expr(node.expression);
+
+    // Type assertions `e as i32`, `e satisfies i32`, and the legacy `<i32>e`
+    // are erased: the subset is i32-only, so an assertion carries no runtime
+    // meaning. Accepting (and ignoring) them lets `.ts2` be written the way real
+    // TypeScript often is — e.g. `(a & 0xFF) as i32` — without a compile error.
+    if (
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isTypeAssertionExpression(node)
+    ) {
+      return this.expr(node.expression);
+    }
+    // `e!` non-null assertion is likewise erased (no null/undefined in i32).
+    if (ts.isNonNullExpression(node)) {
+      return this.expr(node.expression);
+    }
 
     if (ts.isNumericLiteral(node)) {
       return { kind: "num", v: this.intLiteral(node) };
@@ -1118,6 +1325,46 @@ class Builder {
       };
     }
 
+    // Built-in pure helpers that lower to existing IR (no new VM op, no call
+    // frame). Each is a macro over min/max/compare, so its argument(s) may be
+    // evaluated more than once — a function call there could run twice (or run
+    // at all when it shouldn't), so reject a call-bearing argument, exactly as
+    // the branch-free `?:` does. All operands in this subset are otherwise pure.
+    if (fn === "abs" || fn === "sign" || fn === "clamp") {
+      const want = fn === "clamp" ? 3 : 1;
+      if (node.arguments.length !== want) {
+        throw this.err(node, `${fn}() takes exactly ${want} argument${want === 1 ? "" : "s"}`);
+      }
+      const args = node.arguments.map((a) => this.expr(a));
+      if (args.some(containsCall)) {
+        throw this.err(
+          node,
+          `a function call may not appear in a ${fn}() argument (it is a pure macro and may evaluate its argument more than once); assign it to a local first`
+        );
+      }
+      if (fn === "abs") {
+        // |x| = max(x, -x)
+        return { kind: "binop", op: "MAX", left: args[0], right: { kind: "neg", expr: args[0] } };
+      }
+      if (fn === "sign") {
+        // sign(x) = (x > 0) - (x < 0)  -> -1 / 0 / 1
+        const zero = { kind: "num", v: 0 };
+        return {
+          kind: "binop",
+          op: "SUB",
+          left: { kind: "binop", op: "GT", left: args[0], right: zero },
+          right: { kind: "binop", op: "LT", left: args[0], right: zero },
+        };
+      }
+      // clamp(x, lo, hi) = min(max(x, lo), hi)
+      return {
+        kind: "binop",
+        op: "MIN",
+        left: { kind: "binop", op: "MAX", left: args[0], right: args[1] },
+        right: args[2],
+      };
+    }
+
     // User-defined function call -> a real CALL frame.
     const sig = this.sigs.get(fn);
     if (!sig) {
@@ -1215,6 +1462,10 @@ function switchEscapingJump(node) {
   if (!node || typeof node !== "object") return null;
   const k = node.kind;
   if (k === ts.SyntaxKind.BreakStatement || k === ts.SyntaxKind.ContinueStatement) {
+    // A LABELED break/continue targets a named enclosing loop, not this switch,
+    // and lowers correctly (the codegen loop stack resolves the label). Only an
+    // UNLABELED break/continue is the ambiguous switch-escaping jump we reject.
+    if (node.label) return null;
     return node;
   }
   // A nested loop or switch captures any break/continue inside it; do not
