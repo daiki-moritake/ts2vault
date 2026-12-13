@@ -11,6 +11,10 @@
 // are kept in 1/256-pixel FIXED POINT so the ball moves smoothly at sub-pixel
 // speeds (there are no floats in the subset — i32 only). `>> 8` (an arithmetic
 // right shift, M10) converts fixed point back to a screen pixel.
+//
+// Language features on show: const folding + bit ops + else-if (M10); 2-D
+// arrays + break/continue + for-loops (M11); and the Over enum, `++`/`--`
+// increments, and `+=` compound assignment (M13).
 
 // --- field / object geometry, as named compile-time constants (M10) ------
 // `const` values are folded at compile time and inlined at every use — they
@@ -44,6 +48,15 @@ const C_WHITE: i32 = 0xFFFFFFFF;
 const C_PADDLE: i32 = 0xE2E8F0FF;
 const C_HUD: i32 = 0x94A3B8FF;
 
+// Game outcome as an enum (M13): named states instead of magic 0/1/2. Enum
+// members fold to i32 at compile time and take no runtime slot, exactly like
+// `const`. `over` below holds one of these.
+enum Over {
+  Playing,   // 0
+  Win,       // 1
+  Lose,      // 2
+}
+
 // --- state slots (the ONLY thing the host sees, over linear memory) ------
 
 let ballX: i32;   // fixed point (pixels * 256)
@@ -54,7 +67,7 @@ let paddleX: i32; // left edge, screen pixels
 let score: i32;
 let lives: i32;
 let live: i32;    // bricks still standing
-let over: i32;    // 0 = playing, 1 = cleared (win), 2 = out of lives
+let over: i32;    // one of Over.Playing / Over.Win / Over.Lose (M13 enum)
 
 // Host input slots (set by React from the keyboard each frame):
 let moveL: i32;   // 1 while the left key is held
@@ -99,8 +112,8 @@ export function tick(): void {
   // the docked ball are set up here, inside the VM, so the whole game state
   // originates from logic the browser never sees.
   if (started == 0) {
-    for (let br: i32 = 0; br < ROWS; br = br + 1) {
-      for (let bc: i32 = 0; bc < COLS; bc = bc + 1) {
+    for (let br: i32 = 0; br < ROWS; br++) {        // M13 ++ in the for-update
+      for (let bc: i32 = 0; bc < COLS; bc++) {
         bricks[br][bc] = 1;
       }
     }
@@ -108,7 +121,7 @@ export function tick(): void {
     if (lives <= 0) { lives = 3; }
     paddleX = (W - PADDLE_W) / 2;
     dock();           // void helper, called as a statement (M10)
-    over = 0;
+    over = Over.Playing;
     score = 0;
     started = 1;
   }
@@ -125,7 +138,7 @@ export function tick(): void {
   if (docked != 0) {
     ballX = (paddleX + 22) << FP;
     ballY = 158 << FP;
-    if (serve != 0 && over == 0) {
+    if (serve != 0 && over == Over.Playing) {
       docked = 0;
       ballVX = 180;
       ballVY = 0 - 300;
@@ -134,7 +147,7 @@ export function tick(): void {
   serve = 0; // consume the pulse
 
   // ---- physics: integrate + reflect (only while playing & launched) ----
-  if (over == 0 && docked == 0) {
+  if (over == Over.Playing && docked == 0) {
     ballX = ballX + ballVX;
     ballY = ballY + ballVY;
 
@@ -174,16 +187,16 @@ export function tick(): void {
     // Nested loops over bricks[row][col] with `continue` (skip broken cells)
     // and `break` out of both loops via a `struck` guard (M11).
     let struck: i32 = 0;
-    for (let row: i32 = 0; row < ROWS; row = row + 1) {
+    for (let row: i32 = 0; row < ROWS; row++) {
       if (struck != 0) { break; }
-      for (let col: i32 = 0; col < COLS; col = col + 1) {
+      for (let col: i32 = 0; col < COLS; col++) {
         if (bricks[row][col] == 0) { continue; }   // already broken
         let bxp: i32 = BRICK_X0 + col * (BRICK_W + BRICK_GAP);
         let byp: i32 = BRICK_TOP + row * (BRICK_H + BRICK_GAP);
         if (hit(px, py, bxp, byp, BRICK_W, BRICK_H) != 0) {
           bricks[row][col] = 0;
-          live = live - 1;
-          score = score + 10;
+          live--;              // M13 decrement
+          score += 10;         // compound assignment
           struck = 1;
           ballVY = 0 - ballVY;   // reflect vertically
           break;                  // one brick per frame
@@ -193,9 +206,9 @@ export function tick(): void {
 
     // fell past the bottom: lose a life, re-dock (or game over)
     if (py > H) {
-      lives = lives - 1;
+      lives--;           // M13 decrement
       if (lives <= 0) {
-        over = 2;
+        over = Over.Lose;
       } else {
         dock();         // re-dock the ball for the next serve (M10 void call)
       }
@@ -203,7 +216,7 @@ export function tick(): void {
 
     // cleared every brick: win
     if (live <= 0) {
-      over = 1;
+      over = Over.Win;
     }
   }
 
@@ -212,12 +225,12 @@ export function tick(): void {
 
   // bricks: nested 2-D loop (M11). Per-row tint via else-if (M10); the 4th row
   // falls through to C_PLAYER.
-  for (let r: i32 = 0; r < ROWS; r = r + 1) {
+  for (let r: i32 = 0; r < ROWS; r++) {
     let color: i32 = C_PLAYER;
     if (r == 0) { color = C_RED; }
     else if (r == 1) { color = C_AMBER; }
     else if (r == 2) { color = C_GREEN; }
-    for (let c: i32 = 0; c < COLS; c = c + 1) {
+    for (let c: i32 = 0; c < COLS; c++) {
       if (bricks[r][c] == 0) { continue; }  // skip broken cells
       rect(BRICK_X0 + c * (BRICK_W + BRICK_GAP),
            BRICK_TOP + r * (BRICK_H + BRICK_GAP),
@@ -233,14 +246,14 @@ export function tick(): void {
 
   // HUD: score (top-left) and lives as pips (top-right)
   number(6, 4, score, C_HUD);
-  for (let k: i32 = 0; k < lives; k = k + 1) {
+  for (let k: i32 = 0; k < lives; k++) {
     rect(W - 20 - k * 8, 5, 5, 5, C_GREEN);
   }
 
-  // outcome banner — else-if (M10)
-  if (over == 1) {
+  // outcome banner — else-if (M10) over the Over enum (M13)
+  if (over == Over.Win) {
     rect(0, H / 2 - 4, W, 10, C_GREEN); // win: green strip
-  } else if (over == 2) {
+  } else if (over == Over.Lose) {
     rect(0, H / 2 - 4, W, 10, C_RED);   // lose: red strip
   }
 }

@@ -198,6 +198,23 @@ export function generate(program) {
         instrs.push({ label: endLabel });
         break;
       }
+      case "dowhile": {
+        // top: body; cont: cond; JNZ top; end:
+        // The body runs once before the first test. continue -> the cond test
+        // (so a `continue` still re-evaluates the guard); break -> end.
+        const topLabel = freshLabel("dtop");
+        const contLabel = freshLabel("dcont");
+        const endLabel = freshLabel("dend");
+        instrs.push({ label: topLabel });
+        loops.push({ brk: endLabel, cont: contLabel });
+        emitStmt(node.body);
+        loops.pop();
+        instrs.push({ label: contLabel });
+        emitExpr(instrs, node.cond);
+        instrs.push({ op: "JNZ", label: topLabel });
+        instrs.push({ label: endLabel });
+        break;
+      }
       case "for": {
         // top: cond; JZ end; body; upd: update; JMP top; end:
         // continue jumps to `upd` so the update always runs before re-testing.
