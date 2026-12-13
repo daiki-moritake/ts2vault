@@ -846,3 +846,117 @@ test("2-D array row-major indexing runs in the real VM (both codegens)", async (
     assert.equal(m.get("grid[6]"), 12, `grid[1][2]==grid[6] (flatten=${flatten})`);
   }
 });
+
+// --- M13: inc/dec, do-while, ~ (bitwise NOT), char literals, enum groups ----
+
+test("increment/decrement statements run in the real VM (both codegens)", async () => {
+  const src = `
+    let n: i32;
+    let a: i32[3];
+    export function tick(): void {
+      n++;        // n += 1
+      ++n;        // n += 1
+      n--;        // n -= 1
+      a[0]++;     // array element inc
+      a[1]--;     // array element dec
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("n", 10);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("n"), 11, `n: +1 +1 -1 (flatten=${flatten})`);
+    assert.equal(m.get("a[0]"), 1, `a[0]++ (flatten=${flatten})`);
+    assert.equal(m.get("a[1]"), -1, `a[1]-- (flatten=${flatten})`);
+  }
+});
+
+test("do-while runs the body once even when the guard is false (both codegens)", async () => {
+  const src = `
+    let count: i32;
+    let iters: i32;
+    export function tick(): void {
+      iters = 0;
+      // Guard is immediately false, but a do-while still runs the body once.
+      do {
+        count = count + 1;
+        iters = iters + 1;
+      } while (iters < 0);
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("count"), 1, `body ran exactly once (flatten=${flatten})`);
+  }
+});
+
+test("do-while loops with break/continue, in the real VM (both codegens)", async () => {
+  // Sum i for i in 1..=10 but skip multiples of 3 and stop once sum would pass 30.
+  const src = `
+    let sum: i32;
+    export function tick(): void {
+      let i: i32 = 0;
+      sum = 0;
+      do {
+        i = i + 1;
+        if (i % 3 == 0) { continue; }  // skip 3,6,9
+        if (sum + i > 30) { break; }
+        sum = sum + i;
+      } while (i < 10);
+    }
+  `;
+  // 1+2+4+5+7+8 = 27; next non-skipped is 10 -> 27+10=37 > 30 -> break. sum=27.
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("sum"), 27, `do-while break/continue (flatten=${flatten})`);
+  }
+});
+
+test("bitwise NOT ~x matches JS semantics in the real VM (both codegens)", async () => {
+  const src = `
+    let x: i32;
+    let y: i32;
+    export function tick(): void { y = ~x; }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    for (const xv of [0, 1, -1, 255, -256, 0x7fffffff, -2147483648]) {
+      m.set("x", xv);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("y"), ~xv | 0, `~${xv} (flatten=${flatten})`);
+    }
+  }
+});
+
+test("char literals and enum members fold to their i32 values in the VM (both codegens)", async () => {
+  const src = `
+    enum Tile { Empty, Wall = 10, Goal }   // 0, 10, 11
+    let kind: i32;
+    let glyph: i32;
+    let goal: i32;
+    export function tick(): void {
+      kind = Tile.Wall;      // 10
+      glyph = 'A';           // 65
+      goal = Tile.Goal;      // 11 (auto-increment after 10)
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("kind"), 10, `Tile.Wall (flatten=${flatten})`);
+    assert.equal(m.get("glyph"), 65, `'A' (flatten=${flatten})`);
+    assert.equal(m.get("goal"), 11, `Tile.Goal auto-inc (flatten=${flatten})`);
+  }
+});

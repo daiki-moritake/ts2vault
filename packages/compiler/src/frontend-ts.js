@@ -152,6 +152,9 @@ class Builder {
     // with `const`, initialized by a constant expression over literals and
     // earlier consts.
     this.consts = new Map();
+    // Top-level enums: name -> Map(member -> i32). Members fold like consts; an
+    // `E.Member` access resolves to its value (no runtime slot, no object).
+    this.enums = new Map();
     this.stmts = []; // tick() body
     this.tickLocals = 0; // local slot count used by tick()
     this.tickSeen = false;
@@ -170,6 +173,12 @@ class Builder {
   }
 
   run() {
+    // Pass -1: collect top-level `enum` declarations first, so a `const`
+    // initializer or a `case` label may reference an enum member. Enum members
+    // are compile-time i32 values (inlined at use), not runtime slots.
+    for (const st of this.sf.statements) {
+      if (ts.isEnumDeclaration(st)) this.collectEnum(st);
+    }
     // Pass 0: collect top-level `const` declarations, in source order, so a
     // const initializer may reference earlier consts. Consts are compile-time
     // values (inlined at use), not runtime slots.
@@ -192,6 +201,7 @@ class Builder {
     // Pass 3: find and walk every function body, then the single tick().
     for (const st of this.sf.statements) {
       if (ts.isVariableStatement(st)) continue; // handled
+      if (ts.isEnumDeclaration(st)) continue; // handled in Pass -1
       if (ts.isFunctionDeclaration(st)) {
         if (st.name && st.name.text === "tick") this.collectTick(st);
         else this.collectFunction(st);
@@ -200,7 +210,7 @@ class Builder {
       if (st.kind === ts.SyntaxKind.EndOfFileToken) continue;
       throw this.err(
         st,
-        "only `let <name>: i32;` state declarations, `function name(...)` definitions, and one `tick()` are allowed at the top level"
+        "only `let <name>: i32;` state declarations, `const`/`enum` definitions, `function name(...)` definitions, and one `tick()` are allowed at the top level"
       );
     }
     if (!this.tickSeen) {
@@ -305,6 +315,73 @@ class Builder {
     }
   }
 
+  // `enum Name { A, B = 5, C }` — an enum-like group of named i32 constants.
+  // Auto-increment like TS: an unvalued member is the previous value + 1 (first
+  // defaults to 0); an explicit `= <constexpr>` sets it (and subsequent
+  // auto-increments continue from there). String-valued or computed-at-runtime
+  // members are not supported. Members are referenced as `Name.Member` and fold
+  // to their i32 value (no runtime slot). The enum name occupies no slot either.
+  collectEnum(node) {
+    if (node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.ConstKeyword)) {
+      // `const enum` is fine too; we treat all enums as compile-time anyway.
+    }
+    if (!node.name || !ts.isIdentifier(node.name)) {
+      throw this.err(node, "enum must have a plain identifier name");
+    }
+    const name = node.name.text;
+    if (this.enums.has(name)) throw this.err(node, `duplicate enum '${name}'`);
+    if (this.consts.has(name) || this.globalIndex.has(name) || this.arrays.has(name)) {
+      throw this.err(node, `'${name}' is already declared`);
+    }
+    const members = new Map();
+    let nextAuto = 0;
+    for (const m of node.members) {
+      if (!ts.isIdentifier(m.name)) {
+        throw this.err(m, "enum member name must be a plain identifier");
+      }
+      const mName = m.name.text;
+      if (members.has(mName)) {
+        throw this.err(m, `duplicate enum member '${name}.${mName}'`);
+      }
+      let value;
+      if (m.initializer) {
+        value = this.evalConstInEnum(m.initializer, members) | 0;
+      } else {
+        value = nextAuto | 0;
+      }
+      members.set(mName, value);
+      nextAuto = (value + 1) | 0;
+    }
+    this.enums.set(name, members);
+  }
+
+  // Fold an enum member's initializer. Same as evalConst but an earlier member
+  // of THIS enum (referenced bare, e.g. `A` or via arithmetic `A + 1`) resolves
+  // to its already-assigned value.
+  evalConstInEnum(node, members) {
+    if (ts.isIdentifier(node) && members.has(node.text)) {
+      return members.get(node.text);
+    }
+    if (ts.isParenthesizedExpression(node)) {
+      return this.evalConstInEnum(node.expression, members);
+    }
+    if (ts.isPrefixUnaryExpression(node)) {
+      const v = this.evalConstInEnum(node.operand, members);
+      if (node.operator === ts.SyntaxKind.MinusToken) return (-v) | 0;
+      if (node.operator === ts.SyntaxKind.TildeToken) return (~v) | 0;
+      if (node.operator === ts.SyntaxKind.ExclamationToken) return v === 0 ? 1 : 0;
+      throw this.err(node, "unsupported unary operator in an enum initializer");
+    }
+    if (ts.isBinaryExpression(node)) {
+      const a = this.evalConstInEnum(node.left, members);
+      const b = this.evalConstInEnum(node.right, members);
+      return foldBinary(node.operatorToken.kind, a, b, (msg) => this.err(node, msg));
+    }
+    // Fall back to the general constant folder (literals, char literals, other
+    // consts/enum members, min/max).
+    return this.evalConst(node);
+  }
+
   // Fold a constant expression to a 32-bit integer at compile time. Supports
   // the same operators as the runtime, over integer literals, earlier consts,
   // parentheses, unary -/!, and the built-in min/max. Anything referencing a
@@ -314,15 +391,20 @@ class Builder {
     if (ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.NumericLiteral) {
       return this.intLiteral(node);
     }
+    // A char literal `'A'` folds to its code point.
+    if (ts.isStringLiteral(node)) return this.charLiteral(node);
+    // An enum member `E.M` folds to its value.
+    if (ts.isPropertyAccessExpression(node)) return this.enumMember(node);
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.evalConst(node.operand);
       if (node.operator === ts.SyntaxKind.MinusToken) return (-v) | 0;
+      if (node.operator === ts.SyntaxKind.TildeToken) return (~v) | 0;
       if (node.operator === ts.SyntaxKind.ExclamationToken) return v === 0 ? 1 : 0;
       throw this.err(node, "unsupported unary operator in a constant expression");
     }
     if (ts.isIdentifier(node)) {
       if (this.consts.has(node.text)) return this.consts.get(node.text);
-      throw this.err(node, `'${node.text}' is not a constant (only literals and earlier consts are allowed here)`);
+      throw this.err(node, `'${node.text}' is not a constant (only literals, char literals, enum members, and earlier consts are allowed here)`);
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const fn = node.expression.text;
@@ -338,7 +420,7 @@ class Builder {
       const b = this.evalConst(node.right);
       return foldBinary(node.operatorToken.kind, a, b, (m) => this.err(node, m));
     }
-    throw this.err(node, "constant initializer must be a constant expression (literals, consts, +-*/% & | ^ << >> >>>, comparisons, min/max)");
+    throw this.err(node, "constant initializer must be a constant expression (literals, char literals, enum members, consts, ~ +-*/% & | ^ << >> >>>, comparisons, min/max)");
   }
 
   collectState(vs) {
@@ -449,6 +531,7 @@ class Builder {
     if (ts.isExpressionStatement(node)) return this.exprStmt(node);
     if (ts.isIfStatement(node)) return this.ifStmt(node);
     if (ts.isWhileStatement(node)) return this.whileStmt(node);
+    if (ts.isDoStatement(node)) return this.doWhileStmt(node);
     if (ts.isForStatement(node)) return this.forStmt(node);
     if (ts.isSwitchStatement(node)) return this.switchStmt(node);
     if (ts.isReturnStatement(node)) return this.returnStmt(node);
@@ -460,7 +543,7 @@ class Builder {
     }
     throw this.err(
       node,
-      "only assignments, local `let` decls, draw calls, `if`/`else`, `while`, `for`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body"
+      "only assignments, local `let` decls, draw calls, `if`/`else`, `while`, `do`/`while`, `for`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body"
     );
   }
 
@@ -636,15 +719,29 @@ class Builder {
       ? this.expr(node.condition)
       : { kind: "num", v: 1 }; // `for(;;)` -> for(;1;), bounded by STEP_LIMIT
     const update = node.incrementor
-      ? this.assignFromExpr(node.incrementor, node)
+      ? this.updateExpr(node.incrementor, node)
       : null;
     const body = this.stmt(node.statement);
     const forNode = { kind: "for", cond, update, body };
     return pre.length ? { kind: "block", stmts: [...pre, forNode] } : forNode;
   }
 
+  // Lower a for-loop update/initializer expression to an IR statement. Accepts
+  // `i++`/`i--`/`++i`/`--i` (M13) as well as plain/compound assignments.
+  updateExpr(e, errNode) {
+    if (ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) {
+      const isInc = e.operator === ts.SyntaxKind.PlusPlusToken;
+      const isDec = e.operator === ts.SyntaxKind.MinusMinusToken;
+      if (isInc || isDec) {
+        return this.incDecStmt(e.operand, isInc ? "ADD" : "SUB", e);
+      }
+    }
+    return this.assignFromExpr(e, errNode);
+  }
+
   // An expression statement is a draw-intrinsic call, a user-function call used
-  // for its side effects (the result, if any, is dropped), or an assignment.
+  // for its side effects (the result, if any, is dropped), an increment/
+  // decrement, or an assignment.
   exprStmt(node) {
     const e = node.expression;
     if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
@@ -661,7 +758,58 @@ class Builder {
         return { kind: "call-stmt", call: this.call(e, { asStatement: true }) };
       }
     }
+    // `i++` / `++i` / `i-- ` / `--i` as a statement. Pre- and post-forms are
+    // identical when the result is discarded (which it always is at statement
+    // level), so both desugar to `i = i + 1` / `i = i - 1`.
+    if (ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) {
+      const isInc = e.operator === ts.SyntaxKind.PlusPlusToken;
+      const isDec = e.operator === ts.SyntaxKind.MinusMinusToken;
+      if (isInc || isDec) {
+        return this.incDecStmt(e.operand, isInc ? "ADD" : "SUB", e);
+      }
+    }
     return this.assign(node);
+  }
+
+  // Lower `target++`/`target--` (as a statement) to `target = target (+/-) 1`.
+  // `target` is a local, a state slot, or an array element — the same set of
+  // assignable lvalues `assignFromExpr` handles.
+  incDecStmt(target, op, errNode) {
+    const one = { kind: "num", v: 1 };
+    if (ts.isElementAccessExpression(target)) {
+      const { base, len, index } = this.indexAccess(target);
+      return {
+        kind: "store-index",
+        base,
+        len,
+        index,
+        expr: { kind: "binop", op, left: { kind: "index", base, len, index }, right: one },
+      };
+    }
+    if (!ts.isIdentifier(target)) {
+      throw this.err(errNode, "`++`/`--` target must be a variable or array element");
+    }
+    const name = target.text;
+    const slot = this.localSlot(name);
+    if (slot !== undefined) {
+      return {
+        kind: "local-store",
+        slot,
+        expr: { kind: "binop", op, left: { kind: "local-load", slot }, right: one },
+      };
+    }
+    if (this.consts.has(name)) throw this.err(target, `cannot modify const '${name}'`);
+    if (this.enums.has(name)) throw this.err(target, `cannot modify enum '${name}'`);
+    if (this.arrays.has(name)) {
+      throw this.err(target, `cannot modify whole array '${name}'; use ${name}[i]++`);
+    }
+    const g = this.globalIndex.get(name);
+    if (g === undefined) throw this.err(target, `'${name}' is not a variable`);
+    return {
+      kind: "assign",
+      g,
+      expr: { kind: "binop", op, left: { kind: "load", g }, right: one },
+    };
   }
 
   drawCall(stmtNode, call) {
@@ -807,6 +955,15 @@ class Builder {
     return { kind: "while", cond, body };
   }
 
+  // `do { body } while (cond);` — runs the body once, then repeats while cond is
+  // nonzero. A dedicated IR node (not desugared to `while`) so break/continue
+  // get the right targets: break -> after the loop, continue -> the cond test.
+  doWhileStmt(node) {
+    const body = this.stmt(node.statement);
+    const cond = this.expr(node.expression);
+    return { kind: "dowhile", cond, body };
+  }
+
   // --- expressions ---
 
   expr(node) {
@@ -814,6 +971,18 @@ class Builder {
 
     if (ts.isNumericLiteral(node)) {
       return { kind: "num", v: this.intLiteral(node) };
+    }
+
+    // A single-character string literal is a char literal: its i32 is the
+    // character's code point (e.g. 'A' -> 65). Handy for tile ids / glyphs.
+    if (ts.isStringLiteral(node)) {
+      return { kind: "num", v: this.charLiteral(node) };
+    }
+
+    // Enum member reference `E.Member` -> the folded const value. Only enum
+    // members are valid property accesses in this subset (there are no objects).
+    if (ts.isPropertyAccessExpression(node)) {
+      return { kind: "num", v: this.enumMember(node) };
     }
 
     if (ts.isIdentifier(node)) {
@@ -850,7 +1019,37 @@ class Builder {
       if (node.operator === ts.SyntaxKind.ExclamationToken) {
         return { kind: "not", expr: this.expr(node.operand) };
       }
-      throw this.err(node, "unsupported unary operator (only -, +, ! )");
+      if (node.operator === ts.SyntaxKind.TildeToken) {
+        // Bitwise NOT. For 32-bit ints `~x === -x - 1`, so we lower to existing
+        // IR (no new VM op): SUB(NEG(x), 1).
+        return {
+          kind: "binop",
+          op: "SUB",
+          left: { kind: "neg", expr: this.expr(node.operand) },
+          right: { kind: "num", v: 1 },
+        };
+      }
+      // `++x` / `--x` are not expressions here (no value-producing side effects);
+      // they are supported only as statements (see exprStmt). Give a targeted hint.
+      if (
+        node.operator === ts.SyntaxKind.PlusPlusToken ||
+        node.operator === ts.SyntaxKind.MinusMinusToken
+      ) {
+        throw this.err(
+          node,
+          "`++`/`--` may only be used as a statement (e.g. `i++;`), not inside an expression"
+        );
+      }
+      throw this.err(node, "unsupported unary operator (only -, +, !, ~)");
+    }
+
+    // A postfix `i++`/`i--` as an expression value is not supported (only as a
+    // statement). Give the same targeted hint as the prefix form.
+    if (ts.isPostfixUnaryExpression(node)) {
+      throw this.err(
+        node,
+        "`++`/`--` may only be used as a statement (e.g. `i++;`), not inside an expression"
+      );
     }
 
     if (ts.isCallExpression(node)) return this.call(node);
@@ -956,6 +1155,45 @@ class Builder {
       throw this.err(node, `integer literal out of 32-bit range: ${text}`);
     }
     return n | 0;
+  }
+
+  // A char literal `'A'` -> the code point of its single character (65). Must be
+  // exactly one UTF-16 code unit (the subset is ASCII/BMP; values 0..0xFFFF fit
+  // an i32). Escapes like '\n', '\t', '\0', '\\', '\'' are honored via `node.text`
+  // (TS already unescapes it). An empty or multi-char string is an error.
+  charLiteral(node) {
+    const s = node.text; // already unescaped by the TS parser
+    if (s.length !== 1) {
+      throw this.err(
+        node,
+        `a string literal is only valid as a char literal of exactly one character (got ${JSON.stringify(
+          s
+        )}); multi-character and empty strings are not supported`
+      );
+    }
+    return s.charCodeAt(0) | 0;
+  }
+
+  // Resolve an enum member access `E.Member` to its folded i32 value. Both `E`
+  // and `E.Member` must be known from a top-level `enum E { ... }` collected by
+  // collectEnum. This is the ONLY property access the subset allows.
+  enumMember(node) {
+    if (!ts.isIdentifier(node.expression) || !ts.isIdentifier(node.name)) {
+      throw this.err(node, "only enum member access `Enum.Member` is supported");
+    }
+    const enumName = node.expression.text;
+    const members = this.enums.get(enumName);
+    if (!members) {
+      throw this.err(
+        node.expression,
+        `unknown enum '${enumName}' (member access is only allowed on a top-level enum)`
+      );
+    }
+    const member = node.name.text;
+    if (!members.has(member)) {
+      throw this.err(node.name, `enum '${enumName}' has no member '${member}'`);
+    }
+    return members.get(member);
   }
 }
 

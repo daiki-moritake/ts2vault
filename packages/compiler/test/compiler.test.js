@@ -296,6 +296,76 @@ test("const: duplicate const is rejected", () => {
   );
 });
 
+// --- M13 ---
+
+test("M13: a multi-character string literal is rejected", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = 'AB'; }`),
+    /one character/
+  );
+});
+
+test("M13: a char literal folds in a const expression", () => {
+  assert.doesNotThrow(() =>
+    compile(`const NL: i32 = '\\n';\nlet x: i32;\nexport function tick(): void { x = NL + 'A'; }`)
+  );
+});
+
+test("M13: an unknown enum member is rejected", () => {
+  assert.throws(
+    () => compile(`enum E { A, B }\nlet x: i32;\nexport function tick(): void { x = E.Z; }`),
+    /no member/
+  );
+});
+
+test("M13: a duplicate enum is rejected", () => {
+  assert.throws(
+    () => compile(`enum E { A }\nenum E { B }\nexport function tick(): void {}`),
+    /duplicate enum/
+  );
+});
+
+test("M13: assigning to an enum name is rejected", () => {
+  assert.throws(
+    () => compile(`enum E { A }\nexport function tick(): void { E = 1; }`),
+    /assignment to undeclared|cannot|not a variable|E/
+  );
+});
+
+test("M13: `i++` used as an expression value is rejected", () => {
+  assert.throws(
+    () =>
+      compile(`let x: i32;\nlet y: i32;\nexport function tick(): void { y = x++; }`),
+    /only be used as a statement/
+  );
+});
+
+test("M13: `++` on a const is rejected", () => {
+  assert.throws(
+    () => compile(`const A: i32 = 1;\nexport function tick(): void { A++; }`),
+    /cannot modify const/
+  );
+});
+
+test("M13: do-while compiles (straight-line and flattened)", () => {
+  const src = `let x: i32;\nexport function tick(): void { do { x = x + 1; } while (x < 5); }`;
+  assert.doesNotThrow(() => compile(src, { flatten: true }));
+  assert.doesNotThrow(() => compile(src, { flatten: false }));
+});
+
+test("M13: bitwise NOT ~ folds in a const expression", () => {
+  // ~0 === -1, used as a mask; must compile and fold without a runtime slot.
+  assert.doesNotThrow(() =>
+    compile(`const MASK: i32 = ~0;\nlet x: i32;\nexport function tick(): void { x = x & MASK; }`)
+  );
+});
+
+test("M13: `++` works as a for-loop update (both codegens)", () => {
+  const src = `let s: i32;\nexport function tick(): void { s = 0; for (let i: i32 = 0; i < 4; i++) { s = s + i; } }`;
+  assert.doesNotThrow(() => compile(src, { flatten: true }));
+  assert.doesNotThrow(() => compile(src, { flatten: false }));
+});
+
 test("const: assigning to a const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nexport function tick(): void { A = 2; }`),

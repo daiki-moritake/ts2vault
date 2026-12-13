@@ -137,6 +137,18 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
         header.term = { kind: "branch", nonzero: bodyId, zero: next };
         return header.index;
       }
+      case "dowhile": {
+        // Body runs once, then a test block re-enters the body while cond holds.
+        // continue -> the test block; break -> next. The body's fallthrough goes
+        // to the test, and the test branches back to the body or out to `next`.
+        const test = newBlock();
+        loops.push({ brk: next, cont: test.index });
+        const bodyId = lowerStmt(node.body, test.index);
+        loops.pop();
+        emitExpr(test.code, node.cond);
+        test.term = { kind: "branch", nonzero: bodyId, zero: next };
+        return bodyId;
+      }
       case "for": {
         const header = newBlock();
         // The update block runs the increment then loops back to the header.
