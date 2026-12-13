@@ -736,6 +736,35 @@ test("switch/case dispatches with default, in the real VM (both codegens)", asyn
   }
 });
 
+test("switch whose cases end in `return` runs correctly in the real VM (both codegens)", async () => {
+  // A case may terminate with `return` instead of `break`; the function returns
+  // from the chosen arm. (Regression: a returning case was previously rejected
+  // at compile time.)
+  const src = `
+    let x: i32;
+    let out: i32;
+    function pick(k: i32): i32 {
+      switch (k) {
+        case 0: return 11;
+        case 1: return 22;
+        case 2: return 33;
+        default: return -1;
+      }
+    }
+    export function tick(): void { out = pick(x); }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    for (const [xv, want] of [[0, 11], [1, 22], [2, 33], [5, -1], [-9, -1]]) {
+      m.set("x", xv);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("out"), want, `pick(${xv}) flatten=${flatten}`);
+    }
+  }
+});
+
 test("break and continue control the loop, in the real VM (both codegens)", async () => {
   // Sum the even i in [0,20) but stop before any i >= 14:
   //   0 + 2 + 4 + 6 + 8 + 10 + 12 = 42

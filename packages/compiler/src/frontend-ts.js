@@ -467,14 +467,26 @@ class Builder {
   // `switch (e) { case k0: ...; break; case k1: ...; break; default: ...; }`
   // Desugars to an if/else-if chain over `e == k_i`. The case labels must be
   // constant expressions (literals/consts). Fall-through is NOT supported: each
-  // non-empty case must end in `break` (or `return`); `break` here means "end of
-  // case" and is consumed by the desugaring, so it never reaches a loop.
+  // non-empty case must end in `break` (or `return`); the trailing `break` here
+  // means "end of case" and is consumed by the desugaring, so it never reaches a
+  // loop.
+  //
+  // IMPORTANT: a `break`/`continue` that is NOT the trailing end-of-case marker
+  // (e.g. nested inside an `if` within the case, and not itself inside a loop)
+  // is ambiguous: TS semantics would exit the switch, but our desugaring has no
+  // switch target, so it would silently escape to the enclosing loop (or fail to
+  // compile outside one). We reject such a break/continue explicitly rather than
+  // mis-lower it. A break/continue inside a loop WITHIN the case is fine — it
+  // targets that loop.
   switchStmt(node) {
     // Evaluate the discriminant once into a fresh local so each comparison reads
     // the same value without re-running side effects (there are none in the
     // subset, but this keeps the lowering obviously correct and cheap).
     if (!this.scope) throw this.err(node, "`switch` outside a function");
-    const discSlot = this.declareLocal(node, `$switch${this.scope.count}`);
+    // A synthetic slot name a user `let` can never collide with: `#` is not a
+    // valid TS identifier character, so `declareLocal`'s duplicate check can
+    // never see a user local with this name.
+    const discSlot = this.declareLocal(node, `#switch${this.scope.count}`);
     const pre = { kind: "local-store", slot: discSlot, expr: this.expr(node.expression) };
 
     const clauses = node.caseBlock.clauses;
@@ -492,6 +504,23 @@ class Builder {
         }
         body.push(s);
       }
+      // Reject any break/continue inside the retained body that would target the
+      // switch (one not enclosed by its own loop/switch). Such a jump cannot be
+      // lowered correctly here — it would escape to the enclosing loop. A trailing
+      // top-level break was already stripped above; a loop-local break is allowed.
+      for (const s of body) {
+        const bad = switchEscapingJump(s);
+        if (bad) {
+          throw this.err(
+            bad,
+            `a '${bad.kind === ts.SyntaxKind.ContinueStatement ? "continue" : "break"}' inside a 'case' that is not the end-of-case marker and not inside a loop is not supported (it would escape the switch); restructure the case`
+          );
+        }
+      }
+      // Does the retained body end in a `return`? That is a valid case terminator
+      // too — a case need not end in `break` if it returns from the function.
+      const endsWithReturn =
+        body.length > 0 && ts.isReturnStatement(body[body.length - 1]);
       if (ts.isDefaultClause(cl)) {
         if (defaultStmts) throw this.err(cl, "duplicate `default` clause");
         defaultStmts = body.map((s) => this.stmt(s));
@@ -500,10 +529,10 @@ class Builder {
       // A case label must be a constant expression.
       const key = this.evalConst(cl.expression);
       const stmts = body.map((s) => this.stmt(s));
-      // An empty case (no statements, no break) is an error in this subset,
-      // because silent fall-through is not supported and would surprise.
-      if (!sawBreak && body.length > 0) {
-        throw this.err(cl, "each non-empty `case` must end with `break;` (fall-through is not supported)");
+      // A non-empty case must end in `break;` or `return` — silent fall-through
+      // is not supported and would surprise.
+      if (!sawBreak && !endsWithReturn && body.length > 0) {
+        throw this.err(cl, "each non-empty `case` must end with `break;` or `return` (fall-through is not supported)");
       }
       cases.push({ key, body: { kind: "block", stmts } });
     }
@@ -936,6 +965,42 @@ function isI32Type(typeNode) {
     ts.isIdentifier(typeNode.typeName) &&
     typeNode.typeName.text === "i32"
   );
+}
+
+// Walk a TS statement AST and return the first `break`/`continue` node that
+// would target an enclosing switch — i.e. one NOT itself nested inside a loop
+// (`for`/`while`/`do`) or an inner `switch`, which would capture it instead.
+// Returns the offending TS node, or null if none. Used by switchStmt to reject
+// a non-trailing break/continue in a case that our if/else-chain desugaring
+// cannot represent (it would otherwise escape to the enclosing loop).
+function switchEscapingJump(node) {
+  if (!node || typeof node !== "object") return null;
+  const k = node.kind;
+  if (k === ts.SyntaxKind.BreakStatement || k === ts.SyntaxKind.ContinueStatement) {
+    return node;
+  }
+  // A nested loop or switch captures any break/continue inside it; do not
+  // descend (those jumps are not ours). A `continue` can only target a loop, so
+  // strictly a nested switch captures only `break` — but the subset forbids a
+  // `continue` directly in switch-case body anyway, so stopping at either
+  // boundary is correct for the jumps we care about (switch-targeting breaks).
+  if (
+    k === ts.SyntaxKind.ForStatement ||
+    k === ts.SyntaxKind.ForOfStatement ||
+    k === ts.SyntaxKind.ForInStatement ||
+    k === ts.SyntaxKind.WhileStatement ||
+    k === ts.SyntaxKind.DoStatement ||
+    k === ts.SyntaxKind.SwitchStatement
+  ) {
+    return null;
+  }
+  let found = null;
+  ts.forEachChild(node, (child) => {
+    if (found) return;
+    const hit = switchEscapingJump(child);
+    if (hit) found = hit;
+  });
+  return found;
 }
 
 // Does an IR expression contain a user-function CALL anywhere? Used to reject

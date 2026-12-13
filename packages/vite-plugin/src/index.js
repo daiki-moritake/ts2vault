@@ -110,11 +110,25 @@ export default function ts2vault(opts = {}) {
       ? keyB >>> 0
       : parseKeyB(process.env.TS2VAULT_KEY_B);
 
-  // Resolve nonce: explicit option > env > 0 (no rotation).
-  const resolvedNonce =
-    nonce !== undefined
-      ? nonce >>> 0
-      : parseKeyB(process.env.TS2VAULT_NONCE) ?? 0;
+  // Resolve nonce: explicit option > env > 0 (no rotation). If TS2VAULT_NONCE is
+  // set but unparseable, warn loudly rather than silently shipping an unrotated
+  // (nonce=0) module — a silent downgrade would defeat the intended hardening.
+  const envNonceRaw = process.env.TS2VAULT_NONCE;
+  const envNonce = parseKeyB(envNonceRaw);
+  if (
+    nonce === undefined &&
+    envNonceRaw !== undefined &&
+    envNonceRaw !== null &&
+    String(envNonceRaw).trim() !== "" &&
+    envNonce === undefined
+  ) {
+    console.warn(
+      `[ts2vault] TS2VAULT_NONCE is set but not a valid u32 (decimal or 0x-hex): ${JSON.stringify(
+        envNonceRaw
+      )}. Ignoring it — the build will use nonce=0 (NO key rotation). Fix the value to enable per-session/per-build key rotation.`
+    );
+  }
+  const resolvedNonce = nonce !== undefined ? nonce >>> 0 : envNonce ?? 0;
 
   let root = process.cwd();
   let isBuild = false;

@@ -239,6 +239,39 @@ test("switch: a non-constant case label is rejected", () => {
   );
 });
 
+test("switch: a break nested in a case (not the end marker, not in a loop) is rejected", () => {
+  // `if (y) break;` would, under TS semantics, exit the switch; our if/else
+  // desugaring has no switch target, so we reject it rather than silently
+  // escape to an enclosing loop. (Regression: previously mis-lowered.)
+  assert.throws(
+    () =>
+      compile(
+        `let x: i32;\nlet y: i32;\nlet z: i32;\nexport function tick(): void { while (x > 0) { switch (x) { case 1: if (y) break; z = 1; break; default: break; } x = x - 1; } }`
+      ),
+    /escape the switch|not the end-of-case marker/
+  );
+});
+
+test("switch: a break inside a LOOP within a case is allowed (targets that loop)", () => {
+  // The inner `while`'s break belongs to the inner loop, not the switch, so it
+  // must NOT be rejected.
+  assert.doesNotThrow(() =>
+    compile(
+      `let x: i32;\nlet i: i32;\nexport function tick(): void { switch (x) { case 1: i = 0; while (i < 10) { i = i + 1; if (i > 3) break; } break; default: break; } }`
+    )
+  );
+});
+
+test("switch: a case ending in `return` is accepted (return is a valid terminator)", () => {
+  // Doc says a case may end in `break` OR `return`; a returning case must not be
+  // rejected by the fall-through guard. (Regression: previously rejected.)
+  assert.doesNotThrow(() =>
+    compile(
+      `let x: i32;\nexport function pick(): i32 { switch (x) { case 0: return 10; case 1: return 20; default: return 0; } }\nexport function tick(): void { x = pick(); }`
+    )
+  );
+});
+
 test("ternary: a function call in a branch is rejected", () => {
   assert.throws(
     () =>

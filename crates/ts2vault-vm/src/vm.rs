@@ -148,8 +148,10 @@ impl Module {
         })
     }
 
-    /// Unmask the code region into `out` (resized to fit). The caller runs the
-    /// interpreter against `out` and must wipe it afterward.
+    /// Unmask the code region into `out` (resized to fit). Only used by tests
+    /// now — `tick` unmasks inline into `code_scratch` and `verify_integrity`
+    /// reuses that, so nothing in the shipping path calls this.
+    #[cfg(test)]
     fn unmask_code_into(&self, out: &mut Vec<u8>) {
         out.clear();
         out.extend_from_slice(&self.code_enc);
@@ -159,24 +161,20 @@ impl Module {
     /// Recompute the digest over the live (decrypted, in-memory) module and
     /// compare it to the digest stored in the header. Returns `Err(BadDigest)`
     /// if they differ — i.e. the code or consts were patched in memory after
-    /// load. Mirrors exactly the input the parse-time check hashed: the header
-    /// integrity bytes [6..14] followed by the consts-and-code body [18..].
-    fn verify_integrity(&self) -> Result<(), Trap> {
-        let mut code = Vec::new();
-        self.unmask_code_into(&mut code);
+    /// load. `code` must be the ALREADY-UNMASKED code bytes (the caller unmasks
+    /// once into its scratch and passes it here, so this check adds no extra
+    /// unmask/allocation on a check tick). Mirrors exactly the input the
+    /// parse-time check hashed: the header integrity bytes [6..14] followed by
+    /// the consts-and-code body [18..].
+    fn verify_integrity(&self, code: &[u8]) -> Result<(), Trap> {
         let mut integrity: Vec<u8> =
             Vec::with_capacity(8 + self.consts.len() * 4 + code.len());
         integrity.extend_from_slice(&self.header_integrity);
         for c in &self.consts {
             integrity.extend_from_slice(&c.to_le_bytes());
         }
-        integrity.extend_from_slice(&code);
-        let ok = op::digest(self.layout_seed, &integrity) == self.stored_digest;
-        // Wipe the transient plaintext.
-        for b in code.iter_mut() {
-            *b = 0;
-        }
-        if !ok {
+        integrity.extend_from_slice(code);
+        if op::digest(self.layout_seed, &integrity) != self.stored_digest {
             return Err(Trap::BadDigest);
         }
         Ok(())
@@ -326,21 +324,28 @@ impl Vm {
     /// and the handler is called via a function pointer. There is no `match`
     /// on the opcode, so the emitted wasm has no opcode-keyed `br_table`.
     pub fn tick(&mut self) -> Result<(), Trap> {
-        // Runtime anti-tamper: re-verify the decrypted module's digest on the
-        // first tick and every INTEGRITY_CHECK_INTERVAL ticks thereafter. A
-        // patch to the in-memory code between ticks (e.g. via a debugger) is
-        // caught here and traps, not silently executed.
-        if self.ticks_since_check == 0 {
-            self.module.verify_integrity()?;
-            self.ticks_since_check = INTEGRITY_CHECK_INTERVAL;
-        }
-        self.ticks_since_check -= 1;
-
         // Unmask the code into the scratch for just this tick; wipe it on exit.
         // The plaintext bytecode is only resident while a tick is running.
         self.code_scratch.clear();
         self.code_scratch.extend_from_slice(&self.module.code_enc);
         crypto::xor_in_place(self.module.code_mask_seed, &mut self.code_scratch);
+
+        // Runtime anti-tamper: re-verify the decrypted module's digest on the
+        // first tick and every INTEGRITY_CHECK_INTERVAL ticks thereafter. A
+        // patch to the in-memory code between ticks (e.g. via a debugger) is
+        // caught here and traps, not silently executed. We verify against the
+        // scratch we just unmasked, so the check costs no extra unmask/alloc.
+        if self.ticks_since_check == 0 {
+            if let Err(e) = self.module.verify_integrity(&self.code_scratch) {
+                // Wipe before bailing so the plaintext never outlives the tick.
+                for b in self.code_scratch.iter_mut() {
+                    *b = 0;
+                }
+                return Err(e);
+            }
+            self.ticks_since_check = INTEGRITY_CHECK_INTERVAL;
+        }
+        self.ticks_since_check -= 1;
 
         let result = self.run_unmasked();
 
