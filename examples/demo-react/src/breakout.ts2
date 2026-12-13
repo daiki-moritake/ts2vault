@@ -13,8 +13,9 @@
 // right shift, M10) converts fixed point back to a screen pixel.
 //
 // Language features on show: const folding + bit ops + else-if (M10); 2-D
-// arrays + break/continue + for-loops (M11); and the Over enum, `++`/`--`
-// increments, and `+=` compound assignment (M13).
+// arrays + break/continue + for-loops (M11); the Over enum, `++`/`--`
+// increments, and `+=` compound assignment (M13); and labeled break and the
+// built-in clamp() (M14).
 
 // --- field / object geometry, as named compile-time constants (M10) ------
 // `const` values are folded at compile time and inlined at every use — they
@@ -82,10 +83,8 @@ let bricks: i32[4][10];
 
 // --- helpers (real VM call frames: CALL/RET, frame-local args) -----------
 
-// Clamp v into [lo, hi].
-function clamp(v: i32, lo: i32, hi: i32): i32 {
-  return min(max(v, lo), hi);
-}
+// `clamp(v, lo, hi)` is now a built-in (M14), a pure macro over min/max — no
+// user helper needed. (abs/sign are built in too.)
 
 // Axis-aligned overlap test between the ball (bx,by sized BALL_SZ) and a box
 // (x,y,w,h). Returns 1 on overlap, else 0 (branch-free via && chain).
@@ -184,22 +183,20 @@ export function tick(): void {
     }
 
     // bricks: ROWS x COLS 2-D grid. Break at most one per frame (first overlap).
-    // Nested loops over bricks[row][col] with `continue` (skip broken cells)
-    // and `break` out of both loops via a `struck` guard (M11).
-    let struck: i32 = 0;
-    for (let row: i32 = 0; row < ROWS; row++) {
-      if (struck != 0) { break; }
+    // Nested loops over bricks[row][col] with `continue` (skip broken cells);
+    // on a hit, a single labeled `break scan` (M14) leaves BOTH loops at once —
+    // cleaner than the old `struck` guard that re-checked at the top of each row.
+    scan: for (let row: i32 = 0; row < ROWS; row++) {
       for (let col: i32 = 0; col < COLS; col++) {
         if (bricks[row][col] == 0) { continue; }   // already broken
-        let bxp: i32 = BRICK_X0 + col * (BRICK_W + BRICK_GAP);
-        let byp: i32 = BRICK_TOP + row * (BRICK_H + BRICK_GAP);
+        const bxp: i32 = BRICK_X0 + col * (BRICK_W + BRICK_GAP);  // M14 local const
+        const byp: i32 = BRICK_TOP + row * (BRICK_H + BRICK_GAP);
         if (hit(px, py, bxp, byp, BRICK_W, BRICK_H) != 0) {
           bricks[row][col] = 0;
           live--;              // M13 decrement
           score += 10;         // compound assignment
-          struck = 1;
           ballVY = 0 - ballVY;   // reflect vertically
-          break;                  // one brick per frame
+          break scan;            // one brick per frame — exit both loops (M14)
         }
       }
     }

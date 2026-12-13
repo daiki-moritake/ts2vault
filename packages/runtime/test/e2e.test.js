@@ -960,3 +960,203 @@ test("char literals and enum members fold to their i32 values in the VM (both co
     assert.equal(m.get("goal"), 11, `Tile.Goal auto-inc (flatten=${flatten})`);
   }
 });
+
+// --- M14: for-of, labeled break/continue, switch fall-through, local const,
+//          type-assertion erasure, abs/sign/clamp built-ins -------------------
+
+test("for-of iterates an array's elements in order, in the real VM (both codegens)", async () => {
+  const src = `
+    let board: i32[5];
+    let sum: i32;
+    let last: i32;
+    export function tick(): void {
+      sum = 0;
+      for (const x of board) {
+        sum = sum + x;
+        last = x;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    // board = [3, 1, 4, 1, 5]; sum=14, last=5.
+    m.set("board[0]", 3).set("board[1]", 1).set("board[2]", 4).set("board[3]", 1).set("board[4]", 5);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("sum"), 14, `for-of sum (flatten=${flatten})`);
+    assert.equal(m.get("last"), 5, `for-of visits last element (flatten=${flatten})`);
+  }
+});
+
+test("for-of element is a by-value copy (writing it does not change the array)", async () => {
+  const src = `
+    let board: i32[3];
+    export function tick(): void {
+      for (let x of board) {
+        x = x + 100;   // local copy, must not touch board
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("board[0]", 1).set("board[1]", 2).set("board[2]", 3);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("board[0]"), 1, `unchanged (flatten=${flatten})`);
+    assert.equal(m.get("board[2]"), 3, `unchanged (flatten=${flatten})`);
+  }
+});
+
+test("labeled break escapes the OUTER loop, in the real VM (both codegens)", async () => {
+  // Find the first cell equal to 7 in a 3x3 grid; break out of BOTH loops.
+  // Record how many cells were visited (proving the outer loop stopped early).
+  const src = `
+    let grid: i32[9];
+    let found: i32;
+    let visited: i32;
+    export function tick(): void {
+      found = -1;
+      visited = 0;
+      outer: for (let r: i32 = 0; r < 3; r++) {
+        for (let c: i32 = 0; c < 3; c++) {
+          visited = visited + 1;
+          if (grid[r * 3 + c] == 7) { found = r * 3 + c; break outer; }
+        }
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    // Put a 7 at flat index 4 (r=1,c=1). Should visit 5 cells then stop.
+    m.set("grid[4]", 7);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("found"), 4, `found index (flatten=${flatten})`);
+    assert.equal(m.get("visited"), 5, `outer loop stopped early (flatten=${flatten})`);
+  }
+});
+
+test("labeled continue skips to the OUTER loop's next iteration (both codegens)", async () => {
+  // For each row, count only cells before the first negative, then continue to
+  // the next row. `continue outer` must jump to the outer for's update.
+  const src = `
+    let grid: i32[9];
+    let count: i32;
+    export function tick(): void {
+      count = 0;
+      outer: for (let r: i32 = 0; r < 3; r++) {
+        for (let c: i32 = 0; c < 3; c++) {
+          if (grid[r * 3 + c] < 0) { continue outer; }
+          count = count + 1;
+        }
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    // Row 0: [1,1,1] -> +3. Row 1: [1,-1,1] -> +1 then continue. Row 2: [-1,..] -> +0.
+    m.set("grid[0]", 1).set("grid[1]", 1).set("grid[2]", 1);
+    m.set("grid[3]", 1).set("grid[4]", -1).set("grid[5]", 1);
+    m.set("grid[6]", -1).set("grid[7]", 1).set("grid[8]", 1);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("count"), 4, `3 + 1 + 0 (flatten=${flatten})`);
+  }
+});
+
+test("switch empty-case fall-through selects the shared body (both codegens)", async () => {
+  const src = `
+    let s: i32;
+    let out: i32;
+    export function tick(): void {
+      switch (s) {
+        case 0:
+        case 1: out = 100; break;
+        case 2: out = 200; break;
+        default: out = -1;
+      }
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const check = async (sVal, want) => {
+      const vm = await freshVm();
+      const m = VaultModule.create(vm, module, seed, globalIndex);
+      m.set("s", sVal);
+      assert.equal(m.tick(), "ok", `flatten=${flatten} s=${sVal}`);
+      assert.equal(m.get("out"), want, `s=${sVal} (flatten=${flatten})`);
+    };
+    await check(0, 100); // case 0 falls through into case 1's body
+    await check(1, 100);
+    await check(2, 200);
+    await check(9, -1); // default
+  }
+});
+
+test("local const holds its value in the real VM (both codegens)", async () => {
+  const src = `
+    let x: i32;
+    export function tick(): void {
+      const step: i32 = 7;
+      x = x + step;
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("x", 10);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("x"), 17, `x + const step (flatten=${flatten})`);
+  }
+});
+
+test("abs/sign/clamp compute correctly in the real VM (both codegens)", async () => {
+  const src = `
+    let a: i32;
+    let s: i32;
+    let c: i32;
+    export function tick(): void {
+      a = abs(a);
+      s = sign(s);
+      c = clamp(c, 0, 10);
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const run = async (av, sv, cv, wantA, wantS, wantC) => {
+      const vm = await freshVm();
+      const m = VaultModule.create(vm, module, seed, globalIndex);
+      m.set("a", av).set("s", sv).set("c", cv);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("a"), wantA, `abs(${av}) (flatten=${flatten})`);
+      assert.equal(m.get("s"), wantS, `sign(${sv}) (flatten=${flatten})`);
+      assert.equal(m.get("c"), wantC, `clamp(${cv}) (flatten=${flatten})`);
+    };
+    await run(-5, -3, 99, 5, -1, 10);
+    await run(8, 0, -4, 8, 0, 0);
+    await run(0, 42, 5, 0, 1, 5);
+  }
+});
+
+test("type assertions `as`/`satisfies`/`!` are erased at runtime (both codegens)", async () => {
+  const src = `
+    let x: i32;
+    export function tick(): void {
+      x = ((x & 0xFF) as i32) + ((x >> 8) satisfies i32);
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    m.set("x", 0x1234);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    // (0x1234 & 0xFF) + (0x1234 >> 8) = 0x34 + 0x12 = 70.
+    assert.equal(m.get("x"), 0x34 + 0x12, `assertions erased (flatten=${flatten})`);
+  }
+});

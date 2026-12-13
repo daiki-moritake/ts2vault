@@ -14,7 +14,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > ダイジェスト／難読化ビルドの CI 検証）。**M9–M11 実装済み**（リアルタイム Breakout
 > での実証・言語拡張）。**M12 実装済み**（保護強化 4 層: 実行時再検証・セッション別鍵
 > ローテーション・ダミー命令注入・メモリ常時暗号化）。**M13 実装済み**（言語拡張:
-> `++`/`--`・`do-while`・`~`・文字リテラル・enum）。詳細はロードマップ参照。
+> `++`/`--`・`do-while`・`~`・文字リテラル・enum）。**M14 実装済み**（言語網羅:
+> `for-of`・ラベル付き `break`/`continue`・空 case フォールスルー・ローカル `const`・
+> 型アサーション消去・`abs`/`sign`/`clamp`）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
@@ -339,6 +341,16 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       **enum 風 const グループ**（`enum E { A, B = 5, C }`。メンバは実行時スロット消費
       ゼロの i32 定数、`E.M` で参照）。複合代入 `+= -= *= /= %= & | ^ << >> >>>=` も既存。
       Breakout を `Over` enum・`++`/`--`・`+=` で書き直し、両コード生成器＋実ブラウザで検証
+- [x] M14: 言語網羅（**VM 命令追加なし**。核心＝全て i32・独自 VM・難読化耐性を保ったまま
+      サポート構文を最大化）— **`for-of`**（`for (const x of board)`。配列要素を平坦順に
+      走査するインデックスループへ脱糖、`x` は値コピー）、**ラベル付き `break L`/`continue L`**
+      （ネストループを一気に脱出/継続。codegen のループスタックでラベル解決）、
+      **空 case のフォールスルー**（`case 0: case 1: ...` を `disc==0 || disc==1` で合流）、
+      **ローカル `const`**（実行時スロットは使うが再代入不可）、**型アサーション消去**
+      （`as i32`・`satisfies`・`<i32>e`・`e!` を受理して無視）、**組込み純関数**
+      `abs`/`sign`/`clamp`（`max(x,-x)` 等へ脱糖、定数畳み込み可、再定義不可）。
+      全テスト（Rust 27・compiler 85・plugin 6・runtime e2e 47・browser e2e 6）緑、
+      出荷バイナリにローカル const 名・ラベル名・for-of 要素名は一切漏れない
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

@@ -153,15 +153,13 @@ export function generate(program) {
         instrs.push({ op: "RET" });
         break;
       case "break": {
-        const top = loops[loops.length - 1];
-        if (!top) throw new Error("`break` outside a loop");
-        instrs.push({ op: "JMP", label: top.brk });
+        const target = resolveLoop(loops, node.label, "break");
+        instrs.push({ op: "JMP", label: target.brk });
         break;
       }
       case "continue": {
-        const top = loops[loops.length - 1];
-        if (!top) throw new Error("`continue` outside a loop");
-        instrs.push({ op: "JMP", label: top.cont });
+        const target = resolveLoop(loops, node.label, "continue");
+        instrs.push({ op: "JMP", label: target.cont });
         break;
       }
       case "block":
@@ -191,7 +189,7 @@ export function generate(program) {
         instrs.push({ label: topLabel });
         emitExpr(instrs, node.cond);
         instrs.push({ op: "JZ", label: endLabel });
-        loops.push({ brk: endLabel, cont: topLabel });
+        loops.push({ brk: endLabel, cont: topLabel, label: node.label });
         emitStmt(node.body);
         loops.pop();
         instrs.push({ op: "JMP", label: topLabel });
@@ -206,7 +204,7 @@ export function generate(program) {
         const contLabel = freshLabel("dcont");
         const endLabel = freshLabel("dend");
         instrs.push({ label: topLabel });
-        loops.push({ brk: endLabel, cont: contLabel });
+        loops.push({ brk: endLabel, cont: contLabel, label: node.label });
         emitStmt(node.body);
         loops.pop();
         instrs.push({ label: contLabel });
@@ -224,7 +222,7 @@ export function generate(program) {
         instrs.push({ label: topLabel });
         emitExpr(instrs, node.cond);
         instrs.push({ op: "JZ", label: endLabel });
-        loops.push({ brk: endLabel, cont: updLabel });
+        loops.push({ brk: endLabel, cont: updLabel, label: node.label });
         emitStmt(node.body);
         loops.pop();
         instrs.push({ label: updLabel });
@@ -259,6 +257,22 @@ export function generate(program) {
 
   resolveCalls(instrs, fnTable);
   return instrs;
+}
+
+// Resolve a break/continue to its target loop on the `loops` stack. With no
+// label it is the innermost loop (top of stack); with a label `L` it is the
+// nearest enclosing loop whose IR node carried `label === L`. Shared by the
+// straight-line and flattening generators so both resolve labels identically.
+export function resolveLoop(loops, label, kind) {
+  if (label === undefined || label === null) {
+    const top = loops[loops.length - 1];
+    if (!top) throw new Error(`\`${kind}\` outside a loop`);
+    return top;
+  }
+  for (let i = loops.length - 1; i >= 0; i--) {
+    if (loops[i].label === label) return loops[i];
+  }
+  throw new Error(`\`${kind} ${label}\` has no enclosing loop labeled '${label}'`);
 }
 
 // Label for a function's entry point.
