@@ -169,6 +169,23 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   const DISPATCH = fresh("disp");
   const idOf = (index) => blocks[index].id;
 
+  // --- decoy dispatcher arms (M12: fake control flow) ---
+  // Inject dispatcher arms for state ids that NO real block has and that NO
+  // real terminator ever pushes — so they can never become the current state
+  // and their bodies never execute. A static analyst reconstructing the
+  // dispatcher still sees them as plausible states (real opcodes, a goto back
+  // to the dispatcher), thickening the flattening: they must prove each is dead
+  // rather than read the real program off a short switch. Decoy ids live in a
+  // range disjoint from the real ids ([0, blocks.length)), so no collision can
+  // shadow a real arm.
+  const realIds = new Set(blocks.map((b) => b.id));
+  const decoys = makeDecoys(blocks.length, realIds, rng);
+  // Interleave decoys with real arms so they are not clustered at the end.
+  const arms = shuffle(
+    [...order.map((b) => ({ real: true, b })), ...decoys.map((d) => ({ real: false, d }))],
+    rng
+  );
+
   // Reserve frame-local slots below the dispatcher state id (tick entry only;
   // a called function's locals are reserved by its CALL).
   for (let i = 0; i < reserveLocals; i++) instrs.push({ op: "PUSHI", i: 0 });
@@ -176,16 +193,33 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   instrs.push({ op: "PUSHI", i: idOf(entry) }); // initial state
   instrs.push({ label: DISPATCH });
 
-  for (const b of order) {
+  for (const arm of arms) {
     const skip = fresh("s");
-    instrs.push({ op: "DUP" });
-    instrs.push({ op: "PUSHI", i: b.id });
-    instrs.push({ op: "EQ" });
-    instrs.push({ op: "JZ", label: skip });
-    instrs.push({ op: "DROP" }); // drop the matched state id; stack clean above fp
-    for (const ins of b.code) instrs.push(ins);
-    emitTerm(instrs, b.term, DISPATCH, idOf, fresh);
-    instrs.push({ label: skip });
+    if (arm.real) {
+      const b = arm.b;
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "PUSHI", i: b.id });
+      instrs.push({ op: "EQ" });
+      instrs.push({ op: "JZ", label: skip });
+      instrs.push({ op: "DROP" }); // drop the matched state id; stack clean above fp
+      for (const ins of b.code) instrs.push(ins);
+      emitTerm(instrs, b.term, DISPATCH, idOf, fresh);
+      instrs.push({ label: skip });
+    } else {
+      // Decoy arm: same shape as a real one, never reached (its id is never the
+      // current state). Body is stack-balanced above fp and ends by looping
+      // back to the dispatcher with some id, so it reads as live code.
+      const d = arm.d;
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "PUSHI", i: d.id });
+      instrs.push({ op: "EQ" });
+      instrs.push({ op: "JZ", label: skip });
+      instrs.push({ op: "DROP" });
+      for (const ins of d.code) instrs.push(ins);
+      instrs.push({ op: "PUSHI", i: d.nextId });
+      instrs.push({ op: "JMP", label: DISPATCH });
+      instrs.push({ label: skip });
+    }
   }
 
   // Unmatched state: HALT (tick) or return 0 (function). The dispatcher still
@@ -230,6 +264,58 @@ function emitTerm(instrs, term, DISPATCH, idOf, fresh) {
     default:
       throw new Error(`unknown terminator: ${term.kind}`);
   }
+}
+
+// Build a few decoy dispatcher blocks. Each has a fake state id disjoint from
+// the real id range [0, realCount) and a short, assembler-valid, stack-balanced
+// body of harmless ops (no labels, so nothing to resolve). They are never
+// reachable (their id is never the current state), so their runtime effect is
+// nil; their only purpose is to confuse static recovery of the dispatcher.
+function makeDecoys(realCount, realIds, rng) {
+  // 2..5 decoys, scaled a little by program size.
+  const n = 2 + (rng() % 4);
+  const decoys = [];
+  const used = new Set();
+  // Decoy ops that are self-contained (no operand labels) and, as a sequence,
+  // leave the stack exactly as they found it. Each entry emits a balanced snippet.
+  const snippets = [
+    // push a, push b, ADD, DROP  -> net 0
+    (r) => [
+      { op: "PUSHI", i: (r() | 0) },
+      { op: "PUSHI", i: (r() | 0) },
+      { op: "ADD" },
+      { op: "DROP" },
+    ],
+    // push a, DUP, MUL, DROP -> net 0
+    (r) => [
+      { op: "PUSHI", i: (r() % 4096 | 0) },
+      { op: "DUP" },
+      { op: "MUL" },
+      { op: "DROP" },
+    ],
+    // push a, push b, XOR, push c, OR, DROP -> net 0
+    (r) => [
+      { op: "PUSHI", i: (r() | 0) },
+      { op: "PUSHI", i: (r() | 0) },
+      { op: "BXOR" },
+      { op: "PUSHI", i: (r() | 0) },
+      { op: "BOR" },
+      { op: "DROP" },
+    ],
+  ];
+  for (let k = 0; k < n; k++) {
+    // Fake id in a range disjoint from real ids: realCount + [1 .. big].
+    let id;
+    do {
+      id = realCount + 1 + (rng() % 100000);
+    } while (realIds.has(id) || used.has(id));
+    used.add(id);
+    const make = snippets[rng() % snippets.length];
+    // nextId points somewhere plausible (a real-range id); never executed.
+    const nextId = rng() % Math.max(1, realCount);
+    decoys.push({ id, code: make(rng), nextId });
+  }
+  return decoys;
 }
 
 // --- seeded PRNG + Fisher–Yates (local; distinct from the VM crypto stream) ---

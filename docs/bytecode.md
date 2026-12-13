@@ -25,7 +25,9 @@ VM は復号してから検証・実行する。
 
 実効キーストリーム seed は **1 つの seed ではなく 2 つの合成** `K = key_schedule(seedA, seedB)`:
 
-- `seedA`: JS が `d(ptr, len, seedA)` に渡す値。**バンドルに乗る**（従来の seed）。
+- `seedA`: JS が `d(ptr, len, seedA, nonce)` に渡す値（M12 で第 4 引数 `nonce` 追加。
+  下記「セッション別鍵ローテーション」参照。`nonce=0` で従来 3 引数と等価）。
+  **バンドルに乗る**（従来の seed）。
 - `seedB`: **wasm にビルド時に焼き込む秘密**（`build.rs` が `TS2VAULT_KEY_B` から注入、
   なければ既定値）。JS バンドルには一切現れず、OLLVM 難読化でさらに隠れる。
 - `key_schedule(a,b)`: 非可換な混合（`a ^ rotl(b,16)` → xorshift32 → `*0x9E3779B1` →
@@ -40,7 +42,26 @@ VM は復号してから検証・実行する。
 （既存の整合性層がそのまま効く）。リリースでは wasm ビルドとコンパイラの双方に
 同一の `TS2VAULT_KEY_B` を注入して per-release 鍵にできる。
 
-## 改ざん検知ダイジェスト (v3 / M4)
+### セッション別鍵ローテーション（nonce / M12）
+
+鍵計算は `K = key_schedule3(seedA, seedB, nonce)` に拡張された。`nonce` は JS が
+`d(ptr, len, seedA, nonce)` に渡す第 4 引数で、`key_schedule3` は
+`key_schedule(seedA, seedB) ^ mix_nonce(nonce)` を返す。
+
+- `mix_nonce(0) == 0`（恒等）。したがって **`nonce=0` は従来の `key_schedule(a,b)` と
+  完全一致**し、既存ブロブ・既存 wasm と後方互換。
+- `mix_nonce(n≠0)`: n を avalanche 混合（`xorshift32` + 2 回の乗算混合）して全ビットを
+  拡散する。コンパイラ (`crypto.js: mixNonce`) と VM (`crypto.rs: mix_nonce`) はバイト
+  一致でミラー（既知ベクタ `mix_nonce(0x1) == 0x688990C0` をテストで固定）。
+- 伝播経路: vite plugin の `nonce` オプション（または `TS2VAULT_NONCE` env）→ 暗号化時に
+  コンパイラが同じ nonce で鍵を合成 → `logic` オブジェクトに `nonce` を乗せて出荷 →
+  runtime が `VaultModule.create(..., nonce)` で VM ローダ `d()` に渡す。
+
+狙いは**ブロブ 1 つを解析しても他セッション／他リリースの鍵には使い回せない**こと。
+build 時に nonce を回せば per-release 鍵、サーバが per-session に再暗号化すれば
+per-session 鍵になる（nonce を変えるだけで鍵空間が拡張される）。
+
+## 改ざん検知ダイジェスト (v3 / M4、実行時再検証 M12)
 
 `digest` は `layout_seed` で鍵付けした非暗号学的ハッシュ（FNV-1a + avalanche）で、
 **整合性対象バイト**（`num_globals`・`num_consts`・`layout_seed` = `buf[6..14]`、
@@ -53,6 +74,46 @@ VM は復号してから検証・実行する。
 再暗号化**しなければならず、「1 バイト反転」が「整合性層の理解と再構築」に跳ね上がる。
 `layout_seed` も対象なので、より単純な命令レイアウトへの差し替えもできない。
 コンパイラ (`opcodes.js: digest`) と VM (`opcodes.rs: digest`) はバイト一致でミラー。
+
+**実行時再検証 (M12)**: ダイジェスト照合は**ロード時だけでなく実行中も定期的に**
+走る。VM は `INTEGRITY_CHECK_INTERVAL = 240` tick ごと（および最初の tick）に
+`verify_integrity()` を呼び、header 整合性バイト＋定数＋コード本体を再ハッシュして
+格納ダイジェストと照合する。不一致なら `bad-digest` で trap。これにより、ロードを
+通過した後にプレイ中の線形メモリへ命令をパッチする攻撃も、次回チェックで検出される
+（最大 240 tick ≒ 数秒以内）。チェックは専用スクラッチへ復号して行い、直後に消去する。
+
+## メモリ常時暗号化（lazy decryption / M12）
+
+平文命令が線形メモリ上に常駐しないように、`Module` はコード本体を**マスクしたまま**
+`code_enc` として保持する。マスク鍵 `code_mask_seed` は `layout_seed` から導出される
+**メモリ内専用のマスク**（`code_mask_seed_from(layout_seed)`。暗号化鍵 `K` とは独立で、
+バンドルにも wasm にも格納されない。ロード時に `code_enc = xor(code, code_mask_seed)`）。
+
+tick ごとの流れ:
+
+1. `code_scratch.clear()` → `code_enc` をコピー → `xor_in_place(code_mask_seed, scratch)`
+   で**専用スクラッチにだけ**復号する。
+2. `run_unmasked()` がスクラッチから命令を読んで 1 tick 実行する（`read_u8/u16/i32` と
+   ジャンプ境界チェックはすべて `code_scratch` を参照）。
+3. 実行後、`code_scratch` をゼロ消去する。
+
+したがって**ティックの合間に線形メモリをダンプしても平文命令は現れない**（マスク済み
+`code_enc` しか残らない）。スクラッチは tick の実行中だけ平文を持ち、終了即消去される。
+
+## ダミー命令・偽制御フロー注入（decoy / M12）
+
+バイトコード平坦化（下記ディスパッチャ化）時に、**偽のディスパッチアーム（デコイ）**を
+2〜5 個混ぜる。各デコイは:
+
+- 実アームには決して現れない**偽の状態 ID**（`realCount+1` 以上）を持つため、正当な
+  実行パスからは一度も分岐先にならない（= 挙動不変）。
+- **スタック均衡**な短命令列（`PUSHI`/`ADD`/`DUP`/`MUL`/`BXOR`/`BOR`/`DROP` の 3 種
+  テンプレート）で、静的には実アームと見分けがつかない。
+- 実アームと混ぜて seed でシャッフルされるため、ディスパッチャの arm 並びから
+  「どれが実命令か」を静的に判別できない。
+
+狙いは、平坦化後の CFG を復元しても**実経路とデコイ経路を静的に切り分けるコストを
+上げる**こと（動的トレースなら区別は可能で、あくまで静的解析の底上げ）。
 
 ## オペコード多態化 (v2 / M2)
 

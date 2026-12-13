@@ -35,6 +35,42 @@ export function keySchedule(seedA, seedB) {
 }
 
 /**
+ * Avalanche a 32-bit nonce, returning 0 for nonce 0 (so that a zero nonce is a
+ * no-op and `keySchedule3(a, b, 0) === keySchedule(a, b)`). MUST stay
+ * byte-identical to `mix_nonce` in the VM (crypto.rs).
+ * @param {number} nonce unsigned 32-bit
+ * @returns {number} unsigned 32-bit
+ */
+export function mixNonce(nonce) {
+  let n = nonce >>> 0;
+  if (n === 0) return 0;
+  // xorshift-multiply avalanche
+  n = (n ^ (n >>> 16)) >>> 0;
+  n = Math.imul(n, 0x7feb352d) >>> 0;
+  n = (n ^ (n >>> 15)) >>> 0;
+  n = Math.imul(n, 0x846ca68b) >>> 0;
+  n = (n ^ (n >>> 16)) >>> 0;
+  return n >>> 0;
+}
+
+/**
+ * Per-session three-part key schedule (M12): fold a runtime `nonce` into the
+ * split-key schedule. With `nonce === 0` this is exactly `keySchedule(seedA,
+ * seedB)`, so existing modules and the dev/default path are unchanged. A
+ * nonzero nonce changes the effective key, so a module decrypted for one
+ * session cannot be loaded by a VM given a different nonce (replay resistance,
+ * when the host derives the nonce from a per-session server token). MUST stay
+ * byte-identical to `key_schedule3` in the VM (crypto.rs).
+ * @param {number} seedA  unsigned 32-bit
+ * @param {number} seedB  unsigned 32-bit
+ * @param {number} nonce  unsigned 32-bit (0 = no rotation)
+ * @returns {number} unsigned 32-bit effective keystream seed
+ */
+export function keySchedule3(seedA, seedB, nonce) {
+  return (keySchedule(seedA, seedB) ^ mixNonce(nonce)) >>> 0;
+}
+
+/**
  * XOR `buf` (Uint8Array) in place with the keystream derived from `seed`.
  * Symmetric: same call encrypts and decrypts.
  * @param {number} seed  unsigned 32-bit

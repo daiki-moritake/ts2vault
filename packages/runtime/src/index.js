@@ -73,7 +73,7 @@ export class VaultModule {
    * @param {number} seed  the compiler's per-build seed (unsigned 32-bit)
    * @param {Map<string,number>} [globalIndex]  name->slot map (JS side only)
    */
-  static create(vm, encryptedModule, seed, globalIndex) {
+  static create(vm, encryptedModule, seed, globalIndex, nonce = 0) {
     const { exports, memory } = vm;
     const len = encryptedModule.length;
 
@@ -81,8 +81,11 @@ export class VaultModule {
     const inPtr = exports.c(len);
     new Uint8Array(memory.buffer, inPtr, len).set(encryptedModule);
 
-    // 2. decrypt + parse + build VM; get state window pointer
-    const statePtr = exports.d(inPtr, len, seed >>> 0);
+    // 2. decrypt + parse + build VM; get state window pointer. `nonce` is the
+    // per-session key rotation (M12): 0 (default) reproduces the plain
+    // split-key behavior; a nonzero value must match the nonce the module was
+    // encrypted with, else decryption yields garbage and the digest rejects it.
+    const statePtr = exports.d(inPtr, len, seed >>> 0, nonce >>> 0);
     if (statePtr === 0) {
       throw new Error("ts2vault: module failed to load (bad bytes or seed?)");
     }

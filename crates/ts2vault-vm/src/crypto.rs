@@ -33,6 +33,34 @@ pub fn key_schedule(seed_a: u32, seed_b: u32) -> u32 {
     x
 }
 
+/// Avalanche a 32-bit nonce; returns 0 for nonce 0 so a zero nonce is a no-op
+/// (`key_schedule3(a, b, 0) == key_schedule(a, b)`). MUST stay byte-identical
+/// to `mixNonce` in the JS compiler (crypto.js).
+#[inline]
+pub fn mix_nonce(nonce: u32) -> u32 {
+    if nonce == 0 {
+        return 0;
+    }
+    let mut n = nonce;
+    n ^= n >> 16;
+    n = n.wrapping_mul(0x7feb_352d);
+    n ^= n >> 15;
+    n = n.wrapping_mul(0x846c_a68b);
+    n ^= n >> 16;
+    n
+}
+
+/// Per-session three-part key schedule (M12): fold a runtime `nonce` into the
+/// split-key schedule. With `nonce == 0` this equals `key_schedule(seed_a,
+/// seed_b)` exactly, keeping existing modules and the default path unchanged.
+/// A nonzero nonce changes the effective key, so a module intended for one
+/// session's nonce fails to decrypt (and then fails the digest) under another.
+/// MUST stay byte-identical to `keySchedule3` in the JS compiler (crypto.js).
+#[inline]
+pub fn key_schedule3(seed_a: u32, seed_b: u32, nonce: u32) -> u32 {
+    key_schedule(seed_a, seed_b) ^ mix_nonce(nonce)
+}
+
 /// Produce `len` keystream bytes from a 32-bit seed.
 ///
 /// The stream is a cheap PRNG (xorshift + rotate) rather than a repeating key,
@@ -89,6 +117,25 @@ mod tests {
         assert_ne!(key_schedule(1, 2), key_schedule(4, 2));
         // Non-commutative (order of the halves matters).
         assert_ne!(key_schedule(1, 2), key_schedule(2, 1));
+    }
+
+    #[test]
+    fn nonce_zero_is_identity_and_nonzero_rotates() {
+        // nonce 0 == plain split-key schedule (backward compatible).
+        assert_eq!(key_schedule3(0x1234, 0x5678, 0), key_schedule(0x1234, 0x5678));
+        assert_eq!(mix_nonce(0), 0);
+        // A nonzero nonce changes the effective key.
+        assert_ne!(key_schedule3(0x1234, 0x5678, 1), key_schedule(0x1234, 0x5678));
+        // Different nonces give different keys (so a session can't replay).
+        assert_ne!(key_schedule3(0x1234, 0x5678, 1), key_schedule3(0x1234, 0x5678, 2));
+        // Deterministic.
+        assert_eq!(key_schedule3(1, 2, 3), key_schedule3(1, 2, 3));
+    }
+
+    #[test]
+    fn mix_nonce_known_vector_mirrors_js() {
+        // Asserted on the JS side too; proves mix_nonce is byte-identical.
+        assert_eq!(mix_nonce(0x0000_0001), 0x6889_90C0);
     }
 
     #[test]

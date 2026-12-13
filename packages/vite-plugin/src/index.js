@@ -78,12 +78,19 @@ function parseKeyB(s) {
  *   manifest?: string,
  *   flatten?: boolean,
  *   keyB?: number,
+ *   nonce?: number,
  * }} [opts]
  *   `keyB` is the split-key secret (M7-A) that must match the value baked into
  *   the VM wasm (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option,
  *   else `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
  *   shared default. For a hardened release, set the SAME value in the env for
  *   both the wasm build and this plugin.
+ *   `nonce` is the per-session key rotation (M12); it is baked into the module
+ *   here and emitted on the `logic` object so the runtime applies it
+ *   automatically. Default 0 (no rotation). A true per-session scheme needs a
+ *   server that re-encrypts per session; this build-time option supports a
+ *   per-build/per-release nonce. Resolution: this option, else
+ *   `process.env.TS2VAULT_NONCE` (decimal or 0x-hex), else 0.
  */
 export default function ts2vault(opts = {}) {
   const {
@@ -93,6 +100,7 @@ export default function ts2vault(opts = {}) {
     manifest = "ts2vault-build-manifest.json",
     flatten = true,
     keyB,
+    nonce,
   } = opts;
 
   // Resolve keyB once: explicit option > env > compiler default (undefined lets
@@ -101,6 +109,26 @@ export default function ts2vault(opts = {}) {
     keyB !== undefined
       ? keyB >>> 0
       : parseKeyB(process.env.TS2VAULT_KEY_B);
+
+  // Resolve nonce: explicit option > env > 0 (no rotation). If TS2VAULT_NONCE is
+  // set but unparseable, warn loudly rather than silently shipping an unrotated
+  // (nonce=0) module — a silent downgrade would defeat the intended hardening.
+  const envNonceRaw = process.env.TS2VAULT_NONCE;
+  const envNonce = parseKeyB(envNonceRaw);
+  if (
+    nonce === undefined &&
+    envNonceRaw !== undefined &&
+    envNonceRaw !== null &&
+    String(envNonceRaw).trim() !== "" &&
+    envNonce === undefined
+  ) {
+    console.warn(
+      `[ts2vault] TS2VAULT_NONCE is set but not a valid u32 (decimal or 0x-hex): ${JSON.stringify(
+        envNonceRaw
+      )}. Ignoring it — the build will use nonce=0 (NO key rotation). Fix the value to enable per-session/per-build key rotation.`
+    );
+  }
+  const resolvedNonce = nonce !== undefined ? nonce >>> 0 : envNonce ?? 0;
 
   let root = process.cwd();
   let isBuild = false;
@@ -169,7 +197,8 @@ export default function ts2vault(opts = {}) {
 
       const compileOpts = { ...seeds, flatten };
       if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
-      const { module, seed, layoutSeed, flattenSeed, keyB: usedKeyB, globals, globalIndex } =
+      if (resolvedNonce) compileOpts.nonce = resolvedNonce;
+      const { module, seed, layoutSeed, flattenSeed, keyB: usedKeyB, nonce: usedNonce, globals, globalIndex } =
         compile(source, compileOpts);
 
       if (rotateSeed) {
@@ -179,6 +208,7 @@ export default function ts2vault(opts = {}) {
           layoutSeed: layoutSeed >>> 0,
           flattenSeed: flattenSeed >>> 0,
           keyB: usedKeyB >>> 0,
+          nonce: usedNonce >>> 0,
         });
       }
 
@@ -212,12 +242,15 @@ const _bin = typeof atob === "function"
   : Uint8Array.from(Buffer.from(_b64, "base64"));
 export const module = _bin;
 export const seed = ${seed >>> 0};
+// Per-session key rotation (M12). The runtime passes this to the VM's loader so
+// decryption uses key_schedule3(seed, keyB, nonce). 0 = no rotation.
+export const nonce = ${usedNonce >>> 0};
 export const globals = ${JSON.stringify(globals)};
 export const globalIndex = new Map(${JSON.stringify(indexEntries)});
 // A fetch of the VM wasm the runtime should instantiate. Passing the whole
 // logic object to useVault/useVaultCanvas wires this automatically.
 export const wasm = fetch(${wasmRef});
-export default { module, seed, globals, globalIndex, wasm };
+export default { module, seed, nonce, globals, globalIndex, wasm };
 `;
     },
 

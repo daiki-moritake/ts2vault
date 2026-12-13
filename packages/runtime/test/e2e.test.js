@@ -241,6 +241,41 @@ test("split key: the bundle seed alone can't decrypt (wrong keyB fails)", async 
   assert.equal(m.tick(), "ok");
 });
 
+test("per-session nonce: a module loads only with its matching nonce (M12)", async () => {
+  // Compile with a per-session nonce; the VM must be given the same nonce to
+  // decrypt. A captured module replayed with a different nonce fails to load —
+  // this is the replay-resistance property (when the host derives the nonce
+  // from a per-session server token).
+  const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
+  const seed = 0x0bad_c0de >>> 0;
+  const nonce = 0xcafe_1234 >>> 0;
+  const { module, globalIndex } = compile(src, { seed, nonce });
+
+  // Matching nonce -> loads and runs.
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+  m.set("x", 10);
+  assert.equal(m.tick(), "ok");
+  assert.equal(m.get("x"), 11);
+
+  // Wrong nonce -> decryption garbage -> digest rejects it.
+  const vm2 = await freshVm();
+  assert.throws(
+    () => VaultModule.create(vm2, module, seed, globalIndex, (nonce + 1) >>> 0),
+    /failed to load/,
+    "a different nonce must not load the module"
+  );
+
+  // nonce 0 (default) also rejects a nonce-encrypted module (it's a real key
+  // difference), while a nonce-0-compiled module loads with the default path.
+  const vm3 = await freshVm();
+  assert.throws(
+    () => VaultModule.create(vm3, module, seed, globalIndex), // nonce defaults to 0
+    /failed to load/,
+    "default (nonce 0) must not load a module encrypted with a nonzero nonce"
+  );
+});
+
 test("JS layout matches Rust layout across many seeds (parity)", async () => {
   // If deriveLayout (JS) and OpLayout::derive (Rust) ever diverge, a module
   // built with one won't decode in the other and this fails. Exercise a spread
@@ -697,6 +732,35 @@ test("switch/case dispatches with default, in the real VM (both codegens)", asyn
       m.set("x", xv);
       assert.equal(m.tick(), "ok", `flatten=${flatten}`);
       assert.equal(m.get("out"), want, `switch(${xv}) flatten=${flatten}`);
+    }
+  }
+});
+
+test("switch whose cases end in `return` runs correctly in the real VM (both codegens)", async () => {
+  // A case may terminate with `return` instead of `break`; the function returns
+  // from the chosen arm. (Regression: a returning case was previously rejected
+  // at compile time.)
+  const src = `
+    let x: i32;
+    let out: i32;
+    function pick(k: i32): i32 {
+      switch (k) {
+        case 0: return 11;
+        case 1: return 22;
+        case 2: return 33;
+        default: return -1;
+      }
+    }
+    export function tick(): void { out = pick(x); }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    for (const [xv, want] of [[0, 11], [1, 22], [2, 33], [5, -1], [-9, -1]]) {
+      m.set("x", xv);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("out"), want, `pick(${xv}) flatten=${flatten}`);
     }
   }
 });
