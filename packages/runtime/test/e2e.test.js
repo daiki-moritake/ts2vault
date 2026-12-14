@@ -1160,3 +1160,76 @@ test("type assertions `as`/`satisfies`/`!` are erased at runtime (both codegens)
     assert.equal(m.get("x"), 0x34 + 0x12, `assertions erased (flatten=${flatten})`);
   }
 });
+
+// --- M15: ** (const fold), min3/max3, literal coverage ---------------------
+
+test("`**` folds to a constant and runs in the real VM (both codegens)", async () => {
+  const src = `
+    const K2: i32 = 2 ** 10;   // 1024, folded at compile time (no runtime op)
+    const K3: i32 = 3 ** 4;    // 81
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      a = K2;
+      b = K3;
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex, globals } = compile(src, { flatten });
+    // K2/K3 are consts -> no runtime slot; only a and b are globals.
+    assert.deepEqual(globals, ["a", "b"], `consts use no slot (flatten=${flatten})`);
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("a"), 1024, `2**10 (flatten=${flatten})`);
+    assert.equal(m.get("b"), 81, `3**4 (flatten=${flatten})`);
+  }
+});
+
+test("min3/max3 compute the 3-way min/max in the real VM (both codegens)", async () => {
+  const src = `
+    let lo: i32;
+    let hi: i32;
+    let a: i32;
+    let b: i32;
+    let c: i32;
+    export function tick(): void {
+      lo = min3(a, b, c);
+      hi = max3(a, b, c);
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const run = async (a, b, c, wantLo, wantHi) => {
+      const vm = await freshVm();
+      const m = VaultModule.create(vm, module, seed, globalIndex);
+      m.set("a", a).set("b", b).set("c", c);
+      assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+      assert.equal(m.get("lo"), wantLo, `min3(${a},${b},${c}) (flatten=${flatten})`);
+      assert.equal(m.get("hi"), wantHi, `max3(${a},${b},${c}) (flatten=${flatten})`);
+    };
+    await run(3, 1, 2, 1, 3);
+    await run(-5, 10, 0, -5, 10);
+    await run(7, 7, 7, 7, 7);
+  }
+});
+
+test("binary/octal/hex literals and separators evaluate correctly in the VM", async () => {
+  const src = `
+    const BIN: i32 = 0b1010_0101;   // 165
+    const OCT: i32 = 0o177;         // 127
+    const HEX: i32 = 0xFF_FF;       // 65535
+    const DEC: i32 = 1_000;         // 1000
+    let out: i32;
+    export function tick(): void {
+      out = BIN + OCT + HEX + DEC;
+    }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `flatten=${flatten}`);
+    assert.equal(m.get("out"), 165 + 127 + 65535 + 1000, `literal sum (flatten=${flatten})`);
+  }
+});

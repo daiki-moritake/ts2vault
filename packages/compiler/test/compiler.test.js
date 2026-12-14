@@ -164,11 +164,14 @@ test("bitwise operators compile (& | ^ << >> >>>)", () => {
   assert.ok(module.length > 0);
 });
 
-test("still rejects a genuinely unsupported operator (**)", () => {
+test("still rejects a genuinely unsupported operator (?? nullish coalescing)", () => {
+  // `**` is now supported in constant expressions (M15), so it is no longer the
+  // example of a flatly-unsupported operator. `??` has no i32 meaning and is not
+  // foldable, so it stays rejected as an unsupported operator.
   assert.throws(
     () =>
       compile(
-        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a ** b; }`
+        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a ?? b; }`
       ),
     /unsupported operator/
   );
@@ -503,6 +506,61 @@ test("M14: a function call in an abs() argument is rejected", () => {
   assert.throws(
     () => compile(`function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`),
     /may not appear in a abs\(\) argument/
+  );
+});
+
+// --- M15: ** (const-only), min3/max3, literal coverage ---------------------
+
+test("M15: `**` folds in a constant expression", () => {
+  assert.doesNotThrow(() =>
+    compile(`const K: i32 = 2 ** 10;\nlet x: i32;\nexport function tick(): void { x = K; }`)
+  );
+  // Also directly in an expression when both sides are constant.
+  assert.doesNotThrow(() =>
+    compile(`let x: i32;\nexport function tick(): void { x = 3 ** 3; }`)
+  );
+});
+
+test("M15: a runtime `**` is rejected with a helpful hint", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = x ** 2; }`),
+    /only supported in a constant expression/
+  );
+});
+
+test("M15: a negative exponent in `**` is rejected", () => {
+  assert.throws(
+    () => compile(`const K: i32 = 2 ** -1;\nexport function tick(): void {}`),
+    /negative exponent/
+  );
+});
+
+test("M15: min3/max3 compile and fold", () => {
+  assert.doesNotThrow(() =>
+    compile(`let x: i32;\nexport function tick(): void { x = min3(x, 2, 3); x = max3(1, x, 9); }`)
+  );
+  assert.doesNotThrow(() =>
+    compile(`const A: i32 = min3(5, 2, 9);\nconst B: i32 = max3(5, 2, 9);\nlet x: i32;\nexport function tick(): void { x = A + B; }`)
+  );
+});
+
+test("M15: min3/max3 arity is checked", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = min3(1, 2); }`),
+    /exactly 3 arguments/
+  );
+});
+
+test("M15: min3 cannot be redefined", () => {
+  assert.throws(
+    () => compile(`function min3(a: i32, b: i32, c: i32): i32 { return a; }\nexport function tick(): void {}`),
+    /built-in and cannot be redefined/
+  );
+});
+
+test("M15: binary/octal/hex literals and separators all parse", () => {
+  assert.doesNotThrow(() =>
+    compile(`const A: i32 = 0b1010_0101;\nconst B: i32 = 0o17_7;\nconst C: i32 = 0xFF_FF;\nconst D: i32 = 1_000_000;\nlet x: i32;\nexport function tick(): void { x = A + B + C + D; }`)
   );
 });
 

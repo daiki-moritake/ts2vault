@@ -16,7 +16,8 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > ローテーション・ダミー命令注入・メモリ常時暗号化）。**M13 実装済み**（言語拡張:
 > `++`/`--`・`do-while`・`~`・文字リテラル・enum）。**M14 実装済み**（言語網羅:
 > `for-of`・ラベル付き `break`/`continue`・空 case フォールスルー・ローカル `const`・
-> 型アサーション消去・`abs`/`sign`/`clamp`）。詳細はロードマップ参照。
+> 型アサーション消去・`abs`/`sign`/`clamp`）。**M15 実装済み**（言語網羅の仕上げ:
+> 定数式のべき乗 `**`・`min3`/`max3`・2 進/8 進リテラル網羅）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
@@ -351,6 +352,12 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       `abs`/`sign`/`clamp`（`max(x,-x)` 等へ脱糖、定数畳み込み可、再定義不可）。
       全テスト（Rust 27・compiler 85・plugin 6・runtime e2e 47・browser e2e 6）緑、
       出荷バイナリにローカル const 名・ラベル名・for-of 要素名は一切漏れない
+- [x] M15: 言語網羅の仕上げ（**VM 命令追加なし**）— **べき乗 `**`**（**定数式のみ**。
+      両辺が定数のとき 32bit ラップ整数べき乗へコンパイル時畳み込み。実行時 `**` は
+      明確なヒント付きでエラー。負の指数は不可）、**3 引数 `min3`/`max3`**（`min(min(a,b),c)`
+      へ脱糖、各引数ちょうど 1 回評価なので関数呼び出し引数も可、定数畳み込み可、再定義不可）、
+      **2 進 `0b` / 8 進 `0o` リテラル**とセパレータ `_` の網羅確認・回帰テスト追加。
+      全テスト（Rust 27・compiler 92・plugin 6・runtime e2e 50・browser e2e 6）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

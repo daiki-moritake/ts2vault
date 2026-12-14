@@ -57,7 +57,7 @@ const DRAW_FNS = {
 // IR (min/max/compare), not real call frames, so they cannot be redefined by a
 // user function and may be used in constant expressions. abs/sign take 1 arg,
 // clamp takes 3; min/max take 2 (handled alongside these in call()/evalConst()).
-const BUILTIN_PURE = new Set(["min", "max", "abs", "sign", "clamp"]);
+const BUILTIN_PURE = new Set(["min", "max", "min3", "max3", "abs", "sign", "clamp"]);
 
 /**
  * A compile failure that points at the offending source. Beyond the message it
@@ -442,7 +442,11 @@ class Builder {
         const hi = this.evalConst(node.arguments[2]);
         return Math.min(Math.max(x, lo), hi) | 0;
       }
-      throw this.err(node, "only min()/max()/abs()/sign()/clamp() may be called in a constant expression");
+      if ((fn === "min3" || fn === "max3") && node.arguments.length === 3) {
+        const xs = node.arguments.map((a) => this.evalConst(a));
+        return (fn === "min3" ? Math.min(...xs) : Math.max(...xs)) | 0;
+      }
+      throw this.err(node, "only min()/max()/min3()/max3()/abs()/sign()/clamp() may be called in a constant expression");
     }
     if (ts.isBinaryExpression(node)) {
       const a = this.evalConst(node.left);
@@ -450,6 +454,20 @@ class Builder {
       return foldBinary(node.operatorToken.kind, a, b, (m) => this.err(node, m));
     }
     throw this.err(node, "constant initializer must be a constant expression (literals, char literals, enum members, consts, ~ +-*/% & | ^ << >> >>>, comparisons, min/max)");
+  }
+
+  // Try to fold a node as a constant expression; return the i32 value, or
+  // undefined if it references a runtime value (state/local/array/user call) or
+  // is otherwise not constant. Used where a constant is allowed but not required
+  // (e.g. `**`, which is constant-only). It swallows only CompileErrors from the
+  // folder — a bug elsewhere still throws.
+  tryEvalConst(node) {
+    try {
+      return this.evalConst(node);
+    } catch (e) {
+      if (e instanceof CompileError) return undefined;
+      throw e;
+    }
   }
 
   collectState(vs) {
@@ -1288,6 +1306,22 @@ class Builder {
       if (k === ts.SyntaxKind.BarBarToken) {
         return { kind: "logic", op: "OR", left: this.expr(node.left), right: this.expr(node.right) };
       }
+      // Exponentiation `**` is supported only in a CONSTANT expression (folded
+      // at compile time); there is no runtime `**` op. Fold it iff BOTH sides
+      // are themselves constant. If a side is a runtime value, give a targeted
+      // hint; if both are constant but the fold itself is invalid (e.g. a
+      // negative exponent), foldBinary's error propagates unchanged.
+      if (k === ts.SyntaxKind.AsteriskAsteriskToken) {
+        const a = this.tryEvalConst(node.left);
+        const b = this.tryEvalConst(node.right);
+        if (a === undefined || b === undefined) {
+          throw this.err(
+            node,
+            "`**` (exponentiation) is only supported in a constant expression (it folds at compile time); a runtime `**` is not supported — use repeated multiplication or a loop"
+          );
+        }
+        return { kind: "num", v: foldBinary(k, a, b, (m) => this.err(node, m)) };
+      }
       const op = BINOP[k];
       if (!op) {
         throw this.err(
@@ -1323,6 +1357,18 @@ class Builder {
         left: this.expr(node.arguments[0]),
         right: this.expr(node.arguments[1]),
       };
+    }
+
+    // 3-arg min3/max3 fold to a left-nested pair of MIN/MAX binops. Each argument
+    // is evaluated exactly once (unlike abs/clamp), so a function-call argument
+    // is safe here and allowed.
+    if (fn === "min3" || fn === "max3") {
+      if (node.arguments.length !== 3) {
+        throw this.err(node, `${fn}() takes exactly 3 arguments`);
+      }
+      const op = fn === "min3" ? "MIN" : "MAX";
+      const [a, b, c] = node.arguments.map((x) => this.expr(x));
+      return { kind: "binop", op, left: { kind: "binop", op, left: a, right: b }, right: c };
     }
 
     // Built-in pure helpers that lower to existing IR (no new VM op, no call
@@ -1603,6 +1649,16 @@ function foldBinary(opKind, a, b, mkErr) {
     case ts.SyntaxKind.PercentToken:
       if (b === 0) throw mkErr("modulo by zero in a constant expression");
       return (a % b) | 0;
+    case ts.SyntaxKind.AsteriskAsteriskToken: {
+      // Integer exponentiation, CONSTANT expressions only (there is no runtime
+      // `**` op — it would need a loop/POW opcode). Negative exponents are not
+      // integer-valued; reject them. Fold with wrapping 32-bit multiply so the
+      // result matches what repeated `*` would give on the VM.
+      if (b < 0) throw mkErr("a negative exponent is not an integer (** needs a non-negative exponent)");
+      let r = 1 | 0;
+      for (let i = 0; i < b; i++) r = Math.imul(r, a);
+      return r | 0;
+    }
     case ts.SyntaxKind.AmpersandToken: return (a & b) | 0;
     case ts.SyntaxKind.BarToken: return (a | b) | 0;
     case ts.SyntaxKind.CaretToken: return (a ^ b) | 0;
