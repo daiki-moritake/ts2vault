@@ -35,13 +35,18 @@
 // independently, so the per-build control-flow obfuscation applies to all of
 // them. Locals shadow same-named globals inside a function.
 //
-// Note on && / ||: expressions in this subset are pure (no assignment or
-// side-effecting call is an expression — assignments are statements, and the
-// only calls are the pure min/max). So evaluating both operands is
-// *observationally identical* to short-circuiting, and we lower && / || to
-// branch-free integer logic. That keeps every expression side-effect-free and
-// stack-balanced, which is exactly what the control-flow-flattening generator
-// relies on (no jumps inside an expression).
+// Note on && / || and ?: (M16): they keep TypeScript's semantics — the right
+// operand of &&/|| runs only when the left one does not decide the result, and
+// only the selected arm of ?: runs. codegen picks the lowering per node: when
+// the skipped part is pure and cannot trap, a branch-free integer form (no
+// jumps); when it could trap (division, a bounds-checked subscript) or has a
+// side effect (a user call), a real short-circuit whose jumps stay inside the
+// expression. Either way an expression is one stack-balanced value, which the
+// control-flow-flattening generator relies on.
+//
+// Array subscripts are bounds-checked per dimension (M16): a constant subscript
+// at compile time, a dynamic one at run time (out of range -> bad-global trap),
+// so `board[N]` can never reach the next state slot.
 
 import ts from "typescript";
 import { DRAW } from "./opcodes.js";
@@ -418,7 +423,11 @@ class Builder {
       throw this.err(node, "unsupported unary operator in a constant expression");
     }
     if (ts.isIdentifier(node)) {
-      if (this.consts.has(node.text)) return this.consts.get(node.text);
+      // A local/param shadows a same-named const (as in expr()), and it is a
+      // runtime value — so it is not a constant here, whatever the const holds.
+      if (this.consts.has(node.text) && this.localSlot(node.text) === undefined) {
+        return this.consts.get(node.text);
+      }
       throw this.err(node, `'${node.text}' is not a constant (only literals, char literals, enum members, and earlier consts are allowed here)`);
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
@@ -957,14 +966,7 @@ class Builder {
   incDecStmt(target, op, errNode) {
     const one = { kind: "num", v: 1 };
     if (ts.isElementAccessExpression(target)) {
-      const { base, len, index } = this.indexAccess(target);
-      return {
-        kind: "store-index",
-        base,
-        len,
-        index,
-        expr: { kind: "binop", op, left: { kind: "index", base, len, index }, right: one },
-      };
+      return this.elementStore(target, this.indexAccess(target), one, op);
     }
     if (!ts.isIdentifier(target)) {
       throw this.err(errNode, "`++`/`--` target must be a variable or array element");
@@ -1023,19 +1025,8 @@ class Builder {
 
     // Array element target: `board[i] = e` (and compound forms).
     if (ts.isElementAccessExpression(e.left)) {
-      const { base, len, index } = this.indexAccess(e.left);
-      let expr = this.expr(e.right);
-      if (compound) {
-        // Desugar `a[i] op= e` to `a[i] = a[i] op e`. The index is pure in this
-        // subset (no side-effecting expressions), so evaluating it twice is safe.
-        expr = {
-          kind: "binop",
-          op: compound,
-          left: { kind: "index", base, len, index },
-          right: expr,
-        };
-      }
-      return { kind: "store-index", base, len, index, expr };
+      const acc = this.indexAccess(e.left);
+      return this.elementStore(e.left, acc, this.expr(e.right), compound);
     }
 
     if (!ts.isIdentifier(e.left)) {
@@ -1074,6 +1065,42 @@ class Builder {
     return { kind: "assign", g, expr };
   }
 
+  // `arr[idx] = value`, or `arr[idx] op= value` when `op` is given (also
+  // `arr[idx]++`). TypeScript evaluates the subscript first and exactly once.
+  // codegen pushes the value before the index (STOREI's operand order), and a
+  // compound store reads and writes the element through two copies of the
+  // index; that is observably the same only when no call is involved. A call in
+  // the subscript would run twice (compound) or after the value (plain), and a
+  // call in the value could change state the subscript reads — so then the flat
+  // index (bounds checks included) is computed once into a temp slot (M16).
+  elementStore(node, acc, value, op) {
+    const { base, len } = acc;
+    let index = acc.index;
+    const pre = [];
+    // A constant index (e.g. `grid[1][2]`) reads no state and runs nothing, so
+    // its position in the evaluation order is unobservable.
+    if (foldIr(index) === undefined && (containsCall(index) || containsCall(value))) {
+      const slot = this.indexTempSlot(node);
+      pre.push({ kind: "local-store", slot, expr: index });
+      index = { kind: "local-load", slot };
+    }
+    const expr = op
+      ? { kind: "binop", op, left: { kind: "index", base, len, index }, right: value }
+      : value;
+    const store = { kind: "store-index", base, len, index, expr };
+    return pre.length ? { kind: "block", stmts: [...pre, store] } : store;
+  }
+
+  // The function's temp slot for an element store's precomputed index. One per
+  // function suffices: it is live only within a single store statement, and a
+  // statement never nests inside an expression. `#` keeps it clear of user names.
+  indexTempSlot(node) {
+    if (this.scope.ixSlot === undefined) {
+      this.scope.ixSlot = this.declareLocal(node, "#ix");
+    }
+    return this.scope.ixSlot;
+  }
+
   // Look up a local/param slot in the active scope, or undefined if none.
   localSlot(name) {
     return this.scope ? this.scope.names.get(name) : undefined;
@@ -1085,10 +1112,11 @@ class Builder {
   }
 
   // Resolve `arr[i]` or `grid[r][c]` (any rank) to { base, len, index }, where
-  // `index` is the IR for the row-major flat offset within the array. codegen
-  // emits base+index then LOADI/STOREI, with a single bounds check against the
-  // globals window. Only arrays may be indexed, and the rank must match the
-  // declaration exactly (partial indexing like `grid[r]` is not a value).
+  // `index` is the IR for the row-major flat offset within the array, with
+  // every subscript bounds-checked against its dimension (M16). codegen emits
+  // base+index then LOADI/STOREI. Only arrays may be indexed, and the rank must
+  // match the declaration exactly (partial indexing like `grid[r]` is not a
+  // value).
   indexAccess(node) {
     // Peel nested ElementAccessExpressions to collect indices outer-to-inner.
     // `grid[r][c]` -> node(expr=grid[r], arg=c); innermost expr is the name.
@@ -1121,11 +1149,31 @@ class Builder {
     }
 
     // Build the flat offset: Σ idx_i * stride_i. For a 1-D array stride is [1]
-    // so this reduces to the single index, matching the old behavior exactly.
+    // so this reduces to the single index.
+    //
+    // Each subscript is checked against ITS OWN dimension (M16), not just the
+    // flat total: `grid[0][C]` would otherwise land in row 1, and `board[N]` in
+    // the next state slot. A constant subscript is checked here; a dynamic one
+    // is wrapped in a `bounds` node that traps at run time.
     const strides = arr.strides || [1];
+    const dims = arr.dims || [arr.len];
     let index = null;
     for (let d = 0; d < idxNodes.length; d++) {
-      const term0 = this.expr(idxNodes[d]);
+      const sub = this.expr(idxNodes[d]);
+      const k = foldIr(sub);
+      let term0;
+      if (k !== undefined) {
+        if (k < 0 || k >= dims[d]) {
+          const which = rank > 1 ? `subscript ${d + 1} of '${name}'` : `index into '${name}'`;
+          throw this.err(
+            idxNodes[d],
+            `${which} is ${k}, out of bounds (valid range is 0..${dims[d] - 1})`
+          );
+        }
+        term0 = { kind: "num", v: k };
+      } else {
+        term0 = { kind: "bounds", expr: sub, n: dims[d] };
+      }
       const s = strides[d];
       const term = s === 1 ? term0 : { kind: "binop", op: "MUL", left: term0, right: { kind: "num", v: s } };
       index = index === null ? term : { kind: "binop", op: "ADD", left: index, right: term };
@@ -1280,26 +1328,18 @@ class Builder {
     if (ts.isCallExpression(node)) return this.call(node);
 
     if (ts.isConditionalExpression(node)) {
-      // `cond ? a : b`. Lowered branch-free (bool(cond)*a + (1-bool(cond))*b) so
-      // it composes with the flattening generator, which requires expressions to
-      // emit no jumps. Branch-free means BOTH arms are always evaluated, so a
-      // side-effecting arm (a function call) would run even when not selected —
-      // reject that to keep observable behavior identical to real `?:`.
+      // `cond ? a : b`. Only the selected arm is evaluated, as in TS (M16): a
+      // pure, trap-free pair lowers branch-free, otherwise codegen emits a real
+      // branch — so an arm may call a function or divide by a runtime value.
       const cond = this.expr(node.condition);
       const whenTrue = this.expr(node.whenTrue);
       const whenFalse = this.expr(node.whenFalse);
-      if (containsCall(whenTrue) || containsCall(whenFalse)) {
-        throw this.err(
-          node,
-          "a function call may not appear in a ?: branch (both branches are evaluated); use an if-statement instead"
-        );
-      }
       return { kind: "ternary", cond, whenTrue, whenFalse };
     }
 
     if (ts.isBinaryExpression(node)) {
       const k = node.operatorToken.kind;
-      // Logical &&/|| : pure operands, so lowered branch-free (see file note).
+      // Logical &&/|| with TS short-circuit semantics (see file note).
       if (k === ts.SyntaxKind.AmpersandAmpersandToken) {
         return { kind: "logic", op: "AND", left: this.expr(node.left), right: this.expr(node.right) };
       }
@@ -1538,8 +1578,45 @@ function switchEscapingJump(node) {
   return found;
 }
 
-// Does an IR expression contain a user-function CALL anywhere? Used to reject
-// side-effecting arms in a branch-free ternary (both arms are evaluated).
+// Fold an already-lowered IR expression to its i32 value when it is built only
+// from literals (a const or enum member has already become a `num`), else
+// undefined. Used to bounds-check a constant subscript at compile time. Works
+// on the IR — not the TS node — so a local that shadows a const is never
+// mistaken for it. Arithmetic wraps exactly like the VM; a division by a
+// constant zero is left to run (and trap) rather than folded.
+function foldIr(node) {
+  if (node.kind === "num") return node.v | 0;
+  if (node.kind === "neg") {
+    const v = foldIr(node.expr);
+    return v === undefined ? undefined : (-v) | 0;
+  }
+  if (node.kind !== "binop") return undefined;
+  const a = foldIr(node.left);
+  if (a === undefined) return undefined;
+  const b = foldIr(node.right);
+  if (b === undefined) return undefined;
+  switch (node.op) {
+    case "ADD": return (a + b) | 0;
+    case "SUB": return (a - b) | 0;
+    case "MUL": return Math.imul(a, b);
+    case "DIV": return b === 0 ? undefined : (a / b) | 0;
+    case "MOD": return b === 0 ? undefined : (a % b) | 0;
+    case "MIN": return Math.min(a, b);
+    case "MAX": return Math.max(a, b);
+    case "BAND": return a & b;
+    case "BOR": return a | b;
+    case "BXOR": return a ^ b;
+    case "SHL": return a << (b & 31);
+    case "SHR": return a >> (b & 31);
+    case "USHR": return (a >>> (b & 31)) | 0;
+    default: return undefined;
+  }
+}
+
+// Does an IR expression contain a user-function CALL anywhere? Used to reject a
+// call argument to the macros that may evaluate an argument more than once
+// (abs/sign/clamp), and to decide when an element store must compute its index
+// into a temp first (M16).
 function containsCall(node) {
   if (!node || typeof node !== "object") return false;
   if (node.kind === "call") return true;

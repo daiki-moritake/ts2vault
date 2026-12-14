@@ -275,13 +275,13 @@ test("switch: a case ending in `return` is accepted (return is a valid terminato
   );
 });
 
-test("ternary: a function call in a branch is rejected", () => {
-  assert.throws(
-    () =>
-      compile(
-        `let a: i32;\nfunction f(): i32 { return 1; }\nexport function tick(): void { a = a > 0 ? f() : 0; }`
-      ),
-    /function call may not appear in a \?: branch/
+test("ternary: a function call in a branch is accepted (M16: only the chosen arm runs)", () => {
+  // Pre-M16 the ternary was always branch-free (both arms evaluated), so a call
+  // in an arm was rejected. M16 lowers such a ternary to a real branch.
+  assert.doesNotThrow(() =>
+    compile(
+      `let a: i32;\nfunction f(): i32 { return 1; }\nexport function tick(): void { a = a > 0 ? f() : 0; }`
+    )
   );
 });
 
@@ -562,6 +562,91 @@ test("M15: binary/octal/hex literals and separators all parse", () => {
   assert.doesNotThrow(() =>
     compile(`const A: i32 = 0b1010_0101;\nconst B: i32 = 0o17_7;\nconst C: i32 = 0xFF_FF;\nconst D: i32 = 1_000_000;\nlet x: i32;\nexport function tick(): void { x = A + B + C + D; }`)
   );
+});
+
+// --- M16: semantic correctness (short-circuit, lazy ?:, bounds, eval order) --
+
+test("M16: a constant out-of-bounds index is a compile error", () => {
+  assert.throws(
+    () => compile(`let board: i32[5];\nlet v: i32;\nexport function tick(): void { v = board[5]; }`),
+    /index into 'board' is 5, out of bounds \(valid range is 0\.\.4\)/
+  );
+  assert.throws(
+    () => compile(`let board: i32[5];\nexport function tick(): void { board[0 - 1] = 1; }`),
+    /index into 'board' is -1, out of bounds/
+  );
+  // A const or enum member is a constant subscript too.
+  assert.throws(
+    () => compile(`const N: i32 = 5;\nlet board: i32[5];\nexport function tick(): void { board[N] += 1; }`),
+    /index into 'board' is 5/
+  );
+});
+
+test("M16: each subscript of a multi-dim array is checked against its own dimension", () => {
+  // g[0][3] has flat offset 3 < 6, but column 3 is out of range for i32[2][3].
+  assert.throws(
+    () => compile(`let g: i32[2][3];\nexport function tick(): void { g[0][3] = 1; }`),
+    /subscript 2 of 'g' is 3, out of bounds \(valid range is 0\.\.2\)/
+  );
+  assert.throws(
+    () => compile(`let g: i32[2][3];\nlet v: i32;\nexport function tick(): void { v = g[2][0]; }`),
+    /subscript 1 of 'g' is 2/
+  );
+});
+
+test("M16: in-range constant subscripts still compile", () => {
+  assert.doesNotThrow(() =>
+    compile(`const N: i32 = 5;\nlet board: i32[5];\nlet g: i32[2][3];\nexport function tick(): void { board[N - 1] = 1; g[1][2] = board[0]; }`)
+  );
+});
+
+test("M16: a local that shadows a const is not treated as a constant", () => {
+  // Index: the param K (not the const K = 9) is the subscript, so this is a
+  // dynamic, run-time-checked index — not a compile-time out-of-bounds error.
+  assert.doesNotThrow(() =>
+    compile(`const K: i32 = 9;\nlet board: i32[5];\nfunction at(K: i32): i32 { return board[K]; }\nexport function tick(): void { board[0] = at(1); }`)
+  );
+  // `**`: with K a runtime param it is a runtime `**` (rejected), not 3 ** 2.
+  assert.throws(
+    () => compile(`const K: i32 = 3;\nlet v: i32;\nfunction f(K: i32): i32 { return K ** 2; }\nexport function tick(): void { v = f(5); }`),
+    /only supported in a constant expression/
+  );
+});
+
+test("M16: mayTrapOrEffect classifies what && / || / ?: may skip", async () => {
+  const { mayTrapOrEffect } = await import("../src/codegen.js");
+  const num = (v) => ({ kind: "num", v });
+  const load = { kind: "load", g: 0 };
+  assert.equal(mayTrapOrEffect({ kind: "binop", op: "ADD", left: load, right: num(1) }), false);
+  assert.equal(mayTrapOrEffect({ kind: "binop", op: "DIV", left: load, right: num(2) }), false, "/ nonzero const");
+  assert.equal(mayTrapOrEffect({ kind: "binop", op: "DIV", left: num(1), right: load }), true, "/ runtime value");
+  assert.equal(mayTrapOrEffect({ kind: "binop", op: "MOD", left: load, right: num(0) }), true, "% 0");
+  assert.equal(mayTrapOrEffect({ kind: "call", name: "f", args: [] }), true);
+  assert.equal(mayTrapOrEffect({ kind: "bounds", expr: load, n: 4 }), true);
+  assert.equal(
+    mayTrapOrEffect({ kind: "neg", expr: { kind: "index", base: 0, len: 4, index: { kind: "bounds", expr: load, n: 4 } } }),
+    true,
+    "nested bounds"
+  );
+});
+
+test("M16: && / || / ?: stay branch-free when the skipped part is pure", async () => {
+  const { emitExpr } = await import("../src/codegen.js");
+  const jumps = (node) => {
+    const out = [];
+    emitExpr(out, node);
+    return out.filter((i) => i.op === "JZ" || i.op === "JNZ" || i.op === "JMP").length;
+  };
+  const load = (g) => ({ kind: "load", g });
+  const pure = { kind: "binop", op: "LT", left: load(0), right: load(1) };
+  const risky = { kind: "binop", op: "DIV", left: { kind: "num", v: 100 }, right: load(0) };
+  assert.equal(jumps({ kind: "logic", op: "AND", left: pure, right: pure }), 0);
+  assert.equal(jumps({ kind: "logic", op: "OR", left: pure, right: pure }), 0);
+  assert.equal(jumps({ kind: "ternary", cond: pure, whenTrue: load(0), whenFalse: load(1) }), 0);
+  // A risky right operand / arm gets a real short-circuit / branch.
+  assert.equal(jumps({ kind: "logic", op: "AND", left: pure, right: risky }), 1);
+  assert.equal(jumps({ kind: "logic", op: "OR", left: pure, right: risky }), 1);
+  assert.equal(jumps({ kind: "ternary", cond: pure, whenTrue: risky, whenFalse: load(1) }), 2);
 });
 
 test("const: assigning to a const is rejected", () => {
