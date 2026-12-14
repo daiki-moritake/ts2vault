@@ -55,6 +55,20 @@ declare function sign(x: i32): i32;
 declare function clamp(x: i32, lo: i32, hi: i32): i32;
 
 /**
+ * Smallest of three i32 values. A pure built-in (M15) that lowers to
+ * `min(min(a, b), c)` — no VM op or call frame. Each argument is evaluated
+ * exactly once, so a function-call argument is allowed.
+ */
+declare function min3(a: i32, b: i32, c: i32): i32;
+
+/**
+ * Largest of three i32 values. A pure built-in (M15) that lowers to
+ * `max(max(a, b), c)` — no VM op or call frame. Each argument is evaluated
+ * exactly once, so a function-call argument is allowed.
+ */
+declare function max3(a: i32, b: i32, c: i32): i32;
+
+/**
  * Draw intrinsic: clear the canvas to `color` (0xRRGGBBAA). Statement only —
  * it emits a draw command and returns nothing; it may not be used in an
  * expression. The VM is agnostic to color meaning; the runtime canvas driver
