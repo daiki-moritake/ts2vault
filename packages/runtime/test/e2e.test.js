@@ -1436,3 +1436,105 @@ test("M16: an element store evaluates its subscript first and exactly once", asy
     assert.equal(m.get("board[4]"), 0, tag);
   });
 });
+
+// --- M17: differential fuzzing (reference interpreter vs real VM) -----------
+
+import { Reference, BudgetExceeded } from "../../compiler/fuzz/reference.js";
+import { generate as genProgram, tsParseRejects } from "../../compiler/fuzz/generate.js";
+
+// A small, DETERMINISTIC slice of the fuzzer runs in CI: fixed seeds, so it is
+// fast and reproducible. The full sweep (thousands of seeds) is run by hand via
+// `node packages/compiler/fuzz/run.mjs`. Each seed is a random in-subset
+// program; we assert the plain-reading reference interpreter and the real
+// bytecode VM agree tick-by-tick on state and traps, on BOTH codegens. This is
+// what found the M16/M17 semantic bugs (short-circuit, lazy ?:, bounds,
+// element-store order).
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test("differential fuzz: reference interpreter == VM over fixed seeds (both codegens)", async () => {
+  const SEEDS = 120;
+  const TICKS = 60;
+  let ran = 0;
+  for (let s = 1; s <= SEEDS; s++) {
+    const src = genProgram(s);
+    // Skip a program TS itself cannot parse (a TS grammar ambiguity the
+    // generator can stumble into, not a compiler concern).
+    if (tsParseRejects(src)) continue;
+    try {
+      new Reference(src);
+    } catch {
+      continue; // outside what the reference models
+    }
+
+    for (const flatten of [true, false]) {
+      const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten });
+      const ref = new Reference(src);
+      const vm = await freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
+      assert.equal(ref.numGlobals, vm.numGlobals, `seed ${s}: slot count`);
+
+      const rand = mulberry(s ^ 0x9e3779b9);
+      for (let t = 0; t < TICKS; t++) {
+        if (t % 5 === 0) {
+          for (let k = 0; k < vm.numGlobals; k++) {
+            if (rand() < 0.3) {
+              const v = ((rand() * 20) | 0) - 8;
+              vm.setSlot(k, v);
+              ref.setSlot(k, v);
+            }
+          }
+        }
+        let rt;
+        try {
+          rt = ref.tick();
+        } catch (e) {
+          if (e instanceof BudgetExceeded) break;
+          throw e;
+        }
+        const vtr = vm.tick();
+        assert.equal(rt, vtr, `seed ${s} flatten=${flatten} tick ${t}: trap`);
+        const rs = ref.snapshot();
+        const vs = vm.snapshot();
+        for (let i = 0; i < rs.length; i++) {
+          assert.equal(rs[i], vs[i], `seed ${s} flatten=${flatten} tick ${t}: slot ${i}`);
+        }
+        if (rt === "ok") {
+          const rd = ref.drawCommands();
+          const vd = Array.from(vm.drawCommands());
+          assert.deepEqual(vd, rd, `seed ${s} flatten=${flatten} tick ${t}: draw`);
+        } else {
+          break;
+        }
+      }
+      ran++;
+    }
+  }
+  assert.ok(ran >= 2 * 100, `expected most of ${SEEDS} seeds to run, got ${ran / 2}`);
+});
+
+test("M17: an element store's subscript is checked before a trapping value (both codegens)", async () => {
+  // Regression for the M17 fix: `g[1][e] = 50 / c` with e out of range and
+  // c = 0 must report the SUBSCRIPT's trap (bad-global), because TS evaluates
+  // the LHS subscript before the RHS. Before the fix the VM emitted the value
+  // first and reported div-by-zero.
+  const src = `
+    let e: i32;
+    let c: i32;
+    let g: i32[2][3];
+    export function tick(): void { g[1][e] = 50 / c; }
+  `;
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const vm = await freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
+    vm.set("e", 9).set("c", 0);
+    assert.equal(vm.tick(), "bad-global", `subscript trap wins (flatten=${flatten})`);
+  }
+});

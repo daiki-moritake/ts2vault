@@ -649,6 +649,24 @@ test("M16: && / || / ?: stay branch-free when the skipped part is pure", async (
   assert.equal(jumps({ kind: "ternary", cond: pure, whenTrue: risky, whenFalse: load(1) }), 2);
 });
 
+test("M17: an element store with a dynamic subscript and a trapping value computes the index first", async () => {
+  // The subscript must be evaluated (and bounds-checked) before the value, as
+  // in TS. The compiler enforces this by hoisting the flat index into a temp
+  // slot (`#ix`) first when the value can trap — even with no call in the
+  // value. The hoist is observable as an extra tick() local slot.
+  const { compileSource } = await import("../src/frontend-ts.js");
+  const withTrap = compileSource(
+    `let e: i32;\nlet c: i32;\nlet g: i32[2][3];\nexport function tick(): void { g[1][e] = 50 / c; }`
+  );
+  const pureVal = compileSource(
+    `let e: i32;\nlet g: i32[2][3];\nexport function tick(): void { g[1][e] = 5; }`
+  );
+  // A pure value with a dynamic subscript needs no hoist (order unobservable).
+  assert.equal(pureVal.tickLocals, 0, "pure value: no temp slot");
+  // A trapping value forces the index into a temp, so tick() reserves one local.
+  assert.equal(withTrap.tickLocals, 1, "trapping value: index hoisted to a temp");
+});
+
 test("const: assigning to a const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nexport function tick(): void { A = 2; }`),

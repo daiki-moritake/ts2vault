@@ -19,7 +19,8 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > 型アサーション消去・`abs`/`sign`/`clamp`）。**M15 実装済み**（言語網羅の仕上げ:
 > 定数式のべき乗 `**`・`min3`/`max3`・2 進/8 進リテラル網羅）。**M16 実装済み**（意味論の
 > 正当性: `&&`/`||` の本物の短絡・`?:` の遅延評価・次元ごとの配列境界チェック・
-> 要素代入の評価順序）。詳細はロードマップ参照。
+> 要素代入の評価順序）。**M17 実装済み**（差分ファジング: 独立した参照インタプリタと
+> 実 VM を突き合わせ、残る評価順序バグ 1 件を発見・修正）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
@@ -373,6 +374,17 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       f を 1 回だけ評価）、**(5)** ローカルが同名 const をシャドウするとき定数畳み込みが
       const を誤用していた件。評価を省く側が純粋な `&&`/`||`/`?:` は従来どおり分岐なし。
       全テスト（Rust 27・compiler 98・plugin 6・runtime e2e 56・browser e2e 6）緑
+- [x] M17: 差分ファジング（**VM 命令追加なし**・v5 互換）— コンパイラと一切コードを
+      共有しない**参照インタプリタ**（TS AST をそのまま TS の評価規則で実行）を書き、
+      ランダムな部分集合内プログラムを生成して、参照と実 wasm VM を tick 単位で
+      状態・trap・描画コマンドまで突き合わせる（両コード生成）。M16 の修正を裏取り
+      しつつ、**M16 が取りこぼした 1 件**を発見・修正: 要素代入 `a[動的添字] = 値` で
+      **値が trap しうる**とき（関数呼び出しが無くても。例 `g[1][e] = 50 / c`）、
+      添字の境界チェックより先に値の trap が出ていた（TS は左辺の添字が先）。添字を
+      先に temp へ計算するよう修正。`node packages/compiler/fuzz/run.mjs [件数] [開始seed]`
+      で数千 seed を一括実行でき、CI には固定 seed の縮小版を runtime e2e に常駐。
+      全テスト（Rust 27・compiler 99・plugin 6・runtime e2e 58・browser e2e 6）緑。
+      数千 seed の手動スイープも ref==VM で一致
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

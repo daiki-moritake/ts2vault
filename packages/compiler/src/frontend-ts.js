@@ -50,6 +50,7 @@
 
 import ts from "typescript";
 import { DRAW } from "./opcodes.js";
+import { mayTrapOrEffect } from "./codegen.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }.
 const DRAW_FNS = {
@@ -1066,20 +1067,30 @@ class Builder {
   }
 
   // `arr[idx] = value`, or `arr[idx] op= value` when `op` is given (also
-  // `arr[idx]++`). TypeScript evaluates the subscript first and exactly once.
-  // codegen pushes the value before the index (STOREI's operand order), and a
-  // compound store reads and writes the element through two copies of the
-  // index; that is observably the same only when no call is involved. A call in
-  // the subscript would run twice (compound) or after the value (plain), and a
-  // call in the value could change state the subscript reads — so then the flat
-  // index (bounds checks included) is computed once into a temp slot (M16).
+  // `arr[idx]++`). TypeScript evaluates the subscript first and exactly once,
+  // then the value. codegen emits the value BEFORE the index (STOREI pops index
+  // then value), and a compound/`++` store reads the element through a second
+  // copy of the index. Both are observable in the wrong way when:
+  //   - the index can trap or has a side effect (a bounds-checked dynamic
+  //     subscript, or a call): it must run once, and before the value; or
+  //   - the value can trap or has a side effect: its trap/effect must not come
+  //     before the subscript's own evaluation (incl. its bounds check).
+  // In those cases the flat index (bounds checks included) is computed once
+  // into a temp slot first (M16/M17), so the emitted order matches TS. A
+  // constant index (e.g. `grid[1][2]`) reads no state and cannot trap, so its
+  // position is unobservable and it is left inline.
   elementStore(node, acc, value, op) {
     const { base, len } = acc;
     let index = acc.index;
     const pre = [];
-    // A constant index (e.g. `grid[1][2]`) reads no state and runs nothing, so
-    // its position in the evaluation order is unobservable.
-    if (foldIr(index) === undefined && (containsCall(index) || containsCall(value))) {
+    const indexRisky = mayTrapOrEffect(index); // can trap (bounds) or has a call
+    // Hoist the index into a temp (compute it once, first) when either:
+    //   - it is risky AND read more than once (a compound/`++` store reads then
+    //     writes through the index), so it must not run twice; or
+    //   - it is risky AND the value is risky, so the index's own
+    //     trap/effect/bounds-check must happen before the value's.
+    // A pure index (no trap, no call) is reorder-safe and left inline.
+    if (indexRisky && (op !== undefined || mayTrapOrEffect(value))) {
       const slot = this.indexTempSlot(node);
       pre.push({ kind: "local-store", slot, expr: index });
       index = { kind: "local-load", slot };
