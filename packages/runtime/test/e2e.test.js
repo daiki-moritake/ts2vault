@@ -1437,33 +1437,26 @@ test("M16: an element store evaluates its subscript first and exactly once", asy
   });
 });
 
-// --- M17: differential fuzzing (reference interpreter vs real VM) -----------
+// --- M17/M18: differential fuzzing (reference interpreter vs real VM) -------
 
-import { Reference, BudgetExceeded } from "../../compiler/fuzz/reference.js";
+import { Reference } from "../../compiler/fuzz/reference.js";
 import { generate as genProgram, tsParseRejects } from "../../compiler/fuzz/generate.js";
+import { differential } from "../../compiler/fuzz/differential.js";
 
 // A small, DETERMINISTIC slice of the fuzzer runs in CI: fixed seeds, so it is
 // fast and reproducible. The full sweep (thousands of seeds) is run by hand via
 // `node packages/compiler/fuzz/run.mjs`. Each seed is a random in-subset
-// program; we assert the plain-reading reference interpreter and the real
-// bytecode VM agree tick-by-tick on state and traps, on BOTH codegens. This is
-// what found the M16/M17 semantic bugs (short-circuit, lazy ?:, bounds,
-// element-store order).
-function mulberry(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
+// program — scoping, user functions, switch shapes, risky && / || / ?: and
+// element stores; we assert the plain-reading reference interpreter and the
+// real bytecode VM agree tick-by-tick on state, traps and draws, on BOTH
+// codegens, recovering after each trap as the host does. This is what found
+// the M16/M17 semantic bugs (short-circuit, lazy ?:, bounds, element-store
+// order).
 test("differential fuzz: reference interpreter == VM over fixed seeds (both codegens)", async () => {
   const SEEDS = 120;
   const TICKS = 60;
   let ran = 0;
+  let ticks = 0;
   for (let s = 1; s <= SEEDS; s++) {
     const src = genProgram(s);
     // Skip a program TS itself cannot parse (a TS grammar ambiguity the
@@ -1477,47 +1470,16 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
 
     for (const flatten of [true, false]) {
       const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten });
-      const ref = new Reference(src);
-      const vm = await freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
-      assert.equal(ref.numGlobals, vm.numGlobals, `seed ${s}: slot count`);
-
-      const rand = mulberry(s ^ 0x9e3779b9);
-      for (let t = 0; t < TICKS; t++) {
-        if (t % 5 === 0) {
-          for (let k = 0; k < vm.numGlobals; k++) {
-            if (rand() < 0.3) {
-              const v = ((rand() * 20) | 0) - 8;
-              vm.setSlot(k, v);
-              ref.setSlot(k, v);
-            }
-          }
-        }
-        let rt;
-        try {
-          rt = ref.tick();
-        } catch (e) {
-          if (e instanceof BudgetExceeded) break;
-          throw e;
-        }
-        const vtr = vm.tick();
-        assert.equal(rt, vtr, `seed ${s} flatten=${flatten} tick ${t}: trap`);
-        const rs = ref.snapshot();
-        const vs = vm.snapshot();
-        for (let i = 0; i < rs.length; i++) {
-          assert.equal(rs[i], vs[i], `seed ${s} flatten=${flatten} tick ${t}: slot ${i}`);
-        }
-        if (rt === "ok") {
-          const rd = ref.drawCommands();
-          const vd = Array.from(vm.drawCommands());
-          assert.deepEqual(vd, rd, `seed ${s} flatten=${flatten} tick ${t}: draw`);
-        } else {
-          break;
-        }
-      }
+      const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
+      const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
+      assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
       ran++;
+      ticks += r.ticks;
     }
   }
   assert.ok(ran >= 2 * 100, `expected most of ${SEEDS} seeds to run, got ${ran / 2}`);
+  // Recovery after a trap keeps each run going: nearly every tick is compared.
+  assert.ok(ticks >= ran * TICKS * 0.9, `expected ~${ran * TICKS} ticks compared, got ${ticks}`);
 });
 
 test("M17: an element store's subscript is checked before a trapping value (both codegens)", async () => {
@@ -1537,4 +1499,122 @@ test("M17: an element store's subscript is checked before a trapping value (both
     vm.set("e", 9).set("c", 0);
     assert.equal(vm.tick(), "bad-global", `subscript trap wins (flatten=${flatten})`);
   }
+});
+
+// --- M18: TS block scoping + switch ergonomics (run, both codegens) ---------
+
+test("M18: a block local shadows a global without touching it (both codegens)", async () => {
+  // Pre-M18 a block's `let x` was a function-wide local, so `x` after the block
+  // still read the local (8) instead of the global (1); a loop's `let i` leaked
+  // the same way into a same-named outer local.
+  const src = `
+    let x: i32;
+    let y: i32;
+    let s: i32;
+    let f: i32;
+    export function tick(): void {
+      { let x: i32 = 5; x = x + 2; y = x; }
+      x = x + 1;
+      let t: i32 = 10;
+      { let t: i32 = 20; s = t; }
+      s = s + t;
+      let i: i32 = 100;
+      for (let i: i32 = 0; i < 3; i++) { f += i; }
+      f = f + i;
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const m = await fresh();
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("y"), 7, `inner x (${tag})`);
+    assert.equal(m.get("x"), 1, `global x untouched by the block (${tag})`);
+    assert.equal(m.get("s"), 30, `inner t then outer t (${tag})`);
+    assert.equal(m.get("f"), 103, `0+1+2, then the outer i (${tag})`);
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("x"), 2, tag);
+    assert.equal(m.get("f"), 206, tag);
+  });
+});
+
+test("M18: loop variables are reused by sibling loops and shadowed by nested ones (both codegens)", async () => {
+  const src = `
+    let s: i32;
+    let o: i32;
+    export function tick(): void {
+      s = 0;
+      for (let i: i32 = 0; i < 3; i++) { s += i; }
+      for (let i: i32 = 0; i < 2; i++) {
+        for (let i: i32 = 10; i < 12; i++) { s += i; }
+        s += 100;
+      }
+      o = 0;
+      for (let i: i32 = 0; i < 3; i++) { let k: i32 = i * 2; o = o * 10 + k; }
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const m = await fresh();
+    assert.equal(m.tick(), "ok", tag);
+    // 0+1+2, then twice (10+11) + 100: the inner i never disturbs the outer one.
+    assert.equal(m.get("s"), 3 + 2 * 21 + 200, tag);
+    assert.equal(m.get("o"), 24, `k is fresh each iteration: 0, 2, 4 (${tag})`);
+  });
+});
+
+test("M18: switch — case braces, continue ending a case, break from a nested if (both codegens)", async () => {
+  const src = `
+    let y: i32;
+    let o: i32;
+    export function tick(): void {
+      o = 0;
+      for (let i: i32 = 0; i < 5; i++) {
+        switch (i) {
+          case 0: { let t: i32 = 1; o += t; break; }
+          case 1: if (y > 0) { break; } o += 10; break;
+          case 2: o += 100; continue;
+          case 3: { const t: i32 = 5; o += t * 10000; continue; }
+          default: o += 7;
+        }
+        o += 1000;
+      }
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    // continue skips the `o += 1000` for i = 2, 3; break only leaves the switch.
+    let m = await fresh({ y: 0 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("o"), 1 + 10 + 100 + 50000 + 7 + 3000, tag);
+    // y > 0: the nested break exits the switch (not the loop) and skips `o += 10`.
+    m = await fresh({ y: 1 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("o"), 1 + 100 + 50000 + 7 + 3000, tag);
+  });
+});
+
+test("M18: a param shadows a global; return from inside a switch inside a loop (both codegens)", async () => {
+  const src = `
+    let a: i32;
+    let r: i32;
+    let q: i32;
+    function find(a: i32): i32 {
+      for (let i: i32 = 0; i < 10; i++) {
+        switch (i) {
+          case 3: if (a == 3) { return i * 10; } break;
+          default: if (i == a) { return i; }
+        }
+      }
+      return -1;
+    }
+    export function tick(): void {
+      r = find(a);
+      q = find(3) + a;
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    for (const [a, r] of [[0, 0], [5, 5], [3, 30], [12, -1]]) {
+      const m = await fresh({ a });
+      assert.equal(m.tick(), "ok", tag);
+      assert.equal(m.get("r"), r, `find(${a}) (${tag})`);
+      assert.equal(m.get("q"), 30 + a, `the param did not overwrite global a (${tag})`);
+    }
+  });
 });

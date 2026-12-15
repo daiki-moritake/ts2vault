@@ -242,16 +242,15 @@ test("switch: a non-constant case label is rejected", () => {
   );
 });
 
-test("switch: a break nested in a case (not the end marker, not in a loop) is rejected", () => {
-  // `if (y) break;` would, under TS semantics, exit the switch; our if/else
-  // desugaring has no switch target, so we reject it rather than silently
-  // escape to an enclosing loop. (Regression: previously mis-lowered.)
-  assert.throws(
-    () =>
-      compile(
-        `let x: i32;\nlet y: i32;\nlet z: i32;\nexport function tick(): void { while (x > 0) { switch (x) { case 1: if (y) break; z = 1; break; default: break; } x = x - 1; } }`
-      ),
-    /escape the switch|not the end-of-case marker/
+test("switch: a break nested in a case (not the end marker, not in a loop) is accepted (M18)", () => {
+  // `if (y) break;` exits the switch, as in TS. Pre-M18 the if/else lowering
+  // had no switch target, so it was rejected (before that, mis-lowered to an
+  // escape from the enclosing loop). M18 wraps the chain in a `breakable`
+  // block; the runtime e2e checks it exits the switch, not the loop.
+  assert.doesNotThrow(() =>
+    compile(
+      `let x: i32;\nlet y: i32;\nlet z: i32;\nexport function tick(): void { while (x > 0) { switch (x) { case 1: if (y) break; z = 1; break; default: break; } x = x - 1; } }`
+    )
   );
 });
 
@@ -448,7 +447,7 @@ test("M14: empty-case fall-through joins the next case (both codegens)", () => {
 test("M14: a non-empty case still must end in break/return", () => {
   assert.throws(
     () => compile(`let s: i32;\nlet o: i32;\nexport function tick(): void { switch (s) { case 0: o = 1; case 1: o = 2; break; } }`),
-    /must end with `break;` or `return`/
+    /must end with `break;`, `continue;` or `return`/
   );
 });
 
@@ -665,6 +664,150 @@ test("M17: an element store with a dynamic subscript and a trapping value comput
   assert.equal(pureVal.tickLocals, 0, "pure value: no temp slot");
   // A trapping value forces the index into a temp, so tick() reserves one local.
   assert.equal(withTrap.tickLocals, 1, "trapping value: index hoisted to a temp");
+});
+
+// --- M18: TS block scoping (lexical scope, TDZ) + switch ergonomics ---------
+
+const tickOf = (body, head = "let a: i32;\nlet b: i32;") => `${head}\nexport function tick(): void {\n${body}\n}`;
+const bothCodegens = (src) => {
+  for (const flatten of [true, false]) compile(src, { seed: 7, flatten });
+};
+
+test("M18: the same name may be declared in sibling blocks and sequential loops", () => {
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      tickOf(`
+        if (a > 0) { let t: i32 = 1; a = t; } else { let t: i32 = 2; a = t; }
+        for (let i: i32 = 0; i < 3; i++) { a += i; }
+        for (let i: i32 = 0; i < 2; i++) { b += i; }
+        { let t: i32 = 3; b = t; }
+      `)
+    )
+  );
+});
+
+test("M18: a block local may shadow an outer local, a global and a const", () => {
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      tickOf(
+        `let t: i32 = 1;
+         { let t: i32 = 2; let a: i32 = t; let K: i32 = a; b = K; }
+         a = t + K;`,
+        "const K: i32 = 9;\nlet a: i32;\nlet b: i32;"
+      )
+    )
+  );
+});
+
+test("M18: each declaration gets its own slot (a shadowing local reserves a new one)", async () => {
+  const { compileSource } = await import("../src/frontend-ts.js");
+  const flat = compileSource(tickOf(`let t: i32 = 1; let u: i32 = 2; a = t + u;`));
+  const nested = compileSource(tickOf(`let t: i32 = 1; { let t: i32 = 2; a = t; } a = a + t;`));
+  assert.equal(flat.tickLocals, 2);
+  assert.equal(nested.tickLocals, 2, "the inner t is a separate binding");
+});
+
+test("M18: using a local before its declaration in the same block is rejected (TDZ)", () => {
+  // TS: the inner `a` is in its temporal dead zone — it does NOT read the global.
+  assert.throws(() => compile(tickOf(`{ b = a; let a: i32 = 1; }`)), /used before its declaration/);
+  assert.throws(() => compile(tickOf(`let t: i32 = t + 1;`)), /used before its declaration/);
+  assert.throws(() => compile(tickOf(`a = 1; let a: i32 = 2;`)), /used before its declaration/);
+});
+
+test("M18: a local is not visible after its block ends", () => {
+  assert.throws(() => compile(tickOf(`{ let t: i32 = 1; } a = t;`)), /unknown variable 't'/);
+  assert.throws(() => compile(tickOf(`for (let i: i32 = 0; i < 3; i++) {} a = i;`)), /unknown variable 'i'/);
+});
+
+test("M18: redeclaring a name in the same block is rejected", () => {
+  assert.throws(() => compile(tickOf(`let t: i32 = 1; let t: i32 = 2;`)), /duplicate local 't'/);
+  assert.throws(
+    () => compile(`let a: i32;\nfunction h(x: i32): i32 { let x: i32 = 1; return x; }\nexport function tick(): void { a = h(1); }`),
+    /duplicate local 'x'/
+  );
+});
+
+test("M18: a declaration directly under if/while/for needs a block", () => {
+  assert.throws(() => compile(tickOf(`if (a > 0) let t: i32 = 1;`)), /needs a block/);
+  assert.throws(() => compile(tickOf(`while (a > 0) let t: i32 = 1;`)), /needs a block/);
+});
+
+test("M18: a function whose frame would exceed CALL's one-byte local count is a positioned error", () => {
+  // 256 sibling blocks, each with its own `t`: each declaration has its own slot.
+  const blocks = Array.from({ length: 256 }, (_, k) => `{ let t: i32 = ${k}; s += t; }`).join(" ");
+  const many = `let s: i32;\nfunction big(): void { ${blocks} }\nexport function tick(): void { big(); }`;
+  assert.throws(
+    () => compile(many),
+    (e) => e instanceof CompileError && /declares 256 locals/.test(e.message) && e.line === 2
+  );
+  const ok = many.replace(/\{ let t: i32 = 255; s \+= t; \}/, "");
+  assert.doesNotThrow(() => compile(ok), "255 locals still fit");
+});
+
+test("M18: a `for` loop's const init variable is accepted and immutable", () => {
+  assert.doesNotThrow(() => bothCodegens(tickOf(`for (const k: i32 = 3; a < k; a++) { b += k; }`)));
+  assert.throws(() => compile(tickOf(`for (const k: i32 = 0; k < 3; k++) {}`)), /cannot modify const local 'k'/);
+});
+
+test("M18: a name declared in one case is rejected in a later case", () => {
+  assert.throws(
+    () => compile(tickOf(`switch (a) { case 0: let t: i32 = 1; b = t; break; case 1: t = 2; break; }`)),
+    /declared in another `case`/
+  );
+  // Two unbraced cases declaring the same name collide (one switch scope in TS).
+  assert.throws(
+    () => compile(tickOf(`switch (a) { case 0: let t: i32 = 1; b = t; break; case 1: let t: i32 = 2; b = t; break; }`)),
+    /duplicate local 't'/
+  );
+});
+
+test("M18: brace-wrapped case bodies have their own scope (break/return inside the braces)", () => {
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      tickOf(`switch (a) {
+        case 0: { let t: i32 = 1; b = t; break; }
+        case 1: { let t: i32 = 2; b = t; break; }
+        case 2:
+        case 3: { const u: i32 = a * 2; b = u; }
+          break;
+        default: { let t: i32 = 3; b = t; }
+      }`)
+    )
+  );
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      `let a: i32;\nfunction h(x: i32): i32 { switch (x) { case 0: { let t: i32 = x + 1; return t; } default: { return 0; } } }\nexport function tick(): void { a = h(a); }`
+    )
+  );
+});
+
+test("M18: `continue` may end a case inside a loop", () => {
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      tickOf(`for (let i: i32 = 0; i < 4; i++) {
+        switch (i) { case 1: a++; continue; case 2: { b++; continue; } default: break; }
+        a += 10;
+      }`)
+    )
+  );
+});
+
+test("M18: `continue` in a switch outside any loop is rejected, with a source position", () => {
+  const src = tickOf(`switch (a) { case 0: b = 1; continue; default: break; }`);
+  assert.throws(
+    () => compile(src),
+    (e) => e instanceof CompileError && /`continue` outside a loop/.test(e.message) && e.line === 4
+  );
+  // A plain `break` / `continue` / unknown label outside a loop are CompileErrors too.
+  for (const body of ["break;", "continue;", "for (let i: i32 = 0; i < 3; i++) { if (a) { continue nope; } }"]) {
+    assert.throws(() => compile(tickOf(body)), (e) => e instanceof CompileError && e.line === 4, body);
+  }
+});
+
+test("M18: a `break` in a nested if (outside any loop) exits the switch", () => {
+  assert.doesNotThrow(() =>
+    bothCodegens(tickOf(`switch (a) { case 0: if (b > 0) { break; } b = 5; break; default: b = 1; }`))
+  );
 });
 
 test("const: assigning to a const is rejected", () => {

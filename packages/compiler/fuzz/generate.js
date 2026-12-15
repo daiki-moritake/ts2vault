@@ -1,15 +1,24 @@
-// Random `.ts2` program generator for differential fuzzing (M17).
+// Random `.ts2` program generator for differential fuzzing (M17, M18).
 //
 // Produces programs inside the subset — ones the compiler accepts and the
-// reference interpreter models — with a deliberate bias toward the shapes M16
-// was about: && / || / ?: whose skipped side divides or indexes, element stores
-// whose subscript or value calls a function, nested loops with labeled jumps,
-// and switch fall-through. The point is coverage of the lowerings, not pretty
-// code.
+// reference interpreter models — biased toward the shapes the compiler
+// rewrites most:
+//   - && / || / ?: whose skipped side divides, indexes or calls (M16);
+//   - element stores whose subscript or value can trap or call (M16, M17);
+//   - lexical scoping (M18): names reused across sibling blocks and loops,
+//     locals shadowing globals / consts / outer locals, params shadowing
+//     globals;
+//   - user functions (M18): params, locals, early `return` from inside loops
+//     and switches, void functions with side effects, calls in a DAG plus one
+//     bounded recursive function — each function is flattened on its own;
+//   - switch: empty-case fall-through, brace-wrapped case bodies with their own
+//     declarations, `continue` ending a case, a `break` from inside an `if`;
+//   - nested and labeled loops, for-of over 1-D/2-D/3-D arrays.
 //
-// Every expression is kept pure OR trap-capable on purpose; the harness runs
-// each program and simply checks the two engines agree, trap or not. Seeded, so
-// a failing seed replays exactly.
+// The generator tracks scope like TS does so every program is valid TS: a name
+// is only read where it is visible and not in its temporal dead zone, and only
+// assigned where its visible binding is writable. Seeded, so a failing seed
+// replays exactly.
 
 import ts from "typescript";
 
@@ -40,210 +49,346 @@ export function generate(seed) {
   const chance = (p) => rand() < p;
   const intLit = () => {
     const r = rand();
-    if (r < 0.2) return 0;
-    if (r < 0.4) return 1;
-    if (r < 0.55) return -1;
-    return ((rand() * 2000) | 0) - 1000;
+    if (r < 0.2) return "0";
+    if (r < 0.4) return "1";
+    if (r < 0.5) return "-1";
+    if (r < 0.56) return pick(["0xFF", "0x10", "0b101", "0b1_0000", "1_000"]);
+    if (r < 0.6) return pick(["'A'", "'0'", "' '"]);
+    return String(((rand() * 2000) | 0) - 1000);
   };
 
-  // --- fixed shape so names always resolve -------------------------------
+  // --- fixed module shape ---------------------------------------------------
   const scalars = ["a", "b", "c", "d", "e"];
-  const arr1 = { name: "arr", len: 6 };
-  const grid = { name: "grid", rows: 3, cols: 4 };
-  const consts = { KW: 7, KH: 5 };
+  const constNames = ["KW", "KH"];
+  const arrays = [
+    { name: "arr", dims: [6] },
+    { name: "grid", dims: [3, 4] },
+    { name: "cube", dims: [2, 2, 3] },
+  ];
 
-  const header = [];
-  for (const [k, v] of Object.entries(consts)) header.push(`const ${k}: i32 = ${v};`);
-  header.push(`enum Dir { Up, Down = 10, Left, Right }`);
-  for (const s of scalars) header.push(`let ${s}: i32;`);
-  header.push(`let ${arr1.name}: i32[${arr1.len}];`);
-  header.push(`let ${grid.name}: i32[${grid.rows}][${grid.cols}];`);
-  header.push(`let out: i32;`);
+  // Names a block may (re)declare at its top: reused across siblings, and
+  // shadowing globals (`a`, `b`) and a const (`KW`) as well as outer locals.
+  const BLOCK_POOL = ["p", "q", "r", "a", "b", "KW"];
+  // Loop variable names, reused by sequential loops and shadowed by nested
+  // ones. Never assigned by generated code, so every loop terminates.
+  const LOOP_POOL = ["i", "j"];
+  // Parameter names (may shadow the globals `a` and `c`).
+  const PARAM_POOL = ["x", "y", "a", "c"];
 
-  // A scalar/const/enum leaf (safe to read anywhere, no trap).
-  const leaf = (depth, locals) => {
-    const opts = [...scalars, ...locals, String(intLit())];
-    if (chance(0.15)) opts.push(pick(Object.keys(consts)));
-    if (chance(0.1)) opts.push(pick(["Dir.Up", "Dir.Down", "Dir.Left", "Dir.Right"]));
-    return pick(opts);
+  // --- scope model ------------------------------------------------------------
+  // env = { vars: [{ name, ro }] innermost last, tdz: Set, fn, loopDepth }
+  //   ro  — not assignable here (a `const` local, a loop variable)
+  //   tdz — names declared later in the current block: must not be referenced
+  //   fn  — the enclosing user function's info, or null in tick()
+  const binding = (env, name) => {
+    for (let i = env.vars.length - 1; i >= 0; i--) if (env.vars[i].name === name) return env.vars[i];
+    return null;
   };
-
-  // A subscript: either an in-range constant literal, or a dynamic expression
-  // (a scalar/local) that MAY be out of range — both engines must bounds-check
-  // it the same way. A constant subscript is never out of range: the compiler
-  // rejects a constant OOB index at compile time (M16), so generating one would
-  // test the compiler's error path, not a miscompile. A dynamic value may trap.
-  const subscript = (dim, depth, locals) => {
-    if (chance(0.5)) return (rand() * dim) | 0; // in-range constant
-    // A genuine runtime value (never a const/literal, which would fold to a
-    // constant and be compile-time checked). Scalars and i32 locals qualify.
-    const dyn = [...scalars, ...locals.filter((n) => /^v\d+$/.test(n))];
-    return pick(dyn);
+  const readable = (env) => {
+    const names = new Set([...scalars, ...env.vars.map((v) => v.name)]);
+    for (const k of constNames) names.add(k);
+    for (const n of env.tdz) names.delete(n);
+    return [...names];
   };
+  const writable = (env) =>
+    [...new Set([...scalars, ...env.vars.map((v) => v.name)])].filter((n) => {
+      if (env.tdz.has(n)) return false;
+      const b = binding(env, n);
+      return b ? !b.ro : scalars.includes(n);
+    });
+  // A visible name that holds a runtime value (never a compile-time constant):
+  // safe as a dynamic subscript. A const name shadowed by a local qualifies.
+  const runtimeNames = (env) =>
+    readable(env).filter((n) => scalars.includes(n) || binding(env, n));
 
-  // An array read. `arr[i]` or `grid[r][c]`.
-  const arrayRead = (depth, locals) => {
-    if (chance(0.5)) return `${arr1.name}[${subscript(arr1.len, depth, locals)}]`;
-    return `${grid.name}[${subscript(grid.rows, depth, locals)}][${subscript(grid.cols, depth, locals)}]`;
-  };
+  let freshSeq = 0;
+  const fresh = () => `v${freshSeq++}`;
+  let labelSeq = 0;
+  const freshLabel = () => `L${labelSeq++}`;
 
-  // A pure-ish expression. May divide (so it can trap on /0) and may index (so
-  // it can trap out of range) — exactly the risky shapes.
-  const expr = (depth, locals) => {
-    if (depth <= 0) return leaf(depth, locals);
-    const r = rand();
-    if (r < 0.22) return `(${expr(depth - 1, locals)} ${pick(["+", "-", "*"])} ${expr(depth - 1, locals)})`;
-    if (r < 0.34) return `(${expr(depth - 1, locals)} ${pick(["/", "%"])} ${expr(depth - 1, locals)})`;
-    if (r < 0.4) return `(${expr(depth - 1, locals)} ${pick(["&", "|", "^"])} ${expr(depth - 1, locals)})`;
-    // Shift operators: keep the right operand a LEAF. A parenthesized shift
-    // operand that leads with `(...` and contains `>` makes TypeScript's parser
-    // treat `<<(` as a type-argument list and reject valid code — a TS parsing
-    // quirk, not a ts2vault limit. A small literal/scalar shift amount is also
-    // the realistic shape.
-    if (r < 0.46) return `(${expr(depth - 1, locals)} ${pick(["<<", ">>", ">>>"])} ${leaf(depth - 1, locals)})`;
-    if (r < 0.6) {
-      // Short-circuit: bias the right side toward something that can trap.
-      const risky = chance(0.5) ? `(100 / ${expr(depth - 1, locals)})` : arrayRead(depth - 1, locals);
-      return `(${cmp(depth - 1, locals)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
-    }
-    if (r < 0.72) {
-      // Lazy ?: whose arms can trap or call a function.
-      const t = chance(0.5) ? `(50 / ${expr(depth - 1, locals)})` : `f(${expr(depth - 1, locals)})`;
-      const f = chance(0.5) ? arrayRead(depth - 1, locals) : expr(depth - 1, locals);
-      return `(${cmp(depth - 1, locals)} ? ${t} : ${f})`;
-    }
-    if (r < 0.8) return `f(${expr(depth - 1, locals)})`;
-    if (r < 0.86) return `g(${expr(depth - 1, locals)}, ${expr(depth - 1, locals)})`;
-    if (r < 0.92) return pick(["min", "max"]) + `(${expr(depth - 1, locals)}, ${expr(depth - 1, locals)})`;
-    if (r < 0.96) return pick(["min3", "max3"]) + `(${expr(depth - 1, locals)}, ${expr(depth - 1, locals)}, ${expr(depth - 1, locals)})`;
-    if (r < 0.98) return arrayRead(depth - 1, locals);
-    return pick(["-", "~", "!"]) + `(${expr(depth - 1, locals)})`;
-  };
-
-  const cmp = (depth, locals) =>
-    `(${expr(depth, locals)} ${pick(["<", "<=", ">", ">=", "==", "!="])} ${expr(depth, locals)})`;
-
-  // --- statements ---------------------------------------------------------
-  let idSeq = 0;
-  const freshLocal = () => `v${idSeq++}`;
-  const freshLabel = () => `L${idSeq++}`;
-  // Names (unique across the program) declared `const`, so never an assignment
-  // target. Scalars and `let` locals are always assignable.
-  const constLocals = new Set();
-
-  const assignTarget = (locals) => {
-    const writable = locals.filter((n) => !constLocals.has(n));
-    const r = rand();
-    if (r < 0.5 || writable.length === 0) return pick(scalars);
-    if (r < 0.75) return pick(writable);
-    if (r < 0.88) return `${arr1.name}[${chance(0.5) ? (rand() * arr1.len) | 0 : pick(scalars)}]`;
-    return `${grid.name}[${(rand() * grid.rows) | 0}][${chance(0.5) ? (rand() * grid.cols) | 0 : pick(scalars)}]`;
-  };
-
-  const stmt = (depth, locals, loops) => {
-    const r = rand();
-    if (depth > 0 && r < 0.12) {
-      // if / else
-      const a = block(depth - 1, locals, loops);
-      if (chance(0.5)) return `if (${cmp(2, locals)}) ${a} else ${block(depth - 1, locals, loops)}`;
-      return `if (${cmp(2, locals)}) ${a}`;
-    }
-    if (depth > 0 && r < 0.26) {
-      // a bounded loop (while / for / do), sometimes labeled. A label must sit
-      // directly on the loop (the subset rejects a label on a block), so the
-      // while/do counter is declared in the surrounding block, not wrapped
-      // around the labeled loop.
-      const label = chance(0.35) ? freshLabel() : null;
-      const lp = label ? [...loops, label] : loops;
-      const body = block(depth - 1, locals, lp.concat(["@"]));
-      const pre = label ? `${label}: ` : "";
-      const kind = pick(["while", "for", "do"]);
-      const iv = freshLocal();
-      const n = 2 + ((rand() * 4) | 0);
-      // while/do: the counter is a sibling declaration in THIS block, so it is
-      // in scope for later siblings too — record it. for: the counter is
-      // loop-scoped, so it must not leak to siblings.
-      if (kind === "while") { locals.push(iv); return `let ${iv}: i32 = 0; ${pre}while (${iv} < ${n}) { ${iv}++; ${body} }`; }
-      if (kind === "do") { locals.push(iv); return `let ${iv}: i32 = 0; ${pre}do { ${iv}++; ${body} } while (${iv} < ${n});`; }
-      return `${pre}for (let ${iv}: i32 = 0; ${iv} < ${n}; ${iv}++) ${body}`;
-    }
-    if (depth > 0 && r < 0.32) {
-      // for-of over an array
-      const label = chance(0.3) ? freshLabel() : null;
-      const lp = label ? [...loops, label] : loops;
-      const x = freshLocal();
-      const body = block(depth - 1, [...locals, x], lp.concat(["@"]));
-      const pre = label ? `${label}: ` : "";
-      // `let`, not `const`: the body may assign to the element (a local copy),
-      // which both engines handle the same way; a `const` element could not be
-      // assigned (compile error). The `const` for-of path is not interesting
-      // here — a local-`const` statement already covers const assignability.
-      return `${pre}for (let ${x} of ${chance(0.5) ? arr1.name : grid.name}) ${body}`;
-    }
-    if (depth > 0 && r < 0.4) {
-      // switch with fall-through
-      const sv = pick(scalars);
-      const parts = [];
-      for (let k = 0; k < 2 + ((rand() * 3) | 0); k++) {
-        const empty = chance(0.4);
-        parts.push(`case ${k}:${empty ? "" : ` ${line(locals, loops)} break;`}`);
-      }
-      parts.push(`default: ${line(locals, loops)}`);
-      return `switch (${sv}) { ${parts.join(" ")} }`;
-    }
-    if (r < 0.5) {
-      const x = freshLocal();
-      const kw = chance(0.3) ? "const" : "let";
-      const init = expr(2, locals);
-      locals.push(x);
-      if (kw === "const") constLocals.add(x);
-      return `${kw} ${x}: i32 = ${init};`;
-    }
-    if (loops.includes("@") && r < 0.56) {
-      // break / continue, sometimes to an enclosing label
-      const labels = loops.filter((l) => l !== "@");
-      const lbl = labels.length && chance(0.4) ? " " + pick(labels) : "";
-      return `${pick(["break", "continue"])}${lbl};`;
-    }
-    if (r < 0.62) {
-      const d = pick(["clear(0)", `rect(a, b, KW, KH, c)`, `number(a, b, out, d)`]);
-      return d + ";";
-    }
-    if (r < 0.7) return `${pick(["f", "noop"])}(${expr(2, locals)});`;
-    return line(locals, loops);
-  };
-
-  // A single assignment / inc-dec statement.
-  const line = (locals, loops) => {
-    const r = rand();
-    const target = assignTarget(locals);
-    if (r < 0.2) return `${target}${pick(["++", "--"])};`;
-    if (r < 0.5) {
-      const op = pick(["+=", "-=", "*=", "&=", "|=", "^=", "<<=", ">>="]);
-      return `${target} ${op} ${expr(2, locals)};`;
-    }
-    return `${target} = ${expr(3, locals)};`;
-  };
-
-  const block = (depth, locals, loops) => {
-    const inner = [...locals];
-    const n = 1 + ((rand() * 3) | 0);
-    const body = [];
-    for (let i = 0; i < n; i++) body.push(stmt(depth, inner, loops));
-    return `{ ${body.join(" ")} }`;
-  };
-
-  // --- assemble -----------------------------------------------------------
-  const fns = [
+  // --- functions ----------------------------------------------------------------
+  // Fixed helpers plus 1..3 generated ones. Generated function k may call only
+  // functions declared before it (a DAG), so calls always terminate; `rec` is
+  // the single recursive function and is depth-bounded by its own guard.
+  const fixedFns = [
     `function f(x: i32): i32 { return (x & 1023) - 512; }`,
     `function g(x: i32, y: i32): i32 { return x - y; }`,
     `function noop(x: i32): void { out = out ^ x; }`,
+    `function rec(n: i32, acc: i32): i32 { if (n <= 0 || n > 8) { return acc; } return rec(n - 1, (acc * 3 + n) & 0xFFFF); }`,
   ];
+  const userFns = []; // { name, params: string[], isVoid }
 
-  const bodyLines = [];
-  const bn = 4 + ((rand() * 6) | 0);
-  for (let i = 0; i < bn; i++) bodyLines.push(stmt(3, [], []));
-  const tick = `export function tick(): void {\n  ${bodyLines.join("\n  ")}\n}`;
+  const callableI32 = (env) => userFns.filter((u) => !u.isVoid && (!env.fn || u.index < env.fn.index));
+  const callableVoid = (env) => userFns.filter((u) => u.isVoid && (!env.fn || u.index < env.fn.index));
 
-  return [...header, "", ...fns, "", tick].join("\n");
+  // --- expressions --------------------------------------------------------------
+  const leaf = (env) => {
+    const r = rand();
+    const names = readable(env);
+    if (r < 0.35) return intLit();
+    return pick(names);
+  };
+
+  const subscript = (dim, env) => {
+    const r = rand();
+    if (r < 0.45) return String((rand() * dim) | 0); // in-range constant
+    // A masked runtime value: always in range, still bounds-checked at run time.
+    if (r < 0.94) return `(${pick(runtimeNames(env))} & ${dim >= 4 ? 3 : 1})`;
+    // A raw runtime value: may be out of range, and both engines must trap alike.
+    return pick(runtimeNames(env));
+  };
+
+  const arrayRead = (env) => {
+    const a = pick(arrays);
+    return a.name + a.dims.map((d) => `[${subscript(d, env)}]`).join("");
+  };
+
+  const callExpr = (depth, env, noCall) => {
+    if (noCall) return leaf(env);
+    const r = rand();
+    const fns = callableI32(env);
+    if (r < 0.3) return `f(${expr(depth - 1, env)})`;
+    if (r < 0.45) return `g(${expr(depth - 1, env)}, ${expr(depth - 1, env)})`;
+    if (r < 0.55) return `rec(${expr(depth - 1, env)}, ${expr(depth - 1, env)})`;
+    if (fns.length) {
+      const u = pick(fns);
+      return `${u.name}(${u.params.map(() => expr(depth - 1, env)).join(", ")})`;
+    }
+    return `f(${expr(depth - 1, env)})`;
+  };
+
+  // An expression. `noCall` keeps it free of calls (for abs/sign/clamp, whose
+  // argument may be evaluated more than once).
+  const expr = (depth, env, noCall = false) => {
+    if (depth <= 0) return leaf(env);
+    const sub = () => expr(depth - 1, env, noCall);
+    const r = rand();
+    if (r < 0.18) return `(${sub()} ${pick(["+", "-", "*"])} ${sub()})`;
+    // Division: most divisors are made non-zero, so a tick gets further.
+    if (r < 0.28) return `(${sub()} ${pick(["/", "%"])} ${chance(0.25) ? sub() : `(${sub()} | 1)`})`;
+    if (r < 0.34) return `(${sub()} ${pick(["&", "|", "^"])} ${sub()})`;
+    // Shifts keep a LEAF right operand: `x << (((... > ...` trips a TS parser
+    // ambiguity (read as type arguments). A small shift amount is realistic.
+    if (r < 0.39) return `(${sub()} ${pick(["<<", ">>", ">>>"])} ${leaf(env)})`;
+    if (r < 0.5) {
+      // Short-circuit: bias the right side toward something that can trap.
+      const risky = chance(0.35) ? `(100 / ${sub()})` : arrayRead(env);
+      return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
+    }
+    if (r < 0.6) {
+      // Lazy ?: whose arms can trap or (unless noCall) call.
+      const t = noCall || chance(0.3) ? `(50 / ${sub()})` : callExpr(depth, env, noCall);
+      const f = chance(0.5) ? arrayRead(env) : sub();
+      return `(${cmp(depth - 1, env, noCall)} ? ${t} : ${f})`;
+    }
+    if (r < 0.68) return callExpr(depth, env, noCall);
+    if (r < 0.73) return pick(["min", "max"]) + `(${sub()}, ${sub()})`;
+    if (r < 0.77) return pick(["min3", "max3"]) + `(${sub()}, ${sub()}, ${sub()})`;
+    if (r < 0.82) {
+      // abs / sign / clamp: their arguments must be call-free.
+      const pure = () => expr(depth - 1, env, true);
+      const k = pick(["abs", "sign", "clamp"]);
+      return k === "clamp" ? `clamp(${pure()}, ${pure()}, ${pure()})` : `${k}(${pure()})`;
+    }
+    if (r < 0.86) return arrayRead(env);
+    if (r < 0.9) return pick(["-", "~", "!", "+"]) + `(${sub()})`;
+    if (r < 0.93) return `(${sub()} as i32)`;
+    if (r < 0.95) return `(${sub()})!`;
+    if (r < 0.97) return `(${pick(["2", "3", "(-2)", "7"])} ** ${pick(["0", "1", "3", "5"])})`; // constant-only
+    return pick(["Dir.Up", "Dir.Down", "Dir.Left", "Dir.Right"]);
+  };
+
+  const cmp = (depth, env, noCall) =>
+    `(${expr(depth, env, noCall)} ${pick(["<", "<=", ">", ">=", "==", "!="])} ${expr(depth, env, noCall)})`;
+
+  // --- statements ---------------------------------------------------------------
+  const assignTarget = (env) => {
+    const r = rand();
+    const w = writable(env);
+    if (r < 0.72 || w.length === 0) return pick(w.length ? w : scalars);
+    const a = pick(arrays);
+    return a.name + a.dims.map((d) => `[${subscript(d, env)}]`).join("");
+  };
+
+  const line = (env) => {
+    const r = rand();
+    const target = assignTarget(env);
+    if (r < 0.18) return `${target}${pick(["++", "--"])};`;
+    if (r < 0.45) {
+      const op = pick(["+=", "-=", "*=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "/=", "%="]);
+      const rhs = (op === "/=" || op === "%=") && chance(0.75) ? `(${expr(2, env)} | 1)` : expr(2, env);
+      return `${target} ${op} ${rhs};`;
+    }
+    return `${target} = ${expr(3, env)};`;
+  };
+
+  // Declarations at the top of a block: pool names (reused/shadowing), each
+  // unique in the block, each initializer free of this block's later names.
+  const blockDecls = (env, avoid = []) => {
+    const n = chance(0.5) ? 0 : 1 + ((rand() * 2) | 0);
+    const names = [];
+    for (let k = 0; k < n; k++) {
+      const nm = pick(BLOCK_POOL);
+      if (!names.includes(nm) && !avoid.includes(nm)) names.push(nm);
+    }
+    const outerTdz = env.tdz;
+    const out = [];
+    for (let k = 0; k < names.length; k++) {
+      // Names declared at or after k in this block are in their TDZ.
+      env.tdz = new Set([...outerTdz, ...names.slice(k)]);
+      const init = expr(2, env);
+      const isConst = chance(0.3);
+      out.push(`${isConst ? "const" : "let"} ${names[k]}: i32 = ${init};`);
+      env.tdz = outerTdz;
+      env.vars.push({ name: names[k], ro: isConst });
+    }
+    return out;
+  };
+
+  // A `{ ... }` block: own scope, optional top decls, then statements.
+  const block = (depth, env, opts = {}) => {
+    const mark = env.vars.length;
+    const decls = blockDecls(env, opts.avoid || []);
+    const n = 1 + ((rand() * 3) | 0);
+    const body = [];
+    for (let k = 0; k < n; k++) body.push(stmt(depth, env));
+    env.vars.length = mark; // leave the block: its names go out of scope
+    return `{ ${[...decls, ...body].join(" ")} }`;
+  };
+
+  const loop = (depth, env) => {
+    const label = chance(0.3) ? freshLabel() : null;
+    const pre = label ? `${label}: ` : "";
+    const inner = { ...env, loopDepth: env.loopDepth + 1, labels: label ? [...env.labels, label] : env.labels };
+    const n = 2 + ((rand() * 3) | 0);
+    const kind = pick(["for", "for", "while", "do", "forof"]);
+    if (kind === "for") {
+      const iv = pick(LOOP_POOL);
+      const mark = env.vars.length;
+      env.vars.push({ name: iv, ro: true });
+      const body = block(depth - 1, inner);
+      env.vars.length = mark;
+      return `${pre}for (let ${iv}: i32 = 0; ${iv} < ${n}; ${iv}++) ${body}`;
+    }
+    if (kind === "forof") {
+      const a = pick(arrays);
+      const x = chance(0.5) ? pick(LOOP_POOL) : fresh();
+      const mark = env.vars.length;
+      env.vars.push({ name: x, ro: false }); // a `let` copy: assignable, harmless
+      const body = block(depth - 1, inner);
+      env.vars.length = mark;
+      return `${pre}for (let ${x} of ${a.name}) ${body}`;
+    }
+    // while / do: the counter is a sibling declaration in the enclosing block.
+    const iv = fresh();
+    const body = block(depth - 1, inner);
+    env.vars.push({ name: iv, ro: true });
+    if (kind === "while") return `let ${iv}: i32 = 0; ${pre}while (${iv} < ${n}) { ${iv}++; ${body} }`;
+    return `let ${iv}: i32 = 0; ${pre}do { ${iv}++; ${body} } while (${iv} < ${n});`;
+  };
+
+  const switchStmt = (depth, env) => {
+    const sv = pick(runtimeNames(env));
+    const parts = [];
+    const nCases = 2 + ((rand() * 3) | 0);
+    for (let k = 0; k < nCases; k++) {
+      const r = rand();
+      if (r < 0.25) {
+        parts.push(`case ${k}:`); // empty: falls through
+      } else if (r < 0.5) {
+        // Brace-wrapped body with its own declarations.
+        const mark = env.vars.length;
+        const decls = blockDecls(env);
+        const s1 = line(env);
+        env.vars.length = mark;
+        parts.push(`case ${k}: { ${[...decls, s1].join(" ")} break; }`);
+      } else if (r < 0.62 && env.loopDepth > 0) {
+        parts.push(`case ${k}: ${line(env)} continue;`); // continue ends the case
+      } else if (r < 0.75) {
+        // A break from inside an `if`: exits the switch.
+        parts.push(`case ${k}: if (${cmp(1, env)}) { break; } ${line(env)} break;`);
+      } else if (r < 0.85 && env.fn) {
+        parts.push(`case ${k}: ${line(env)} ${returnStmt(env)}`);
+      } else {
+        parts.push(`case ${k}: ${line(env)} break;`);
+      }
+    }
+    parts.push(`default: ${line(env)}`);
+    return `switch (${sv}) { ${parts.join(" ")} }`;
+  };
+
+  const returnStmt = (env) => (env.fn.isVoid ? "return;" : `return ${expr(2, env)};`);
+
+  const stmt = (depth, env) => {
+    const r = rand();
+    if (depth > 0 && r < 0.12) {
+      const a = block(depth - 1, env);
+      return chance(0.5) ? `if (${cmp(2, env)}) ${a} else ${block(depth - 1, env)}` : `if (${cmp(2, env)}) ${a}`;
+    }
+    if (depth > 0 && r < 0.27) return loop(depth, env);
+    if (depth > 0 && r < 0.34) return switchStmt(depth, env);
+    if (depth > 0 && r < 0.39) return block(depth - 1, env);
+    if (r < 0.46) {
+      const x = fresh();
+      const isConst = chance(0.3);
+      const init = expr(2, env);
+      env.vars.push({ name: x, ro: isConst });
+      return `${isConst ? "const" : "let"} ${x}: i32 = ${init};`;
+    }
+    if (env.loopDepth > 0 && r < 0.51) {
+      const lbl = env.labels.length && chance(0.4) ? " " + pick(env.labels) : "";
+      return `if (${cmp(1, env)}) { ${pick(["break", "continue"])}${lbl}; }`;
+    }
+    if (env.fn && r < 0.55) return `if (${cmp(1, env)}) { ${returnStmt(env)} }`;
+    if (r < 0.6) return pick(["clear(0);", "rect(a, b, KW, KH, c);", "number(a, b, out, d);"]);
+    if (r < 0.67) {
+      const voids = callableVoid(env);
+      if (voids.length && chance(0.5)) {
+        const u = pick(voids);
+        return `${u.name}(${u.params.map(() => expr(2, env)).join(", ")});`;
+      }
+      return `${pick(["f", "noop"])}(${expr(2, env)});`;
+    }
+    return line(env);
+  };
+
+  // --- assemble -------------------------------------------------------------------
+  const header = [];
+  header.push(`const KW: i32 = 7;`, `const KH: i32 = 5;`);
+  header.push(`enum Dir { Up, Down = 10, Left, Right }`);
+  for (const s of scalars) header.push(`let ${s}: i32;`);
+  for (const a of arrays) header.push(`let ${a.name}: i32${a.dims.map((d) => `[${d}]`).join("")};`);
+  header.push(`let out: i32;`);
+
+  const genFns = [];
+  const nUser = 1 + ((rand() * 3) | 0);
+  for (let k = 0; k < nUser; k++) {
+    const isVoid = chance(0.35);
+    const np = (rand() * 3) | 0;
+    const params = [];
+    while (params.length < np) {
+      const p = pick(PARAM_POOL);
+      if (!params.includes(p)) params.push(p);
+    }
+    const info = { name: `h${k}`, params, isVoid, index: k };
+    const env = { vars: params.map((p) => ({ name: p, ro: false })), tdz: new Set(), fn: info, loopDepth: 0, labels: [] };
+    // Body top level shares the params' block: its decls must not redeclare a param.
+    const decls = blockDecls(env, params);
+    const body = [];
+    const n = 2 + ((rand() * 3) | 0);
+    for (let s = 0; s < n; s++) body.push(stmt(2, env));
+    if (!isVoid) body.push(`return ${expr(2, env)};`);
+    const sig = params.map((p) => `${p}: i32`).join(", ");
+    genFns.push(`function ${info.name}(${sig}): ${isVoid ? "void" : "i32"} { ${[...decls, ...body].join(" ")} }`);
+    userFns.push(info); // callable by later functions and by tick()
+  }
+
+  const tickEnv = { vars: [], tdz: new Set(), fn: null, loopDepth: 0, labels: [] };
+  const tickDecls = blockDecls(tickEnv);
+  const tickBody = [];
+  const bn = 4 + ((rand() * 5) | 0);
+  for (let k = 0; k < bn; k++) tickBody.push(stmt(3, tickEnv));
+  const tick = `export function tick(): void {\n  ${[...tickDecls, ...tickBody].join("\n  ")}\n}`;
+
+  return [...header, "", ...fixedFns, ...genFns, "", tick].join("\n");
 }

@@ -117,6 +117,14 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
       }
       case "block":
         return lowerSeq(node.stmts, next);
+      case "breakable": {
+        // A switch with a mid-case `break` (M18): break -> next; not a
+        // continue target (resolveLoop skips breakOnly entries for continue).
+        loops.push({ brk: next, cont: null, label: undefined, breakOnly: true });
+        const id = lowerStmt(node.body, next);
+        loops.pop();
+        return id;
+      }
       case "if": {
         const thenId = lowerStmt(node.then, next);
         const elseId = node.els ? lowerStmt(node.els, next) : next;
