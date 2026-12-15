@@ -20,7 +20,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > 定数式のべき乗 `**`・`min3`/`max3`・2 進/8 進リテラル網羅）。**M16 実装済み**（意味論の
 > 正当性: `&&`/`||` の本物の短絡・`?:` の遅延評価・次元ごとの配列境界チェック・
 > 要素代入の評価順序）。**M17 実装済み**（差分ファジング: 独立した参照インタプリタと
-> 実 VM を突き合わせ、残る評価順序バグ 1 件を発見・修正）。詳細はロードマップ参照。
+> 実 VM を突き合わせ、残る評価順序バグ 1 件を発見・修正）。**M18 実装済み**（TS の
+> ブロックスコープ・TDZ、switch の `continue`／case 途中の `break`／括弧つき case 本体、
+> ファジングの対象拡大）。詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
 
@@ -385,6 +387,25 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       で数千 seed を一括実行でき、CI には固定 seed の縮小版を runtime e2e に常駐。
       全テスト（Rust 27・compiler 99・plugin 6・runtime e2e 58・browser e2e 6）緑。
       数千 seed の手動スイープも ref==VM で一致
+- [x] M18: TS のブロックスコープと switch の使い勝手（**VM 命令追加なし**・v5 互換）—
+      従来はローカルが関数全体で 1 つの名前表だったため、**(1) 黙って誤コンパイル**:
+      `{ let x = 5; } x = x + 1;` の後半の `x` が状態ではなくブロック内ローカルを指した、
+      ブロック外からのローカル参照や TDZ 違反（`{ b = a; let a = 1; }`）が TS では
+      エラーなのに通った。**(2) 正しい TS を拒否**: 兄弟ループ・兄弟ブロックでの同名
+      再宣言（`for (let i…)` を 2 回）や内側ブロックでのシャドーイングが「duplicate local」、
+      case 途中・`if` 内の `break`、case を終える `continue`、括弧つき case 本体も拒否。
+      M18 で**レキシカルスコープ**（宣言ごとに専用スロット・シャドーイング・TDZ 検出・
+      本体直下の裸の宣言を拒否・`for (const …)`）を実装。switch は **case 途中・`if` 内の
+      `break` が switch を抜ける**（ループ内の switch でもループは抜けない）、**case を
+      `continue;` で終える**、**`case 0: { let t…; break; }` の括弧つき本体**に対応し、
+      別の case で宣言した名前の参照はビルドエラー。ループ外の `break`/`continue`・
+      未知ラベルも位置情報つきのビルドエラーに（従来は位置なしの内部エラー）。
+      差分ファジングも、スコープ（同名の再宣言・状態/定数/引数のシャドーイング）、引数・ローカル・早期 `return` を持つ
+      ランダム関数（DAG 呼び出し＋有界再帰）、上記 switch 形、3 次元配列、`abs`/`sign`/
+      `clamp`・`as`/`!`・文字/16 進リテラル・定数 `**`・`/=` `%=` `>>>=` まで生成対象を拡大し、
+      trap 後もホストと同様に VM を作り直して tick を比較し続けるようにした
+      （数千 seed で ref==VM）。
+      全テスト（Rust 27・compiler 113・plugin 6・runtime e2e 62・browser e2e 6）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

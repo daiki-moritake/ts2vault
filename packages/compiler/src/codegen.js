@@ -260,6 +260,16 @@ export function generate(program) {
       case "block":
         for (const s of node.stmts) emitStmt(s);
         break;
+      case "breakable": {
+        // A switch whose case breaks out of the middle of its body (M18): an
+        // unlabeled `break` inside jumps past the end. Not a continue target.
+        const endLabel = freshLabel("bend");
+        loops.push({ brk: endLabel, cont: null, label: undefined, breakOnly: true });
+        emitStmt(node.body);
+        loops.pop();
+        instrs.push({ label: endLabel });
+        break;
+      }
       case "if": {
         // cond; JZ else; then; JMP end; else: els; end:
         const elseLabel = freshLabel("else");
@@ -360,9 +370,14 @@ export function generate(program) {
 // straight-line and flattening generators so both resolve labels identically.
 export function resolveLoop(loops, label, kind) {
   if (label === undefined || label === null) {
-    const top = loops[loops.length - 1];
-    if (!top) throw new Error(`\`${kind}\` outside a loop`);
-    return top;
+    // An unlabeled break targets the innermost entry, which may be a switch's
+    // `breakable` block; an unlabeled continue skips those (a switch is not a
+    // continue target in TS) and reaches the innermost real loop.
+    for (let i = loops.length - 1; i >= 0; i--) {
+      if (kind === "continue" && loops[i].breakOnly) continue;
+      return loops[i];
+    }
+    throw new Error(`\`${kind}\` outside a loop`);
   }
   for (let i = loops.length - 1; i >= 0; i--) {
     if (loops[i].label === label) return loops[i];

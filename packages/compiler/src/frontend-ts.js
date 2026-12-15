@@ -65,6 +65,10 @@ const DRAW_FNS = {
 // clamp takes 3; min/max take 2 (handled alongside these in call()/evalConst()).
 const BUILTIN_PURE = new Set(["min", "max", "min3", "max3", "abs", "sign", "clamp"]);
 
+// A user function's frame size beyond its params: CALL's `nlocals` operand is
+// one byte (docs/bytecode.md).
+const MAX_FN_LOCALS = 255;
+
 /**
  * A compile failure that points at the offending source. Beyond the message it
  * carries `line`/`column` (1-based) and a `frame`: the source line with a caret
@@ -273,28 +277,125 @@ class Builder {
     const sig = this.sigs.get(name);
     if (!fn.body) throw this.err(fn, `function '${name}' needs a body`);
 
-    // Fresh scope: params are slots 0..nparams-1.
+    // Fresh scope: params are slots 0..nparams-1. Params and the body's
+    // top-level declarations share one block (as in TS, `function f(x) { let x }`
+    // redeclares x).
     const prev = this.scope;
-    this.scope = { names: new Map(), count: 0, consts: new Set() };
+    this.scope = newFunctionScope();
     for (const p of fn.parameters) {
       this.declareLocal(p, p.name.text);
     }
+    this.prescan(fn.body.statements);
     const stmts = fn.body.statements.map((s) => this.stmt(s));
     const nlocals = this.scope.count - sig.nparams; // slots beyond the params
     this.scope = prev;
+    // CALL carries the frame size in one byte. Every declaration has its own
+    // slot (M18), so count them all, nested blocks included.
+    if (nlocals > MAX_FN_LOCALS) {
+      throw this.err(
+        fn.name,
+        `function '${name}' declares ${nlocals} locals (counting every block, plus internal temps); the VM allows at most ${MAX_FN_LOCALS} — split it into smaller functions`
+      );
+    }
 
     this.functions.push({ name, nparams: sig.nparams, nlocals, stmts });
   }
 
-  // Declare a local/param in the active scope; returns its frame slot.
-  declareLocal(node, name) {
-    if (!this.scope) throw this.err(node, "local declared outside a function");
-    if (this.scope.names.has(name)) {
-      throw this.err(node, `duplicate local '${name}'`);
+  // --- block scopes (M18) ---------------------------------------------------
+  //
+  // Locals follow TypeScript's lexical (block) scoping. A function's scope is a
+  // stack of blocks; each block maps a name to { slot, isConst }. A name is
+  // visible from its declaration to the end of its block, may be redeclared in
+  // a sibling block, and may shadow an outer local or a global. Every
+  // declaration gets its own frame slot (slots are never reused, so a value can
+  // never leak between two bindings that happen to share a name).
+  //
+  // Each block is pre-scanned for the `let`/`const` names it declares. Until
+  // its declaration runs, such a name is `pending`: referring to it is TS's
+  // temporal-dead-zone error (`x = 1; let x = 2;` or `let x = x;`), not a
+  // reference to an outer x. A name declared in one `case` of a switch is
+  // `dead` in the following cases: TS scopes it to the whole switch, but it was
+  // never initialized there (a ReferenceError at run time), so it is rejected.
+
+  // Push a block, pre-scanning `statements` for the names it will declare.
+  pushBlock(statements) {
+    this.scope.blocks.push(newBlock());
+    if (statements) this.prescan(statements);
+  }
+
+  popBlock() {
+    this.scope.blocks.pop();
+  }
+
+  // Run `fn` inside a fresh block; always pops, even if `fn` throws.
+  withBlock(statements, fn) {
+    this.pushBlock(statements);
+    try {
+      return fn();
+    } finally {
+      this.popBlock();
     }
+  }
+
+  // Record the `let`/`const` names declared directly in `statements` as
+  // pending in the innermost block.
+  prescan(statements) {
+    const b = this.innermostBlock();
+    for (const s of statements) {
+      if (ts.isVariableStatement(s)) {
+        for (const d of s.declarationList.declarations) {
+          if (ts.isIdentifier(d.name)) b.pending.add(d.name.text);
+        }
+      }
+    }
+  }
+
+  innermostBlock() {
+    return this.scope.blocks[this.scope.blocks.length - 1];
+  }
+
+  // Declare a local/param in the innermost block; returns its frame slot.
+  declareLocal(node, name, isConst = false) {
+    if (!this.scope) throw this.err(node, "local declared outside a function");
+    const b = this.innermostBlock();
+    if (b.names.has(name) || b.dead.has(name)) {
+      throw this.err(node, `duplicate local '${name}' in the same block (TS: cannot redeclare a block-scoped variable)`);
+    }
+    b.pending.delete(name);
     const slot = this.scope.count++;
-    this.scope.names.set(name, slot);
+    b.names.set(name, { slot, isConst });
     return slot;
+  }
+
+  // A frame slot with no name (the switch discriminant, a for-of index, the
+  // element-store index temp). It is never visible to user code.
+  allocSlot() {
+    return this.scope.count++;
+  }
+
+  // Resolve a name to its innermost visible local binding, or undefined (it is
+  // then a const/global). Throws on a reference into the TDZ.
+  lookupLocal(name, node) {
+    if (!this.scope) return undefined;
+    const bs = this.scope.blocks;
+    for (let i = bs.length - 1; i >= 0; i--) {
+      const b = bs[i];
+      const hit = b.names.get(name);
+      if (hit) return hit;
+      if (b.pending.has(name)) {
+        throw this.err(
+          node,
+          `'${name}' is used before its declaration (it is declared later in this block; TS rejects this — the temporal dead zone)`
+        );
+      }
+      if (b.dead.has(name)) {
+        throw this.err(
+          node,
+          `'${name}' is declared in another \`case\` of this switch; it is never initialized here (a ReferenceError in TS) — wrap each case body in { } and declare it where it is used`
+        );
+      }
+    }
+    return undefined;
   }
 
   isConst(vs) {
@@ -426,7 +527,7 @@ class Builder {
     if (ts.isIdentifier(node)) {
       // A local/param shadows a same-named const (as in expr()), and it is a
       // runtime value — so it is not a constant here, whatever the const holds.
-      if (this.consts.has(node.text) && this.localSlot(node.text) === undefined) {
+      if (this.consts.has(node.text) && this.localSlot(node.text, node) === undefined) {
         return this.consts.get(node.text);
       }
       throw this.err(node, `'${node.text}' is not a constant (only literals, char literals, enum members, and earlier consts are allowed here)`);
@@ -574,7 +675,8 @@ class Builder {
     if (!fn.body) throw this.err(fn, "`tick()` needs a body");
     // tick() has no params but may declare locals (frame slots 0..).
     const prev = this.scope;
-    this.scope = { names: new Map(), count: 0, consts: new Set() };
+    this.scope = newFunctionScope();
+    this.prescan(fn.body.statements);
     for (const s of fn.body.statements) {
       this.stmts.push(this.stmt(s));
     }
@@ -598,7 +700,9 @@ class Builder {
     if (ts.isVariableStatement(node)) return this.localDecl(node);
     if (ts.isLabeledStatement(node)) return this.labeledStmt(node);
     if (ts.isBlock(node)) {
-      return { kind: "block", stmts: node.statements.map((s) => this.stmt(s)) };
+      // A block is a scope: its declarations end at the closing brace (M18).
+      const stmts = this.withBlock(node.statements, () => node.statements.map((s) => this.stmt(s)));
+      return { kind: "block", stmts };
     }
     throw this.err(
       node,
@@ -618,24 +722,47 @@ class Builder {
   // is not supported (it is the classic bug source and our chain has no "next
   // case" to fall into).
   //
-  // IMPORTANT: a `break`/`continue` that is NOT the trailing end-of-case marker
-  // (e.g. nested inside an `if` within the case, and not itself inside a loop)
-  // is ambiguous: TS semantics would exit the switch, but our desugaring has no
-  // switch target, so it would silently escape to the enclosing loop (or fail to
-  // compile outside one). We reject such a break/continue explicitly rather than
-  // mis-lower it. A break/continue inside a loop WITHIN the case is fine — it
-  // targets that loop.
+  // Jumps inside a case keep TS semantics (M18). A trailing `break;` is the
+  // end-of-case marker and is dropped. An unlabeled `break` elsewhere in a case
+  // (e.g. inside an `if`) exits the switch: the if/else chain is wrapped in a
+  // `breakable` block that gives it a target, and that target is invisible to
+  // `continue`, which goes on to the enclosing loop as in TS. A break/continue
+  // inside a loop WITHIN the case targets that loop; a labeled one targets the
+  // named loop.
   switchStmt(node) {
     // Evaluate the discriminant once into a fresh local so each comparison reads
     // the same value without re-running side effects (there are none in the
     // subset, but this keeps the lowering obviously correct and cheap).
     if (!this.scope) throw this.err(node, "`switch` outside a function");
-    // A synthetic slot name a user `let` can never collide with: `#` is not a
-    // valid TS identifier character, so `declareLocal`'s duplicate check can
-    // never see a user local with this name.
-    const discSlot = this.declareLocal(node, `#switch${this.scope.count}`);
+    // The discriminant lives in a nameless slot. It is evaluated OUTSIDE the
+    // case block's scope, as in TS (`switch (x) { case 0: let x ... }` reads
+    // the outer x).
+    const discSlot = this.allocSlot();
     const pre = { kind: "local-store", slot: discSlot, expr: this.expr(node.expression) };
 
+    // The case block is one scope (M18), pre-scanned across all clauses.
+    const allStmts = node.caseBlock.clauses.flatMap((cl) => [...cl.statements]);
+    return this.withBlock(allStmts, () => this.switchClauses(node, discSlot, pre));
+  }
+
+  // Lower one retained statement of a case body. A `caseBlock` is a trailing
+  // `{ ...; break; }` with the break already stripped: lowered as its own scope.
+  caseStmt(s) {
+    if (!s.caseBlock) return this.stmt(s);
+    const stmts = this.withBlock(s.statements, () => s.statements.map((st) => this.stmt(st)));
+    return { kind: "block", stmts };
+  }
+
+  // After a non-empty clause is lowered, its declarations become `dead`: a
+  // later clause can never have run that clause's initializer (non-empty cases
+  // never fall through), so TS would throw a ReferenceError there.
+  killCaseNames() {
+    const b = this.innermostBlock();
+    for (const name of b.names.keys()) b.dead.add(name);
+    b.names.clear();
+  }
+
+  switchClauses(node, discSlot, pre) {
     const clauses = node.caseBlock.clauses;
     let defaultStmts = null;
     const cases = [];
@@ -643,6 +770,7 @@ class Builder {
     // through and join the next clause's label set.
     let pendingKeys = [];
     let pendingDefault = false; // an empty `default:` falling through
+    let needsBreakTarget = false; // some case breaks out of the middle of its body
     for (const cl of clauses) {
       // Strip a trailing `break;` (end-of-case marker) from each clause.
       const body = [];
@@ -656,6 +784,18 @@ class Builder {
           break; // ignore anything after break in a case
         }
         body.push(s);
+      }
+      // `case k: { ...; break; }` — the TS idiom that gives a case its own
+      // scope (M18). A trailing block whose own top level ends in an unlabeled
+      // `break;` ends the case just like a clause-level break: lower the block
+      // without that break, as its own scope.
+      if (!sawBreak && body.length > 0 && ts.isBlock(body[body.length - 1])) {
+        const blk = body[body.length - 1];
+        const k = blk.statements.findIndex((st) => ts.isBreakStatement(st) && !st.label);
+        if (k >= 0) {
+          sawBreak = true;
+          body[body.length - 1] = { caseBlock: true, node: blk, statements: blk.statements.slice(0, k) };
+        }
       }
       const isDefault = ts.isDefaultClause(cl);
       // An EMPTY clause (no statements at all) falls through to the next clause.
@@ -672,34 +812,34 @@ class Builder {
       // switch (one not enclosed by its own loop/switch). Such a jump cannot be
       // lowered correctly here — it would escape to the enclosing loop. A trailing
       // top-level break was already stripped above; a loop-local break is allowed.
-      for (const s of body) {
-        const bad = switchEscapingJump(s);
-        if (bad) {
-          throw this.err(
-            bad,
-            `a '${bad.kind === ts.SyntaxKind.ContinueStatement ? "continue" : "break"}' inside a 'case' that is not the end-of-case marker and not inside a loop is not supported (it would escape the switch); restructure the case`
-          );
-        }
-      }
-      // Does the retained body end in a `return`? That is a valid case terminator
-      // too — a case need not end in `break` if it returns from the function.
-      const endsWithReturn =
-        body.length > 0 && ts.isReturnStatement(body[body.length - 1]);
+      // A `break` that exits the switch from inside the case (e.g. within an
+      // `if`) needs a target past the end of the if/else chain (M18): the whole
+      // chain is then wrapped in a `breakable` block. A `continue` needs
+      // nothing — it already reaches the enclosing loop.
+      const scanned = body.flatMap((st) => (st.caseBlock ? st.statements : [st]));
+      if (scanned.some((st) => switchEscapingJump(st))) needsBreakTarget = true;
+      // Does the retained body end in a jump that leaves the case — `return`,
+      // `continue`, or a labeled `break L` — rather than falling through?
+      const endsWithReturn = body.length > 0 && endsInJump(body[body.length - 1]);
       if (isDefault) {
         if (defaultStmts) throw this.err(cl, "duplicate `default` clause");
-        // An empty case above `default:` falls through INTO the default body.
+        // Lower the body ONCE: an empty case above `default:` falls through
+        // INTO the default body, so the same IR is reachable from both arms
+        // (only one runs). Lowering it twice would declare its locals twice.
+        const lowered = body.map((s) => this.caseStmt(s));
         if (pendingKeys.length) {
-          cases.push({ keys: pendingKeys, body: { kind: "block", stmts: body.map((s) => this.stmt(s)) } });
+          cases.push({ keys: pendingKeys, body: { kind: "block", stmts: lowered } });
           pendingKeys = [];
         }
-        defaultStmts = body.map((s) => this.stmt(s));
+        defaultStmts = lowered;
         pendingDefault = false;
+        this.killCaseNames();
         continue;
       }
       // A non-empty case must end in `break;` or `return` — silent fall-through
       // out of a case with code is not supported and would surprise.
       if (!sawBreak && !endsWithReturn) {
-        throw this.err(cl, "each non-empty `case` must end with `break;` or `return` (fall-through is only allowed from an empty `case`)");
+        throw this.err(cl, "each non-empty `case` must end with `break;`, `continue;` or `return` (fall-through is only allowed from an empty `case`)");
       }
       // A case label must be a constant expression. Join any empty cases that
       // fell through into this one.
@@ -710,7 +850,8 @@ class Builder {
         // (default matches "anything else", not this specific key). Reject it.
         throw this.err(cl, "an empty `default:` may not fall through into a `case`");
       }
-      cases.push({ keys, body: { kind: "block", stmts: body.map((s) => this.stmt(s)) } });
+      cases.push({ keys, body: { kind: "block", stmts: body.map((s) => this.caseStmt(s)) } });
+      this.killCaseNames();
     }
     // Trailing empty case(s) with nothing after them: they match but do nothing.
     if (pendingKeys.length) {
@@ -730,24 +871,43 @@ class Builder {
       chain = { kind: "if", cond, then: c.body, els: chain };
     }
     const stmts = [pre];
-    if (chain) stmts.push(chain);
+    if (chain) stmts.push(needsBreakTarget ? { kind: "breakable", body: chain } : chain);
     return { kind: "block", stmts };
   }
 
   // `break;` / `continue;` inside a loop. Lowered to a jump; the codegen fills
-  // in the target (loop end for break, loop update/header for continue). An
-  // occurrence outside any loop is a compile error (checked in codegen via a
-  // loop-context stack, but we also reject labels here).
+  // in the target (loop end for break, loop update/header for continue).
   breakStmt(node) {
     // `break L;` targets the loop labeled L (an enclosing loop); plain `break;`
     // targets the innermost loop/switch. The codegen resolves `label` against
     // its loop stack.
+    this.checkJumpTarget(node, "break");
     const label = node.label ? node.label.text : undefined;
     return { kind: "break", label };
   }
   continueStmt(node) {
+    this.checkJumpTarget(node, "continue");
     const label = node.label ? node.label.text : undefined;
     return { kind: "continue", label };
+  }
+
+  // TS's rule for where a jump may stand, checked on the AST so the error
+  // carries a source position (the codegen's loop stack would otherwise be the
+  // first to notice, without one). An unlabeled `break` needs an enclosing loop
+  // or switch, an unlabeled `continue` an enclosing loop (a switch does not
+  // count), a labeled one an enclosing statement with that label (labeledStmt
+  // only admits labels on loops).
+  checkJumpTarget(node, kind) {
+    const label = node.label ? node.label.text : undefined;
+    for (let p = node.parent; p && !ts.isFunctionLike(p) && !ts.isSourceFile(p); p = p.parent) {
+      if (label !== undefined) {
+        if (ts.isLabeledStatement(p) && p.label.text === label) return;
+      } else if (ts.isIterationStatement(p, false) || (kind === "break" && ts.isSwitchStatement(p))) {
+        return;
+      }
+    }
+    if (label !== undefined) throw this.err(node, `\`${kind} ${label}\` has no enclosing loop labeled '${label}'`);
+    throw this.err(node, kind === "break" ? "`break` outside a loop or switch" : "`continue` outside a loop");
   }
 
   // `let x: i32 = expr;` — a function-local variable. Must be inside a function
@@ -777,13 +937,13 @@ class Builder {
         const kw = isConst ? "const" : "let";
         throw this.err(decl, `local '${decl.name.text}' needs an initializer, e.g. ${kw} ${decl.name.text}: i32 = 0;`);
       }
-      // Evaluate the initializer BEFORE the name is in scope, so `let x = x` is
-      // a reference to an outer/global x, not to itself.
+      // Evaluate the initializer while the name is still pending, so
+      // `let x = x;` is TS's temporal-dead-zone error rather than a silent
+      // reference to an outer x (M18).
       const expr = this.expr(decl.initializer);
-      const slot = this.declareLocal(decl, decl.name.text);
       // A `const` local is a real frame slot (stored once) but may not be
-      // reassigned; record the name so assignment/`++`/`--` can reject it.
-      if (isConst) this.scope.consts.add(decl.name.text);
+      // reassigned; the binding records that so assignment/`++`/`--` reject it.
+      const slot = this.declareLocal(decl, decl.name.text, isConst);
       stores.push({ kind: "local-store", slot, expr });
     }
     return stores.length === 1 ? stores[0] : { kind: "block", stmts: stores };
@@ -805,34 +965,57 @@ class Builder {
   // `continue` run the update before re-testing the condition.
   forStmt(node, label) {
     if (!this.scope) throw this.err(node, "`for` outside a function");
-    const pre = [];
-    if (node.initializer) {
-      if (ts.isVariableDeclarationList(node.initializer)) {
-        for (const decl of node.initializer.declarations) {
-          if (!ts.isIdentifier(decl.name)) {
-            throw this.err(decl, "for-init variable must be a plain identifier");
+    // The loop header is its own scope (M18): a `let i` declared there is
+    // visible in the condition, update and body, and gone after the loop — so
+    // a later `for (let i ...)` or a global `i` is unaffected.
+    return this.withBlock(null, () => {
+      const pre = [];
+      if (node.initializer) {
+        if (ts.isVariableDeclarationList(node.initializer)) {
+          const list = node.initializer;
+          const isConst = (list.flags & ts.NodeFlags.Const) !== 0;
+          if (!(list.flags & ts.NodeFlags.Let) && !isConst) {
+            throw this.err(list, "a for-init variable must be declared with `let` or `const` (not `var`)");
           }
-          if (!decl.initializer) {
-            throw this.err(decl, "for-init variable needs an initializer");
+          const b = this.innermostBlock();
+          for (const decl of list.declarations) {
+            if (ts.isIdentifier(decl.name)) b.pending.add(decl.name.text);
           }
-          const expr = this.expr(decl.initializer);
-          const slot = this.declareLocal(decl, decl.name.text);
-          pre.push({ kind: "local-store", slot, expr });
+          for (const decl of list.declarations) {
+            if (!ts.isIdentifier(decl.name)) {
+              throw this.err(decl, "for-init variable must be a plain identifier");
+            }
+            if (!decl.initializer) {
+              throw this.err(decl, "for-init variable needs an initializer");
+            }
+            const expr = this.expr(decl.initializer);
+            const slot = this.declareLocal(decl, decl.name.text, isConst);
+            pre.push({ kind: "local-store", slot, expr });
+          }
+        } else {
+          // An expression initializer, e.g. `i = 0` — treat as an assignment.
+          pre.push(this.assignFromExpr(node.initializer, node));
         }
-      } else {
-        // An expression initializer, e.g. `i = 0` — treat as an assignment.
-        pre.push(this.assignFromExpr(node.initializer, node));
       }
+      const cond = node.condition
+        ? this.expr(node.condition)
+        : { kind: "num", v: 1 }; // `for(;;)` -> for(;1;), bounded by STEP_LIMIT
+      const update = node.incrementor
+        ? this.updateExpr(node.incrementor, node)
+        : null;
+      const body = this.bodyStmt(node.statement);
+      const forNode = { kind: "for", cond, update, body, label };
+      return pre.length ? { kind: "block", stmts: [...pre, forNode] } : forNode;
+    });
+  }
+
+  // The body of an if/else/loop. A bare `let`/`const` there (no braces) is a
+  // TS error — the declaration would have no block to live in.
+  bodyStmt(node) {
+    if (ts.isVariableStatement(node)) {
+      throw this.err(node, "a `let`/`const` declaration here needs a block: wrap it in { }");
     }
-    const cond = node.condition
-      ? this.expr(node.condition)
-      : { kind: "num", v: 1 }; // `for(;;)` -> for(;1;), bounded by STEP_LIMIT
-    const update = node.incrementor
-      ? this.updateExpr(node.incrementor, node)
-      : null;
-    const body = this.stmt(node.statement);
-    const forNode = { kind: "for", cond, update, body, label };
-    return pre.length ? { kind: "block", stmts: [...pre, forNode] } : forNode;
+    return this.stmt(node);
   }
 
   // `for (const x of arr) { BODY }` iterates an array's elements in flat
@@ -884,9 +1067,13 @@ class Builder {
     }
     const elemName = decl.name.text;
 
-    // Synthetic index slot. `#` can't appear in a user identifier, so it never
-    // collides with a user local (declareLocal's duplicate check is still safe).
-    const idxSlot = this.declareLocal(node, `#fo${this.scope.count}`);
+    // The loop is its own scope (M18): the element variable is gone after it.
+    return this.withBlock(null, () => this.forOfLoop(node, label, arr, decl, elemName, elemIsConst));
+  }
+
+  forOfLoop(node, label, arr, decl, elemName, elemIsConst) {
+    // The index lives in a nameless slot, invisible to user code.
+    const idxSlot = this.allocSlot();
     const pre = { kind: "local-store", slot: idxSlot, expr: { kind: "num", v: 0 } };
 
     const cond = {
@@ -902,15 +1089,14 @@ class Builder {
     };
 
     // Bind the element value at the top of the body: `let/const x = arr[#foN];`.
-    const elemSlot = this.declareLocal(decl, elemName);
-    if (elemIsConst) this.scope.consts.add(elemName);
+    const elemSlot = this.declareLocal(decl, elemName, elemIsConst);
     const bindElem = {
       kind: "local-store",
       slot: elemSlot,
       expr: { kind: "index", base: arr.base, len: arr.len, index: { kind: "local-load", slot: idxSlot } },
     };
 
-    const userBody = this.stmt(node.statement);
+    const userBody = this.bodyStmt(node.statement);
     const body = { kind: "block", stmts: [bindElem, userBody] };
     const forNode = { kind: "for", cond, update, body, label };
     return { kind: "block", stmts: [pre, forNode] };
@@ -973,9 +1159,9 @@ class Builder {
       throw this.err(errNode, "`++`/`--` target must be a variable or array element");
     }
     const name = target.text;
-    const slot = this.localSlot(name);
+    const slot = this.localSlot(name, target);
     if (slot !== undefined) {
-      if (this.isConstLocal(name)) {
+      if (this.isConstLocal(name, target)) {
         throw this.err(target, `cannot modify const local '${name}'`);
       }
       return {
@@ -1036,9 +1222,9 @@ class Builder {
     const name = e.left.text;
 
     // Local (frame slot) takes precedence over a same-named global.
-    const slot = this.localSlot(name);
+    const slot = this.localSlot(name, e.left);
     if (slot !== undefined) {
-      if (this.isConstLocal(name)) {
+      if (this.isConstLocal(name, e.left)) {
         throw this.err(e.left, `cannot assign to const local '${name}'`);
       }
       let expr = this.expr(e.right);
@@ -1104,22 +1290,23 @@ class Builder {
 
   // The function's temp slot for an element store's precomputed index. One per
   // function suffices: it is live only within a single store statement, and a
-  // statement never nests inside an expression. `#` keeps it clear of user names.
-  indexTempSlot(node) {
-    if (this.scope.ixSlot === undefined) {
-      this.scope.ixSlot = this.declareLocal(node, "#ix");
-    }
+  // statement never nests inside an expression. It is a nameless slot, so user
+  // code can never see it.
+  indexTempSlot() {
+    if (this.scope.ixSlot === undefined) this.scope.ixSlot = this.allocSlot();
     return this.scope.ixSlot;
   }
 
-  // Look up a local/param slot in the active scope, or undefined if none.
-  localSlot(name) {
-    return this.scope ? this.scope.names.get(name) : undefined;
+  // The frame slot of the local/param `name` visible here, or undefined if none.
+  localSlot(name, node) {
+    const b = this.lookupLocal(name, node);
+    return b ? b.slot : undefined;
   }
 
-  // Is `name` a `const` local in the active scope (so reassignment is illegal)?
-  isConstLocal(name) {
-    return !!(this.scope && this.scope.consts && this.scope.consts.has(name));
+  // Is the visible local `name` a `const` (so reassignment is illegal)?
+  isConstLocal(name, node) {
+    const b = this.lookupLocal(name, node);
+    return !!(b && b.isConst);
   }
 
   // Resolve `arr[i]` or `grid[r][c]` (any rank) to { base, len, index }, where
@@ -1194,14 +1381,14 @@ class Builder {
 
   ifStmt(node) {
     const cond = this.expr(node.expression);
-    const then = this.stmt(node.thenStatement);
-    const els = node.elseStatement ? this.stmt(node.elseStatement) : null;
+    const then = this.bodyStmt(node.thenStatement);
+    const els = node.elseStatement ? this.bodyStmt(node.elseStatement) : null;
     return { kind: "if", cond, then, els };
   }
 
   whileStmt(node, label) {
     const cond = this.expr(node.expression);
-    const body = this.stmt(node.statement);
+    const body = this.bodyStmt(node.statement);
     return { kind: "while", cond, body, label };
   }
 
@@ -1209,7 +1396,7 @@ class Builder {
   // nonzero. A dedicated IR node (not desugared to `while`) so break/continue
   // get the right targets: break -> after the loop, continue -> the cond test.
   doWhileStmt(node, label) {
-    const body = this.stmt(node.statement);
+    const body = this.bodyStmt(node.statement);
     const cond = this.expr(node.expression);
     return { kind: "dowhile", cond, body, label };
   }
@@ -1271,7 +1458,7 @@ class Builder {
 
     if (ts.isIdentifier(node)) {
       // Local/param shadows a same-named const or global.
-      const slot = this.localSlot(node.text);
+      const slot = this.localSlot(node.text, node);
       if (slot !== undefined) return { kind: "local-load", slot };
       // A module-level const inlines to its folded value (no runtime slot).
       if (this.consts.has(node.text)) {
@@ -1549,27 +1736,22 @@ function isI32Type(typeNode) {
   );
 }
 
-// Walk a TS statement AST and return the first `break`/`continue` node that
-// would target an enclosing switch — i.e. one NOT itself nested inside a loop
+// Walk a TS statement AST and return the first `break` node that targets the
+// enclosing switch — an unlabeled break NOT itself nested inside a loop
 // (`for`/`while`/`do`) or an inner `switch`, which would capture it instead.
-// Returns the offending TS node, or null if none. Used by switchStmt to reject
-// a non-trailing break/continue in a case that our if/else-chain desugaring
-// cannot represent (it would otherwise escape to the enclosing loop).
+// Returns that node, or null if none. switchStmt uses it to decide whether the
+// if/else chain needs a break target (a `breakable` wrapper, M18).
 function switchEscapingJump(node) {
   if (!node || typeof node !== "object") return null;
   const k = node.kind;
-  if (k === ts.SyntaxKind.BreakStatement || k === ts.SyntaxKind.ContinueStatement) {
-    // A LABELED break/continue targets a named enclosing loop, not this switch,
-    // and lowers correctly (the codegen loop stack resolves the label). Only an
-    // UNLABELED break/continue is the ambiguous switch-escaping jump we reject.
-    if (node.label) return null;
-    return node;
-  }
-  // A nested loop or switch captures any break/continue inside it; do not
-  // descend (those jumps are not ours). A `continue` can only target a loop, so
-  // strictly a nested switch captures only `break` — but the subset forbids a
-  // `continue` directly in switch-case body anyway, so stopping at either
-  // boundary is correct for the jumps we care about (switch-targeting breaks).
+  // Only an UNLABELED `break` targets the switch. A `continue` never does — a
+  // switch is not a continue target, so it goes to the enclosing loop, which is
+  // where the if-chain lowering already sends it. A labeled break/continue names
+  // an enclosing loop and is resolved by the codegen loop stack.
+  if (k === ts.SyntaxKind.ContinueStatement) return null;
+  if (k === ts.SyntaxKind.BreakStatement) return node.label ? null : node;
+  // A nested loop or switch captures any unlabeled break inside it; do not
+  // descend (those breaks are not ours).
   if (
     k === ts.SyntaxKind.ForStatement ||
     k === ts.SyntaxKind.ForOfStatement ||
@@ -1595,6 +1777,32 @@ function switchEscapingJump(node) {
 // on the IR — not the TS node — so a local that shadows a const is never
 // mistaken for it. Arithmetic wraps exactly like the VM; a division by a
 // constant zero is left to run (and trap) rather than folded.
+// Does a case body's last statement leave the case without falling through?
+// A `return`, a `continue`, or a labeled `break L` (an unlabeled trailing break
+// was already stripped as the end-of-case marker) — or a trailing block whose
+// own last statement does (`case k: { ...; return x; }`).
+function endsInJump(s) {
+  if (ts.isReturnStatement(s) || ts.isContinueStatement(s)) return true;
+  if (ts.isBreakStatement(s)) return true;
+  if (ts.isBlock(s) && s.statements.length > 0) {
+    return endsInJump(s.statements[s.statements.length - 1]);
+  }
+  return false;
+}
+
+// A function's local scope (M18): a frame-slot counter and a stack of blocks.
+// The root block holds the params and the body's top-level declarations.
+function newFunctionScope() {
+  return { count: 0, blocks: [newBlock()], ixSlot: undefined };
+}
+
+// One lexical block: the names declared so far, the names it will declare
+// later (pending: in the TDZ), and names declared in an earlier `case` of the
+// same switch (dead: never initialized in this case).
+function newBlock() {
+  return { names: new Map(), pending: new Set(), dead: new Set() };
+}
+
 function foldIr(node) {
   if (node.kind === "num") return node.v | 0;
   if (node.kind === "neg") {
