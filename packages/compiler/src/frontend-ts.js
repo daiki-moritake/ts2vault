@@ -281,11 +281,18 @@ class Builder {
     // top-level declarations share one block (as in TS, `function f(x) { let x }`
     // redeclares x).
     const prev = this.scope;
-    this.scope = newFunctionScope();
+    this.scope = newFunctionScope(sig.isVoid ? "void" : "i32");
     for (const p of fn.parameters) {
       this.declareLocal(p, p.name.text);
     }
     this.prescan(fn.body.statements);
+    // TS (even with strictNullChecks off, as the shipped tsconfig has it):
+    // "A function whose declared type is neither 'void' nor 'any' must return
+    // a value." Falling off the end of a function that returns on SOME path
+    // yields 0 here (TS allows it without strictNullChecks).
+    if (!sig.isVoid && !containsReturn(fn.body)) {
+      throw this.err(fn.name, `function '${name}' is declared to return i32 but never returns a value — add \`return expr;\` (or declare it \`: void\`)`);
+    }
     const stmts = fn.body.statements.map((s) => this.stmt(s));
     const nlocals = this.scope.count - sig.nparams; // slots beyond the params
     this.scope = prev;
@@ -675,7 +682,7 @@ class Builder {
     if (!fn.body) throw this.err(fn, "`tick()` needs a body");
     // tick() has no params but may declare locals (frame slots 0..).
     const prev = this.scope;
-    this.scope = newFunctionScope();
+    this.scope = newFunctionScope("tick");
     this.prescan(fn.body.statements);
     for (const s of fn.body.statements) {
       this.stmts.push(this.stmt(s));
@@ -699,6 +706,7 @@ class Builder {
     if (ts.isContinueStatement(node)) return this.continueStmt(node);
     if (ts.isVariableStatement(node)) return this.localDecl(node);
     if (ts.isLabeledStatement(node)) return this.labeledStmt(node);
+    if (ts.isEmptyStatement(node)) return { kind: "block", stmts: [] }; // a stray `;`
     if (ts.isBlock(node)) {
       // A block is a scope: its declarations end at the closing brace (M18).
       const stmts = this.withBlock(node.statements, () => node.statements.map((s) => this.stmt(s)));
@@ -951,8 +959,22 @@ class Builder {
 
   returnStmt(node) {
     if (!this.scope) throw this.err(node, "`return` outside a function");
+    const ret = this.scope.ret;
+    if (ret === "tick") {
+      if (node.expression) throw this.err(node.expression, "`tick()` returns nothing: use `return;`");
+      // tick() is the entry, not a CALLed function: it has no frame to RET
+      // from. An early `return;` ends the tick normally, exactly as falling off
+      // the end does — HALT.
+      return { kind: "halt" };
+    }
+    if (ret === "void" && node.expression) {
+      throw this.err(node.expression, "a `void` function cannot return a value (TS: type 'number' is not assignable to type 'void')");
+    }
+    if (ret === "i32" && !node.expression) {
+      throw this.err(node, "a function returning `i32` must return a value: `return expr;`");
+    }
     // void return (`return;`) -> return 0 by convention (RET always carries a
-    // value; a void tick body never RETs, it HALTs). Value return -> that value.
+    // value; the caller drops it). Value return -> that value.
     const expr = node.expression ? this.expr(node.expression) : { kind: "num", v: 0 };
     return { kind: "return", expr };
   }
@@ -993,8 +1015,8 @@ class Builder {
             pre.push({ kind: "local-store", slot, expr });
           }
         } else {
-          // An expression initializer, e.g. `i = 0` — treat as an assignment.
-          pre.push(this.assignFromExpr(node.initializer, node));
+          // An expression initializer, e.g. `i = 0` or `i = 0, j = 5`.
+          pre.push(this.exprAsStmt(node.initializer, node));
         }
       }
       const cond = node.condition
@@ -1102,28 +1124,32 @@ class Builder {
     return { kind: "block", stmts: [pre, forNode] };
   }
 
-  // Lower a for-loop update/initializer expression to an IR statement. Accepts
-  // `i++`/`i--`/`++i`/`--i` (M13) as well as plain/compound assignments.
+  // Lower a for-loop update expression to an IR statement: anything an
+  // expression statement may be (`i++` (M13), an assignment, a call), or a
+  // comma list of those (`i++, j--`, M19).
   updateExpr(e, errNode) {
-    if (ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) {
-      const isInc = e.operator === ts.SyntaxKind.PlusPlusToken;
-      const isDec = e.operator === ts.SyntaxKind.MinusMinusToken;
-      if (isInc || isDec) {
-        return this.incDecStmt(e.operand, isInc ? "ADD" : "SUB", e);
-      }
-    }
-    return this.assignFromExpr(e, errNode);
+    return this.exprAsStmt(e, errNode);
   }
 
   // An expression statement is a draw-intrinsic call, a user-function call used
   // for its side effects (the result, if any, is dropped), an increment/
   // decrement, or an assignment.
   exprStmt(node) {
-    const e = node.expression;
+    return this.exprAsStmt(node.expression, node);
+  }
+
+  // An expression used for its effect (an expression statement, a `for` init
+  // or update): the forms above, possibly parenthesized, or a comma list of
+  // them run left to right (`i++, j--` in a for update — M19).
+  exprAsStmt(e, errNode) {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+      return { kind: "block", stmts: [this.exprAsStmt(e.left, errNode), this.exprAsStmt(e.right, errNode)] };
+    }
     if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
       const fn = e.expression.text;
       if (DRAW_FNS[fn]) {
-        return this.drawCall(node, e);
+        return this.drawCall(errNode, e);
       }
       // A user-defined function called as a statement. min/max are pure binops
       // with no side effect, so calling them as a statement is a no-op mistake;
@@ -1144,13 +1170,14 @@ class Builder {
         return this.incDecStmt(e.operand, isInc ? "ADD" : "SUB", e);
       }
     }
-    return this.assign(node);
+    return this.assignFromExpr(e, errNode);
   }
 
   // Lower `target++`/`target--` (as a statement) to `target = target (+/-) 1`.
   // `target` is a local, a state slot, or an array element — the same set of
   // assignable lvalues `assignFromExpr` handles.
   incDecStmt(target, op, errNode) {
+    target = stripParens(target); // `(a)++`, `(arr[i])--`
     const one = { kind: "num", v: 1 };
     if (ts.isElementAccessExpression(target)) {
       return this.elementStore(target, this.indexAccess(target), one, op);
@@ -1193,10 +1220,6 @@ class Builder {
     return { kind: "emit", tag, args: call.arguments.map((a) => this.expr(a)) };
   }
 
-  assign(node) {
-    return this.assignFromExpr(node.expression, node);
-  }
-
   // Lower an assignment expression `lhs = rhs` (or compound `lhs op= rhs`) to an
   // IR statement. `errNode` is used for diagnostics when `e` isn't an assignment.
   // The target may be a local (frame slot), a global state slot, or an array
@@ -1210,22 +1233,24 @@ class Builder {
       throw this.err(errNode, "expected an assignment `name = expr;` or a draw call");
     }
 
+    const left = stripParens(e.left); // `(a) = 1` is a plain assignment in TS
+
     // Array element target: `board[i] = e` (and compound forms).
-    if (ts.isElementAccessExpression(e.left)) {
-      const acc = this.indexAccess(e.left);
-      return this.elementStore(e.left, acc, this.expr(e.right), compound);
+    if (ts.isElementAccessExpression(left)) {
+      const acc = this.indexAccess(left);
+      return this.elementStore(left, acc, this.expr(e.right), compound);
     }
 
-    if (!ts.isIdentifier(e.left)) {
-      throw this.err(e.left, "left side of assignment must be a variable or array element");
+    if (!ts.isIdentifier(left)) {
+      throw this.err(left, "left side of assignment must be a variable or array element");
     }
-    const name = e.left.text;
+    const name = left.text;
 
     // Local (frame slot) takes precedence over a same-named global.
-    const slot = this.localSlot(name, e.left);
+    const slot = this.localSlot(name, left);
     if (slot !== undefined) {
-      if (this.isConstLocal(name, e.left)) {
-        throw this.err(e.left, `cannot assign to const local '${name}'`);
+      if (this.isConstLocal(name, left)) {
+        throw this.err(left, `cannot assign to const local '${name}'`);
       }
       let expr = this.expr(e.right);
       if (compound) {
@@ -1235,14 +1260,14 @@ class Builder {
     }
 
     if (this.consts.has(name)) {
-      throw this.err(e.left, `cannot assign to const '${name}'`);
+      throw this.err(left, `cannot assign to const '${name}'`);
     }
     if (this.arrays.has(name)) {
-      throw this.err(e.left, `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`);
+      throw this.err(left, `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`);
     }
     const g = this.globalIndex.get(name);
     if (g === undefined) {
-      throw this.err(e.left, `assignment to undeclared variable '${name}'`);
+      throw this.err(left, `assignment to undeclared variable '${name}'`);
     }
     let expr = this.expr(e.right);
     // Desugar `x op= e` to `x = x op e`.
@@ -1260,7 +1285,8 @@ class Builder {
   //   - the index can trap or has a side effect (a bounds-checked dynamic
   //     subscript, or a call): it must run once, and before the value; or
   //   - the value can trap or has a side effect: its trap/effect must not come
-  //     before the subscript's own evaluation (incl. its bounds check).
+  //     before the subscript's own evaluation (incl. its bounds check); or
+  //   - the index calls a function that may change what the value reads.
   // In those cases the flat index (bounds checks included) is computed once
   // into a temp slot first (M16/M17), so the emitted order matches TS. A
   // constant index (e.g. `grid[1][2]`) reads no state and cannot trap, so its
@@ -1274,9 +1300,17 @@ class Builder {
     //   - it is risky AND read more than once (a compound/`++` store reads then
     //     writes through the index), so it must not run twice; or
     //   - it is risky AND the value is risky, so the index's own
-    //     trap/effect/bounds-check must happen before the value's.
+    //     trap/effect/bounds-check must happen before the value's; or
+    //   - it CALLS a function and the value is not a constant: the call may
+    //     write state the value reads (`a[h() & 1] = e` where h() does `e++`
+    //     must see the new e), so it must run first even though the value
+    //     itself cannot trap (M19, found by the fuzzer).
     // A pure index (no trap, no call) is reorder-safe and left inline.
-    if (indexRisky && (op !== undefined || mayTrapOrEffect(value))) {
+    const indexCalls = irHasCall(index);
+    if (
+      indexRisky &&
+      (op !== undefined || mayTrapOrEffect(value) || (indexCalls && foldIr(value) === undefined))
+    ) {
       const slot = this.indexTempSlot(node);
       pre.push({ kind: "local-store", slot, expr: index });
       index = { kind: "local-load", slot };
@@ -1790,10 +1824,35 @@ function endsInJump(s) {
   return false;
 }
 
+// Does an IR expression contain a user-function call (a possible write to
+// state)? Built-ins lower to pure IR, so only `call` nodes count.
+function irHasCall(node) {
+  if (!node || typeof node !== "object") return false;
+  if (node.kind === "call") return true;
+  for (const v of Object.values(node)) {
+    if (Array.isArray(v) ? v.some(irHasCall) : irHasCall(v)) return true;
+  }
+  return false;
+}
+
+// Does a `return` statement appear anywhere in `node`? (The subset has no
+// nested functions, so every return found belongs to this body.)
+function containsReturn(node) {
+  if (ts.isReturnStatement(node)) return true;
+  return ts.forEachChild(node, (c) => (containsReturn(c) ? true : undefined)) === true;
+}
+
+function stripParens(e) {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
+}
+
 // A function's local scope (M18): a frame-slot counter and a stack of blocks.
 // The root block holds the params and the body's top-level declarations.
-function newFunctionScope() {
-  return { count: 0, blocks: [newBlock()], ixSlot: undefined };
+// `ret` is what a `return` in this body must look like: "tick" (the entry:
+// `return;` ends the tick), "void" (`return;`), or "i32" (`return expr;`).
+function newFunctionScope(ret) {
+  return { count: 0, blocks: [newBlock()], ixSlot: undefined, ret };
 }
 
 // One lexical block: the names declared so far, the names it will declare

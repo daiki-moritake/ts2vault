@@ -102,6 +102,12 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
         b.term = { kind: "ret" };
         return b.index;
       }
+      case "halt": {
+        // `return;` in tick(): end the tick — control does not reach `next`.
+        const b = newBlock();
+        b.term = { kind: "halt" };
+        return b.index;
+      }
       case "break": {
         const target = resolveLoop(loops, node.label, "break");
         // An empty block that just jumps to the loop exit.

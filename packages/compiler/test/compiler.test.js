@@ -810,6 +810,89 @@ test("M18: a `break` in a nested if (outside any loop) exits the switch", () => 
   );
 });
 
+// --- M19: return forms, comma lists, parenthesized targets, empty statements --
+
+test("M19: `return;` in tick() compiles (it ends the tick); `return expr;` there is rejected", () => {
+  assert.doesNotThrow(() => bothCodegens(tickOf(`if (a > 0) { return; } b = 1;`)));
+  assert.doesNotThrow(() => bothCodegens(tickOf(`b = 1; return;`)));
+  assert.throws(
+    () => compile(tickOf(`return 1;`)),
+    (e) => e instanceof CompileError && /`tick\(\)` returns nothing/.test(e.message) && e.line === 4
+  );
+});
+
+test("M19: `return;` in tick() lowers to HALT, never to RET", async () => {
+  // tick() is the entry, not a CALLed function: a RET there pops a frame that
+  // does not exist (the VM traps bad-frame). The return must end the tick.
+  const { compileSource } = await import("../src/frontend-ts.js");
+  const ir = compileSource(tickOf(`if (a > 0) { return; } b = 1;`));
+  const kinds = [];
+  const walk = (n) => {
+    if (!n || typeof n !== "object") return;
+    if (n.kind) kinds.push(n.kind);
+    for (const v of Object.values(n)) Array.isArray(v) ? v.forEach(walk) : walk(v);
+  };
+  ir.stmts.forEach(walk);
+  assert.ok(kinds.includes("halt"), "tick's return is a halt");
+  assert.ok(!kinds.includes("return"), "no RET in tick");
+});
+
+test("M19: return forms must match the declared return type", () => {
+  const fn = (decl, call = "s(a);") => `let a: i32;\nlet b: i32;\n${decl}\nexport function tick(): void { ${call} }`;
+  assert.throws(() => compile(fn(`function s(x: i32): void { return x; }`)), /`void` function cannot return a value/);
+  assert.throws(() => compile(fn(`function s(x: i32): i32 { return; }`, "b = s(a);")), /must return a value/);
+  assert.throws(
+    () => compile(fn(`function s(x: i32): i32 { b = x; }`, "b = s(a);")),
+    (e) => e instanceof CompileError && /never returns a value/.test(e.message) && e.line === 3
+  );
+  // Returning on some paths only is allowed (TS without strictNullChecks); the
+  // other paths return 0.
+  assert.doesNotThrow(() => compile(fn(`function s(x: i32): i32 { if (x > 0) { return 1; } }`, "b = s(a);")));
+  assert.doesNotThrow(() => compile(fn(`function s(x: i32): void { if (x > 0) { return; } b = x; }`)));
+});
+
+test("M19: comma lists in a for init/update, parenthesized targets, empty statements", () => {
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      tickOf(`
+        for (let i: i32 = 0, j: i32 = 9; i < j; i++, j--) { a += j - i; }
+        for (a = 0, b = 5; a < b; a++, b -= 2) {}
+        (a) = 1; (b) += 2; (a)++; --(b);
+        ;
+        if (a > 0) ; else { b = 0; }
+      `, "let a: i32;\nlet b: i32;\nlet arr: i32[4];")
+    )
+  );
+  assert.doesNotThrow(() => bothCodegens(tickOf(`(arr[a & 3]) = 5; (arr[1])++;`, "let a: i32;\nlet b: i32;\nlet arr: i32[4];")));
+  // A comma expression as a VALUE is still outside the subset.
+  assert.throws(() => compile(tickOf(`a = (b, 1);`)));
+});
+
+test("M19: an element store whose subscript calls a function computes the index first, even for a pure value", async () => {
+  // `arr[bump() & 3] = e`: bump() may write e, so the subscript must run
+  // before the value reads e. Pre-M19 the index was hoisted only when the value
+  // could trap or call. A constant value cannot observe the order: no hoist.
+  const { compileSource } = await import("../src/frontend-ts.js");
+  const head = "let e: i32;\nlet arr: i32[4];\nfunction bump(): i32 { e = e + 1; return e; }";
+  const pureRead = compileSource(`${head}\nexport function tick(): void { arr[bump() & 3] = e; }`);
+  const constant = compileSource(`${head}\nexport function tick(): void { arr[bump() & 3] = 5; }`);
+  assert.equal(pureRead.tickLocals, 1, "index hoisted to a temp");
+  assert.equal(constant.tickLocals, 0, "constant value: order unobservable, no temp");
+});
+
+test("M19: a branch-free ?: evaluates its condition before either arm", async () => {
+  const { generate } = await import("../src/codegen.js");
+  const { compileSource } = await import("../src/frontend-ts.js");
+  const ir = compileSource(
+    `let e: i32;\nlet r: i32;\nfunction bump(): i32 { e = e + 1; return e; }\nexport function tick(): void { r = bump() > 0 ? 7 : e; }`
+  );
+  const ops = generate(ir).filter((i) => i.op).map((i) => i.op);
+  // The condition's CALL comes before any read of e (LOADG) in tick's code.
+  const call = ops.indexOf("CALL");
+  const firstLoad = ops.indexOf("LOADG");
+  assert.ok(call >= 0 && firstLoad > call, `CALL (${call}) before the arms' LOADG (${firstLoad})`);
+});
+
 test("const: assigning to a const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nexport function tick(): void { A = 2; }`),
