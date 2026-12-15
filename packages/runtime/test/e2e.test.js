@@ -1618,3 +1618,89 @@ test("M18: a param shadows a global; return from inside a switch inside a loop (
     }
   });
 });
+
+// --- M19: early return in tick(), comma updates, parenthesized targets -------
+
+test("M19: `return;` in tick() ends the tick normally — no trap, earlier writes and draws kept (both codegens)", async () => {
+  // Found by the M19 fuzzer: tick()'s `return;` compiled to RET, but the entry
+  // has no call frame, so every early return trapped bad-frame (the whole tick
+  // was lost). It now ends the tick exactly as falling off the end does.
+  const src = `
+    let a: i32;
+    let b: i32;
+    let c: i32;
+    export function tick(): void {
+      let t: i32 = a * 2;
+      b = t;
+      clear(7);
+      for (let i: i32 = 0; i < 10; i++) {
+        if (i == a) { return; }
+        c += 1;
+      }
+      b = -1;
+      rect(1, 2, 3, 4, 5);
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    let m = await fresh({ a: 3 });
+    assert.equal(m.tick(), "ok", `early return is not a trap (${tag})`);
+    assert.equal(m.get("b"), 6, `write before the return kept (${tag})`);
+    assert.equal(m.get("c"), 3, `loop ran until the return (${tag})`);
+    assert.deepEqual(Array.from(m.drawCommands()), [1, 7], `only the draw before the return (${tag})`);
+    m = await fresh({ a: 20 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("b"), -1, `no return: ran to the end (${tag})`);
+    assert.equal(m.get("c"), 10, tag);
+    assert.deepEqual(Array.from(m.drawCommands()), [1, 7, 2, 1, 2, 3, 4, 5], tag);
+  });
+});
+
+test("M19: comma-separated for updates and parenthesized targets run in TS order (both codegens)", async () => {
+  const src = `
+    let n: i32;
+    let s: i32;
+    let arr: i32[4];
+    export function tick(): void {
+      n = 0; s = 0;
+      for (let i: i32 = 0, j: i32 = 10; i < j; i++, j--) { n++; s += j - i; }
+      (arr[n & 3]) = 7;
+      (arr[1])++;
+      (s) += 1000;
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const m = await fresh();
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("n"), 5, `i and j meet after 5 steps (${tag})`);
+    assert.equal(m.get("s"), 10 + 8 + 6 + 4 + 2 + 1000, tag);
+    assert.equal(m.get("arr[1]"), 8, `arr[5 & 3] = 7, then ++ (${tag})`);
+  });
+});
+
+test("M19: a call that writes state runs before pure parts that read it (both codegens)", async () => {
+  // Found by the M19 fuzzer. Both shapes were lowered with a PURE part
+  // evaluated before a call that precedes it in the source:
+  //   - `arr[bump() & 3] = e`: the value `e` was read before the subscript's
+  //     call ran `e++` (the index was only hoisted when the value could trap);
+  //   - `bump() > 0 ? 7 : e`: branch-free `?:` read `e` before the condition.
+  const src = `
+    let e: i32;
+    let arr: i32[4];
+    let r: i32;
+    let q: i32;
+    function bump(): i32 { e = e + 1; return e; }
+    export function tick(): void {
+      arr[bump() & 3] = e;
+      r = bump() > 100 ? 7 : e;
+      q = bump() > 0 && e > 0;
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const m = await fresh({ e: 0 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("arr[1]"), 1, `subscript call first: arr[1] = new e (${tag})`);
+    assert.equal(m.get("r"), 2, `condition call first: the arm reads new e (${tag})`);
+    assert.equal(m.get("q"), 1, tag);
+    assert.equal(m.get("e"), 3, tag);
+  });
+});

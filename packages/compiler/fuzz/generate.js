@@ -129,18 +129,39 @@ export function generate(seed) {
     return pick(names);
   };
 
-  const subscript = (dim, env) => {
+  // A subscript for a dimension of size `dim`. `noCall` keeps it call-free;
+  // `nested` (a subscript inside a subscript) keeps it from nesting further.
+  const subscript = (dim, env, noCall = false, nested = false) => {
+    const mask = dim >= 4 ? 3 : 1;
     const r = rand();
     if (r < 0.45) return String((rand() * dim) | 0); // in-range constant
     // A masked runtime value: always in range, still bounds-checked at run time.
-    if (r < 0.94) return `(${pick(runtimeNames(env))} & ${dim >= 4 ? 3 : 1})`;
+    if (r < 0.84 || nested) return `(${pick(runtimeNames(env))} & ${mask})`;
+    // A masked subscript that calls, divides or reads another element: its
+    // side effects and traps must happen in TS order, exactly once (M16, M17).
+    if (r < 0.94) return `(${riskySubscript(env, noCall)} & ${mask})`;
     // A raw runtime value: may be out of range, and both engines must trap alike.
     return pick(runtimeNames(env));
   };
 
-  const arrayRead = (env) => {
+  const riskySubscript = (env, noCall) => {
+    const r = rand();
+    if (r < 0.3) return `(100 / ${leaf(env)})`;
+    if (r < 0.5) return arrayRead(env, noCall, true);
+    if (noCall) return `(100 / ${leaf(env)})`;
+    if (r < 0.7) return `f(${leaf(env)})`;
+    if (r < 0.8) return `g(${leaf(env)}, ${leaf(env)})`;
+    const fns = callableI32(env);
+    if (fns.length) {
+      const u = pick(fns);
+      return `${u.name}(${u.params.map(() => leaf(env)).join(", ")})`;
+    }
+    return `rec(${leaf(env)}, ${leaf(env)})`;
+  };
+
+  const arrayRead = (env, noCall = false, nested = false) => {
     const a = pick(arrays);
-    return a.name + a.dims.map((d) => `[${subscript(d, env)}]`).join("");
+    return a.name + a.dims.map((d) => `[${subscript(d, env, noCall, nested)}]`).join("");
   };
 
   const callExpr = (depth, env, noCall) => {
@@ -170,15 +191,23 @@ export function generate(seed) {
     // Shifts keep a LEAF right operand: `x << (((... > ...` trips a TS parser
     // ambiguity (read as type arguments). A small shift amount is realistic.
     if (r < 0.39) return `(${sub()} ${pick(["<<", ">>", ">>>"])} ${leaf(env)})`;
+    if (r < 0.43 && chance(0.5)) {
+      // Pure, trap-free right operand / arms: the compiler lowers these
+      // branch-free, evaluating parts eagerly — which must still look like TS
+      // when the condition calls a function that writes what they read (M19).
+      const pureLeaf = () => (chance(0.5) ? leaf(env) : `(${leaf(env)} ${pick(["+", "-", "^"])} ${leaf(env)})`);
+      if (chance(0.5)) return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${pureLeaf()})`;
+      return `(${cmp(depth - 1, env, noCall)} ? ${pureLeaf()} : ${pureLeaf()})`;
+    }
     if (r < 0.5) {
       // Short-circuit: bias the right side toward something that can trap.
-      const risky = chance(0.35) ? `(100 / ${sub()})` : arrayRead(env);
+      const risky = chance(0.35) ? `(100 / ${sub()})` : arrayRead(env, noCall);
       return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
     }
     if (r < 0.6) {
       // Lazy ?: whose arms can trap or (unless noCall) call.
       const t = noCall || chance(0.3) ? `(50 / ${sub()})` : callExpr(depth, env, noCall);
-      const f = chance(0.5) ? arrayRead(env) : sub();
+      const f = chance(0.5) ? arrayRead(env, noCall) : sub();
       return `(${cmp(depth - 1, env, noCall)} ? ${t} : ${f})`;
     }
     if (r < 0.68) return callExpr(depth, env, noCall);
@@ -190,7 +219,7 @@ export function generate(seed) {
       const k = pick(["abs", "sign", "clamp"]);
       return k === "clamp" ? `clamp(${pure()}, ${pure()}, ${pure()})` : `${k}(${pure()})`;
     }
-    if (r < 0.86) return arrayRead(env);
+    if (r < 0.86) return arrayRead(env, noCall);
     if (r < 0.9) return pick(["-", "~", "!", "+"]) + `(${sub()})`;
     if (r < 0.93) return `(${sub()} as i32)`;
     if (r < 0.95) return `(${sub()})!`;
@@ -212,7 +241,8 @@ export function generate(seed) {
 
   const line = (env) => {
     const r = rand();
-    const target = assignTarget(env);
+    const t0 = assignTarget(env);
+    const target = chance(0.05) ? `(${t0})` : t0; // `(a) = 1` is plain TS (M19)
     if (r < 0.18) return `${target}${pick(["++", "--"])};`;
     if (r < 0.45) {
       const op = pick(["+=", "-=", "*=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "/=", "%="]);
@@ -266,6 +296,14 @@ export function generate(seed) {
       const iv = pick(LOOP_POOL);
       const mark = env.vars.length;
       env.vars.push({ name: iv, ro: true });
+      if (chance(0.3)) {
+        // Two loop variables, a comma-separated update (M19).
+        const kv = fresh();
+        env.vars.push({ name: kv, ro: true });
+        const body = block(depth - 1, inner);
+        env.vars.length = mark;
+        return `${pre}for (let ${iv}: i32 = 0, ${kv}: i32 = ${intLit()}; ${iv} < ${n}; ${iv}++, ${kv} ${pick(["+=", "-=", "^="])} ${pick(["1", "3", "KW"])}) ${body}`;
+      }
       const body = block(depth - 1, inner);
       env.vars.length = mark;
       return `${pre}for (let ${iv}: i32 = 0; ${iv} < ${n}; ${iv}++) ${body}`;
@@ -302,12 +340,15 @@ export function generate(seed) {
         const s1 = line(env);
         env.vars.length = mark;
         parts.push(`case ${k}: { ${[...decls, s1].join(" ")} break; }`);
-      } else if (r < 0.62 && env.loopDepth > 0) {
+      } else if (r < 0.56 && env.labels.length) {
+        // A labeled jump out of the switch to an enclosing loop.
+        parts.push(`case ${k}: if (${cmp(1, env)}) { ${pick(["break", "continue"])} ${pick(env.labels)}; } ${line(env)} break;`);
+      } else if (r < 0.64 && env.loopDepth > 0) {
         parts.push(`case ${k}: ${line(env)} continue;`); // continue ends the case
       } else if (r < 0.75) {
         // A break from inside an `if`: exits the switch.
         parts.push(`case ${k}: if (${cmp(1, env)}) { break; } ${line(env)} break;`);
-      } else if (r < 0.85 && env.fn) {
+      } else if (r < 0.85 && (env.fn || r < 0.78)) {
         parts.push(`case ${k}: ${line(env)} ${returnStmt(env)}`);
       } else {
         parts.push(`case ${k}: ${line(env)} break;`);
@@ -317,7 +358,9 @@ export function generate(seed) {
     return `switch (${sv}) { ${parts.join(" ")} }`;
   };
 
-  const returnStmt = (env) => (env.fn.isVoid ? "return;" : `return ${expr(2, env)};`);
+  // tick() and void functions return nothing; an early `return;` in tick()
+  // ends the tick normally.
+  const returnStmt = (env) => (!env.fn || env.fn.isVoid ? "return;" : `return ${expr(2, env)};`);
 
   const stmt = (depth, env) => {
     const r = rand();
@@ -339,8 +382,14 @@ export function generate(seed) {
       const lbl = env.labels.length && chance(0.4) ? " " + pick(env.labels) : "";
       return `if (${cmp(1, env)}) { ${pick(["break", "continue"])}${lbl}; }`;
     }
-    if (env.fn && r < 0.55) return `if (${cmp(1, env)}) { ${returnStmt(env)} }`;
-    if (r < 0.6) return pick(["clear(0);", "rect(a, b, KW, KH, c);", "number(a, b, out, d);"]);
+    if (r < 0.55 && (env.fn || chance(0.15))) return `if (${cmp(1, env)}) { ${returnStmt(env)} }`;
+    if (r < 0.6) {
+      // Draw calls: arguments are evaluated left to right like any call, so
+      // their side effects (user functions write state) happen in TS order.
+      const k = pick(["clear", "rect", "number"]);
+      const n = { clear: 1, rect: 5, number: 4 }[k];
+      return `${k}(${Array.from({ length: n }, () => (chance(0.6) ? leaf(env) : expr(1, env))).join(", ")});`;
+    }
     if (r < 0.67) {
       const voids = callableVoid(env);
       if (voids.length && chance(0.5)) {
@@ -349,7 +398,7 @@ export function generate(seed) {
       }
       return `${pick(["f", "noop"])}(${expr(2, env)});`;
     }
-    return line(env);
+    return chance(0.02) ? ";" : line(env); // a stray empty statement is plain TS (M19)
   };
 
   // --- assemble -------------------------------------------------------------------

@@ -90,6 +90,11 @@ function binop(op, a, b) {
   }
 }
 
+function unparen(e) {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
+}
+
 // `i32` -> [], `i32[9]` -> [9], `i32[2][3]` -> [2, 3]. TypeScript parses
 // `i32[R][C]` as nested IndexedAccessTypes with the LAST dimension outermost.
 function arrayDims(type) {
@@ -485,6 +490,11 @@ export class Reference {
   // An expression statement: an assignment, `x++` / `x--`, or a call.
   exprStmt(e, env) {
     if (ts.isParenthesizedExpression(e)) return this.exprStmt(e.expression, env);
+    // `i++, j--` (a for update): each part in turn, left to right.
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.CommaToken) {
+      this.exprStmt(e.left, env);
+      return this.exprStmt(e.right, env);
+    }
     if (ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) {
       const op = e.operator === K.PlusPlusToken ? K.PlusToken : K.MinusToken;
       this.update(e.operand, env, (cur) => binop(op, cur, 1));
@@ -504,11 +514,12 @@ export class Reference {
       const op = e.operatorToken.kind;
       if (op === K.EqualsToken) {
         // Subscript first, then the value, then the store.
-        if (ts.isElementAccessExpression(e.left)) {
-          const i = this.elemIndex(e.left, env);
+        const left = unparen(e.left);
+        if (ts.isElementAccessExpression(left)) {
+          const i = this.elemIndex(left, env);
           this.globals[i] = this.ev(e.right, env);
         } else {
-          this.writeName(e.left.text, this.ev(e.right, env), env);
+          this.writeName(left.text, this.ev(e.right, env), env);
         }
         return undefined;
       }
@@ -524,6 +535,7 @@ export class Reference {
   // once), read, then `f` runs (which may evaluate a right-hand side), then the
   // result is stored to the place resolved at the start.
   update(target, env, f) {
+    target = unparen(target); // `(a)++`, `(arr[i]) += 1`
     if (ts.isElementAccessExpression(target)) {
       const i = this.elemIndex(target, env);
       const cur = this.globals[i];

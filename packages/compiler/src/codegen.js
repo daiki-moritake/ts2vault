@@ -154,15 +154,18 @@ export function emitExpr(instrs, node) {
         instrs.push({ label: end });
         break;
       }
-      // Both arms pure and trap-free: branch-free as  b + bool(cond) * (a - b).
-      // Evaluating b twice and a once is then observably identical to `?:`.
-      emitExpr(instrs, node.whenFalse);      // b
-      emitBool(instrs, node.cond);           // b t          (t in {0,1})
-      emitExpr(instrs, node.whenTrue);       // b t a
-      emitExpr(instrs, node.whenFalse);      // b t a b
-      instrs.push({ op: "SUB" });            // b t (a-b)
-      instrs.push({ op: "MUL" });            // b (t*(a-b))
-      instrs.push({ op: "ADD" });            // b + t*(a-b)
+      // Both arms pure and trap-free: branch-free as  bool(cond) * (a - b) + b.
+      // Evaluating b twice and a once is then observably identical to `?:` —
+      // provided the condition runs FIRST, as in TS: a call in it may write
+      // state an arm reads (`h() > 0 ? 1 : e` where h() does `e++` must see
+      // the new e in both reads of b). M19, found by the fuzzer.
+      emitBool(instrs, node.cond);           // t            (t in {0,1})
+      emitExpr(instrs, node.whenTrue);       // t a
+      emitExpr(instrs, node.whenFalse);      // t a b
+      instrs.push({ op: "SUB" });            // t (a-b)
+      instrs.push({ op: "MUL" });            // t*(a-b)
+      emitExpr(instrs, node.whenFalse);      // t*(a-b) b
+      instrs.push({ op: "ADD" });            // t*(a-b) + b
       break;
     }
     default:
@@ -246,6 +249,10 @@ export function generate(program) {
       case "return":
         emitExpr(instrs, node.expr);
         instrs.push({ op: "RET" });
+        break;
+      case "halt":
+        // `return;` in tick(): end the tick here, as its final HALT does.
+        instrs.push({ op: "HALT" });
         break;
       case "break": {
         const target = resolveLoop(loops, node.label, "break");
