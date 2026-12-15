@@ -3,6 +3,40 @@
 // that don't fit the inline PUSHI niche could be interned via PUSHC; for M1 we
 // always use PUSHI (i32 immediate) since it is simplest and the VM supports it.
 
+const INT_MIN = -2147483648;
+
+// Unique labels for control flow *inside* one expression (short-circuit &&/||,
+// lazy ?:, array bounds checks — M16). Such a jump never leaves the
+// expression's own instructions, and both paths reach the join label with the
+// same stack depth, so the expression stays one stack-balanced value: a
+// flattened block can still hold it whole. Module-level so labels never
+// collide between generators or bodies; label names never reach the output
+// (the assembler resolves them to offsets), so the counter's value does not
+// change the emitted bytes.
+let exprLabelSeq = 0;
+const exprLabel = (p) => `x$${p}${exprLabelSeq++}`;
+
+/**
+ * Can evaluating this IR expression trap or have a side effect? True for a
+ * user-function call, a bounds-checked subscript, and a division/modulo whose
+ * divisor is not a nonzero constant (the VM traps on /0; INT_MIN / -1 wraps).
+ * Where it is false, evaluating the expression eagerly is observably identical
+ * to skipping it, so &&/|| and ?: may keep their branch-free lowering; where it
+ * is true they must really skip it (M16).
+ */
+export function mayTrapOrEffect(node) {
+  if (!node || typeof node !== "object") return false;
+  if (node.kind === "call" || node.kind === "bounds") return true;
+  if (node.kind === "binop" && (node.op === "DIV" || node.op === "MOD")) {
+    if (!(node.right.kind === "num" && node.right.v !== 0)) return true;
+  }
+  for (const k of ["expr", "left", "right", "index", "cond", "whenTrue", "whenFalse"]) {
+    if (node[k] && mayTrapOrEffect(node[k])) return true;
+  }
+  if (node.args) for (const a of node.args) if (mayTrapOrEffect(a)) return true;
+  return false;
+}
+
 // Emit an expression's instructions (leaves one value on the stack). Shared by
 // the straight-line generator and the control-flow-flattening generator.
 export function emitExpr(instrs, node) {
@@ -24,13 +58,39 @@ export function emitExpr(instrs, node) {
       instrs.push({ op: "CALL", fn: node.name });
       break;
     case "index":
-      // arr[i]  ->  push (base + i), LOADI. The VM bounds-checks the resulting
-      // absolute index against the globals window (out of range -> trap).
+      // arr[i]  ->  push (base + i), LOADI. `index` is the flat offset within
+      // the array; each dynamic subscript in it is wrapped in a `bounds` node
+      // (M16), so an out-of-range subscript traps instead of reaching a
+      // neighbouring state slot. The VM additionally checks the globals window.
       instrs.push({ op: "PUSHI", i: node.base });
       emitExpr(instrs, node.index);
       instrs.push({ op: "ADD" });
       instrs.push({ op: "LOADI" });
       break;
+    case "bounds": {
+      // A subscript checked against its dimension (M16): yields i when
+      // 0 <= i < n, else traps. Comparing the values with the sign bit
+      // flipped is the unsigned compare i <u n (a negative i becomes huge), so
+      // one test covers both ends.
+      //   i; DUP; PUSHI MIN; BXOR; PUSHI n^MIN; LT; JNZ ok;
+      //   DROP; PUSHI -1; LOADI     <- globals[-1]: the VM traps (bad-global)
+      //   ok:
+      // The trap path keeps the stack depth of the in-range path, so the
+      // expression stays balanced even though it is never resumed.
+      const ok = exprLabel("in");
+      emitExpr(instrs, node.expr);
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "PUSHI", i: INT_MIN });
+      instrs.push({ op: "BXOR" });
+      instrs.push({ op: "PUSHI", i: (node.n ^ INT_MIN) | 0 });
+      instrs.push({ op: "LT" });
+      instrs.push({ op: "JNZ", label: ok });
+      instrs.push({ op: "DROP" });
+      instrs.push({ op: "PUSHI", i: -1 });
+      instrs.push({ op: "LOADI" });
+      instrs.push({ label: ok });
+      break;
+    }
     case "neg":
       emitExpr(instrs, node.expr);
       instrs.push({ op: "NEG" });
@@ -41,10 +101,25 @@ export function emitExpr(instrs, node) {
       instrs.push({ op: "NOT" });
       break;
     case "logic":
-      // Branch-free &&/|| on pure operands (see frontend-ts.js note). Both
-      // operands are normalized to 0/1 via NOT;NOT, then combined with a pure
-      // op so the whole thing is one stack-balanced value — no jumps, which is
-      // what the flattening generator relies on.
+      if (mayTrapOrEffect(node.right)) {
+        // Real short-circuit (M16): the right operand could trap or has a side
+        // effect (`x != 0 && 100 / x > 2`, `i < n && a[i] == 0`, `ok && f()`),
+        // so it must not run when the left operand already decides the result.
+        //   bool(a); DUP; JZ end (&&) / JNZ end (||); DROP; bool(b); end:
+        // Both paths leave exactly one 0/1 value.
+        const end = exprLabel(node.op === "AND" ? "and" : "or");
+        emitBool(instrs, node.left);
+        instrs.push({ op: "DUP" });
+        instrs.push({ op: node.op === "AND" ? "JZ" : "JNZ", label: end });
+        instrs.push({ op: "DROP" });
+        emitBool(instrs, node.right);
+        instrs.push({ label: end });
+        break;
+      }
+      // Branch-free &&/|| when the right operand is pure and cannot trap, so
+      // evaluating it eagerly is observably identical to short-circuiting.
+      // Both operands are normalized to 0/1 via NOT;NOT, then combined with a
+      // pure op — no jumps at all.
       //   a && b  ->  bool(a) * bool(b)              (1 iff both nonzero)
       //   a || b  ->  bool(bool(a) + bool(b))        (1 iff either nonzero)
       emitBool(instrs, node.left);
@@ -64,10 +139,23 @@ export function emitExpr(instrs, node) {
       instrs.push({ op: node.op }); // ADD/SUB/.../MIN/MAX/EQ/...
       break;
     case "ternary": {
-      // cond ? a : b, branch-free as:  b + bool(cond) * (a - b).
-      // Fully stack-balanced with no SWAP/jumps (required by the flattening
-      // generator). Both arms are pure (the frontend rejected calls in them),
-      // so evaluating b twice and a once is observably identical to real `?:`.
+      if (mayTrapOrEffect(node.whenTrue) || mayTrapOrEffect(node.whenFalse)) {
+        // Lazy ?: (M16): an arm could trap or has a side effect, so only the
+        // selected arm may run.
+        //   cond; JZ else; a; JMP end; else: b; end:
+        const els = exprLabel("te");
+        const end = exprLabel("tx");
+        emitExpr(instrs, node.cond);
+        instrs.push({ op: "JZ", label: els });
+        emitExpr(instrs, node.whenTrue);
+        instrs.push({ op: "JMP", label: end });
+        instrs.push({ label: els });
+        emitExpr(instrs, node.whenFalse);
+        instrs.push({ label: end });
+        break;
+      }
+      // Both arms pure and trap-free: branch-free as  b + bool(cond) * (a - b).
+      // Evaluating b twice and a once is then observably identical to `?:`.
       emitExpr(instrs, node.whenFalse);      // b
       emitBool(instrs, node.cond);           // b t          (t in {0,1})
       emitExpr(instrs, node.whenTrue);       // b t a
@@ -106,7 +194,9 @@ export function emitLinearStmt(instrs, node) {
       break;
     case "store-index":
       // arr[i] = e  ->  push e, push (base + i), STOREI. STOREI pops index then
-      // value, so value must be pushed first.
+      // value, so value must be pushed first. Where that order would be
+      // observable (a call in the index or the value), the frontend has already
+      // computed the index into a temp slot, so `index` is a plain slot load.
       emitExpr(instrs, node.expr);
       instrs.push({ op: "PUSHI", i: node.base });
       emitExpr(instrs, node.index);
@@ -124,6 +214,11 @@ export function emitLinearStmt(instrs, node) {
       // stays balanced — exactly what a statement expects.
       emitExpr(instrs, node.call);
       instrs.push({ op: "DROP" });
+      break;
+    case "block":
+      // A sequence of linear statements, e.g. an element store whose index is
+      // first computed into a temp slot (M16) used as a `for` update.
+      for (const s of node.stmts) emitLinearStmt(instrs, s);
       break;
     default:
       throw new Error(`not a linear statement: ${node.kind}`);

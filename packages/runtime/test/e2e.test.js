@@ -1233,3 +1233,206 @@ test("binary/octal/hex literals and separators evaluate correctly in the VM", as
     assert.equal(m.get("out"), 165 + 127 + 65535 + 1000, `literal sum (flatten=${flatten})`);
   }
 });
+
+// --- M16: semantic correctness (short-circuit, lazy ?:, bounds, eval order) --
+
+// Compile once per codegen, then run each case on a fresh VM instance.
+async function eachCodegen(src, fn) {
+  for (const flatten of [true, false]) {
+    const { module, seed, globalIndex } = compile(src, { flatten });
+    const fresh = async (init = {}) => {
+      const vm = await freshVm();
+      const m = VaultModule.create(vm, module, seed, globalIndex);
+      for (const [k, v] of Object.entries(init)) m.set(k, v);
+      return m;
+    };
+    await fn(fresh, `flatten=${flatten}`);
+  }
+}
+
+test("M16: && / || short-circuit a trapping right operand (both codegens)", async () => {
+  const src = `
+    let board: i32[5];
+    let x: i32;
+    let i: i32;
+    let divHit: i32;
+    let idxHit: i32;
+    let orHit: i32;
+    export function tick(): void {
+      divHit = 0; idxHit = 0; orHit = 0;
+      if (x != 0 && 100 / x > 2) { divHit = 1; }
+      if (i < 5 && board[i] == 7) { idxHit = 1; }
+      if (x == 0 || 100 / x < 50) { orHit = 1; }
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    // x = 0 and i = 5: the right operands would divide by zero / read past the
+    // array — TS never evaluates them, and neither may the VM.
+    let m = await fresh({ x: 0, i: 5 });
+    assert.equal(m.tick(), "ok", `no trap when short-circuited (${tag})`);
+    assert.equal(m.get("divHit"), 0, tag);
+    assert.equal(m.get("idxHit"), 0, tag);
+    assert.equal(m.get("orHit"), 1, `|| decided by the left (${tag})`);
+    // Left operands true / false: the right operands now run and decide.
+    m = await fresh({ x: 10, i: 2, "board[2]": 7 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("divHit"), 1, `100/10 > 2 (${tag})`);
+    assert.equal(m.get("idxHit"), 1, `board[2] == 7 (${tag})`);
+    assert.equal(m.get("orHit"), 1, `100/10 < 50 (${tag})`);
+    m = await fresh({ x: 1, i: 2 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("orHit"), 0, `100/1 < 50 is false (${tag})`);
+  });
+});
+
+test("M16: && / || skip a side-effecting call (both codegens)", async () => {
+  const src = `
+    let calls: i32;
+    let ok: i32;
+    let a: i32;
+    let o: i32;
+    function bump(): i32 { calls = calls + 1; return 1; }
+    export function tick(): void {
+      calls = 0;
+      a = ok == 1 && bump() == 1;
+      o = ok == 1 || bump() == 1;
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    // ok = 0: && skips bump(), || runs it  -> 1 call.
+    let m = await fresh({ ok: 0 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("calls"), 1, `ok=0 (${tag})`);
+    assert.equal(m.get("a"), 0, tag);
+    assert.equal(m.get("o"), 1, tag);
+    // ok = 1: && runs bump(), || skips it  -> 1 call.
+    m = await fresh({ ok: 1 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("calls"), 1, `ok=1 (${tag})`);
+    assert.equal(m.get("a"), 1, tag);
+    assert.equal(m.get("o"), 1, tag);
+  });
+});
+
+test("M16: ?: evaluates only the selected arm (both codegens)", async () => {
+  const src = `
+    let x: i32;
+    let q: i32;
+    let log: i32;
+    let r: i32;
+    function left(): i32 { log = log * 10 + 1; return 11; }
+    function right(): i32 { log = log * 10 + 2; return 22; }
+    export function tick(): void {
+      q = x != 0 ? 100 / x : -1;
+      log = 0;
+      r = x > 0 ? left() : right();
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    let m = await fresh({ x: 0 });
+    assert.equal(m.tick(), "ok", `no div-by-zero in the unselected arm (${tag})`);
+    assert.equal(m.get("q"), -1, tag);
+    assert.equal(m.get("r"), 22, tag);
+    assert.equal(m.get("log"), 2, `only right() ran (${tag})`);
+    m = await fresh({ x: 4 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("q"), 25, tag);
+    assert.equal(m.get("r"), 11, tag);
+    assert.equal(m.get("log"), 1, `only left() ran (${tag})`);
+  });
+});
+
+test("M16: a dynamic out-of-range subscript traps instead of reaching the next slot", async () => {
+  const src = `
+    let board: i32[5];
+    let secret: i32;
+    let g: i32[2][3];
+    let i: i32;
+    let r: i32;
+    let c: i32;
+    let v: i32;
+    let mode: i32;
+    export function tick(): void {
+      if (mode == 0) { v = board[i]; }
+      if (mode == 1) { board[i] = 99; }
+      if (mode == 2) { g[r][c] = 42; }
+      if (mode == 3) { v = g[r][c]; }
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    // board[5] is exactly where `secret` lives: it must trap, not alias it.
+    let m = await fresh({ mode: 0, i: 5, secret: 777 });
+    assert.equal(m.tick(), "bad-global", `read board[5] (${tag})`);
+    m = await fresh({ mode: 1, i: 5, secret: 777 });
+    assert.equal(m.tick(), "bad-global", `write board[5] (${tag})`);
+    assert.equal(m.get("secret"), 777, `secret untouched (${tag})`);
+    m = await fresh({ mode: 1, i: -1 });
+    assert.equal(m.tick(), "bad-global", `negative index (${tag})`);
+    // g[0][3]: flat offset 3 is inside the array, but column 3 is not.
+    m = await fresh({ mode: 2, r: 0, c: 3 });
+    assert.equal(m.tick(), "bad-global", `column overflow (${tag})`);
+    assert.equal(m.get("g[3]"), 0, `row 1 untouched (${tag})`);
+    m = await fresh({ mode: 3, r: 2, c: 0 });
+    assert.equal(m.tick(), "bad-global", `row overflow (${tag})`);
+    // In range still works, at both ends of each dimension.
+    m = await fresh({ mode: 2, r: 1, c: 2 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("g[5]"), 42, `g[1][2] is flat 5 (${tag})`);
+    m = await fresh({ mode: 0, i: 4, "board[4]": 8 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("v"), 8, tag);
+  });
+});
+
+test("M16: a short-circuit guard in a loop condition stops at the array end", async () => {
+  // The classic scan: without short-circuiting, the final test reads board[5].
+  const src = `
+    let board: i32[5];
+    let n: i32;
+    export function tick(): void {
+      n = 0;
+      while (n < 5 && board[n] != 0) { n++; }
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const full = Object.fromEntries([0, 1, 2, 3, 4].map((k) => [`board[${k}]`, 1]));
+    let m = await fresh(full);
+    assert.equal(m.tick(), "ok", `full board: no trap (${tag})`);
+    assert.equal(m.get("n"), 5, tag);
+    m = await fresh({ ...full, "board[3]": 0 });
+    assert.equal(m.tick(), "ok", tag);
+    assert.equal(m.get("n"), 3, `stops at the first 0 (${tag})`);
+  });
+});
+
+test("M16: an element store evaluates its subscript first and exactly once", async () => {
+  const src = `
+    let board: i32[5];
+    let log: i32;
+    let calls: i32;
+    let i: i32;
+    let k: i32;
+    function f(): i32 { log = log * 10 + 1; calls = calls + 1; return 2; }
+    function g(): i32 { log = log * 10 + 2; return 7; }
+    function moveI(): i32 { i = 4; return 5; }
+    export function tick(): void {
+      log = 0; calls = 0;
+      board[f()] = g();                 // f before g, as in TS
+      board[f()] += 1;                  // f once
+      board[f()]++;                     // f once
+      i = 1;
+      board[i] = moveI();               // i is read before moveI() changes it
+      for (k = 0; k < 2; board[f()] += 10) { k++; }   // index temp in a for update
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const m = await fresh();
+    assert.equal(m.tick(), "ok", tag);
+    // log: f g (store) f (+=) f (++) f f (for update, 2 iterations).
+    assert.equal(m.get("log"), 121111, `evaluation order (${tag})`);
+    assert.equal(m.get("calls"), 5, `f() runs once per store (${tag})`);
+    assert.equal(m.get("board[2]"), 7 + 1 + 1 + 20, tag);
+    assert.equal(m.get("board[1]"), 5, `stored at the old i (${tag})`);
+    assert.equal(m.get("board[4]"), 0, tag);
+  });
+});
