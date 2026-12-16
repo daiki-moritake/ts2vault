@@ -89,6 +89,51 @@ test("flattening injects decoy blocks (bytecode grows vs. straight-line)", () =>
   );
 });
 
+test("M21: flattening still obfuscates at every chunk setting (bytecode > straight-line, varies by seed)", () => {
+  // Chain merging (chunk > 1) shrinks the dispatcher but must not collapse the
+  // flattening: every setting must stay larger than straight-line (decoys +
+  // dispatcher remain) and keep varying with the flatten seed.
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      a += 1; b = a * 2; a -= b;
+      if (a > 0) { b = 1; } else { b = 2; }
+      b += a; a += b;
+    }
+  `;
+  const straight = compile(src, { seed: 1, layoutSeed: 1, flatten: false });
+  for (const flattenChunk of [1, 2, 3, 8]) {
+    const flat = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk });
+    assert.ok(
+      flat.plaintextSize > straight.plaintextSize,
+      `chunk ${flattenChunk}: flattened (${flat.plaintextSize}) should exceed straight-line (${straight.plaintextSize})`
+    );
+    const other = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 6, flattenChunk });
+    assert.notDeepEqual([...flat.module], [...other.module], `chunk ${flattenChunk}: layout must still vary by seed`);
+  }
+});
+
+test("M21: a larger chunk makes a smaller dispatcher (fewer, longer arms)", () => {
+  // More statements per block => fewer blocks => a smaller search tree. A long
+  // straight run is the clearest case.
+  const src = `
+    let s: i32;
+    export function tick(): void {
+      ${"s += 1; ".repeat(40)}
+    }
+  `;
+  const c1 = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk: 1 });
+  const c8 = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk: 8 });
+  assert.ok(c8.plaintextSize < c1.plaintextSize, `chunk 8 (${c8.plaintextSize}) should be smaller than chunk 1 (${c1.plaintextSize})`);
+});
+
+test("M21: flattenChunk must be an integer >= 1", () => {
+  for (const bad of [0, -1, 2.5]) {
+    assert.throws(() => compile(DAMAGE, { flattenChunk: bad }), /flattenChunk must be an integer >= 1/, `chunk ${bad}`);
+  }
+});
+
 test("if/else compiles", () => {
   const src = `
     let hp: i32;

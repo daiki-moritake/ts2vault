@@ -16,7 +16,8 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 /**
  * @param {string} source  ts2vault logic source
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
- *           keyB?: number, nonce?: number, flatten?: boolean }} [opts]
+ *           keyB?: number, nonce?: number, flatten?: boolean,
+ *           flattenChunk?: number }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening. All default to random per build and are
@@ -28,7 +29,10 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *   rotation (M12): 0 (default) reproduces the plain split-key behavior; a
  *   nonzero value must equal the nonce the host passes to the VM at load, so a
  *   module encrypted for one session's nonce fails to load under another.
- *   `flatten` defaults to true.
+ *   `flatten` defaults to true. `flattenChunk` (M21) is the most statements
+ *   the flattener merges into one block (an integer >= 1, default 3); smaller
+ *   means more, shorter dispatcher arms (1 = one statement per block, the
+ *   pre-M21 shape) at a higher step cost per tick.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, keyB: number, nonce: number, globals: string[],
  *            globalIndex: Map<string,number>, plaintextSize: number }}
@@ -48,7 +52,9 @@ export function compile(source, opts = {}) {
   // Control-flow flattening on by default: scrambles the program into a
   // dispatcher loop so the bytecode's structure isn't readable linearly.
   const instrs =
-    opts.flatten === false ? generate(program) : flatten(program, flattenSeed);
+    opts.flatten === false
+      ? generate(program)
+      : flatten(program, flattenSeed, opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {});
 
   const asm = new Assembler(program.globals.length, layoutSeed);
   const plaintext = asm.assemble(instrs);

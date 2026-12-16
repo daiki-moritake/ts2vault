@@ -27,7 +27,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > 更新・括弧つき代入先・空文）。**M20 実装済み**（ファジングの深さ: 約 8 割が tick 0 で
 > trap していた生成プログラムを safe / risky に分け、完走して比較される tick を約 32% →
 > 約 79% に。i32 の端の値を追加。参照インタプリタに描画上限を実装し、1 tick あたりの
-> 上限を文書化）。
+> 上限を文書化）。**M21 実装済み**（平坦化の実行コスト削減: 線形連鎖だったディスパッチャを
+> 二分探索（O(log n)）にし、直線の文の連鎖を 1 ブロックへマージ。Breakout の 1 tick を
+> 平坦化で約 625µs → 約 128µs に。難読化は維持）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -449,6 +451,20 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       ちょうど／1 語超過の回帰テスト付き）。これまで文書に無かった 1 tick あたりの上限
       （命令数・描画バッファ・呼び出しの深さ・スタック）を LANGUAGE.md に記載。
       全テスト（Rust 27・compiler 119・plugin 6・runtime e2e 66・browser e2e 6）緑
+- [x] M21: 平坦化の実行コスト削減（**VM 命令追加なし**・v5 互換）— 初期のディスパッチャは
+      `state == id` を先頭から試す線形連鎖で、かつ 1 文 = 1 ブロックだったため、1 遷移が
+      O(ブロック数)・直線 N 文が O(N²) になり、平坦化版は直線コードの 5〜9 倍の命令を使い、
+      大きな tick は `STEP_LIMIT` に迫っていた（M20 で発見）。**(1) ディスパッチャを二分探索に**
+      （アームの ID を並べ、内部ノードで `state < pivot` を振り分け。1 遷移 O(log n)。pivot 位置と
+      左右どちらを先に並べるかは seed でランダムなので、レイアウトは依然 seed ごとに変わる。
+      葉は `state == id` を厳密に確認するので未一致の状態はこれまで通りの経路に落ちる）。
+      **(2) 直線の連鎖をマージ**（前任者がただ 1 つで末尾が素の `goto` のブロックを取り込み、
+      1 ブロックを最大 `flattenChunk` 文＝既定 3 まで伸ばす。断片は短いまま。ループヘッダや
+      複数から到達される分岐先は合流点なのでマージしない。`flattenChunk: 1` で従来形に戻せる）。
+      Breakout デモの 1 tick 実時間は平坦化で約 625µs → 約 128µs（直線は約 34µs）。難読化は
+      維持（どの `flattenChunk` でも直線コードより大きく、seed ごとに別バイト列。デコイも探索木に
+      並ぶ）。差分ファジングは `flattenChunk` を seed ごとに 1〜6 で変え、8000 seed で ref==VM。
+      全テスト（Rust 27・compiler 122・plugin 6・runtime e2e 68・browser e2e 6）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
