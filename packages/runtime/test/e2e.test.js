@@ -1457,6 +1457,7 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
   const TICKS = 60;
   let ran = 0;
   let ticks = 0;
+  let traps = 0;
   for (let s = 1; s <= SEEDS; s++) {
     const src = genProgram(s);
     // Skip a program TS itself cannot parse (a TS grammar ambiguity the
@@ -1475,11 +1476,18 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
       ran++;
       ticks += r.ticks;
+      traps += r.traps;
     }
   }
   assert.ok(ran >= 2 * 100, `expected most of ${SEEDS} seeds to run, got ${ran / 2}`);
   // Recovery after a trap keeps each run going: nearly every tick is compared.
   assert.ok(ticks >= ran * TICKS * 0.9, `expected ~${ran * TICKS} ticks compared, got ${ticks}`);
+  // Depth (M20): most compared ticks must complete ("ok"), so evolving state
+  // and draw output are checked — not merely that both engines trapped at
+  // tick entry. On this slice the pre-M20 generator completes 28.9% (so this
+  // check fails on it); the safe/risky split completes ~77%.
+  const okTicks = ticks - traps;
+  assert.ok(okTicks >= ticks * 0.5, `expected most compared ticks to complete, got ${okTicks}/${ticks} ok`);
 });
 
 test("M17: an element store's subscript is checked before a trapping value (both codegens)", async () => {
@@ -1703,4 +1711,39 @@ test("M19: a call that writes state runs before pure parts that read it (both co
     assert.equal(m.get("q"), 1, tag);
     assert.equal(m.get("e"), 3, tag);
   });
+});
+
+// --- M20: fuzzer depth — the per-tick draw cap, modelled exactly -------------
+
+test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-overflow (VM and reference, both codegens)", async () => {
+  // Found once the M20 fuzzer let programs survive long enough to draw a lot:
+  // the VM caps one tick's draw buffer at 65536 words (vm.rs DRAW_CAP; each
+  // command is its tag plus its arguments), which the reference did not model.
+  // rect() is 6 words and clear() 2: 2730 x 4 + 2 rects + 2 clears =
+  // 65532 + 4 = 65536 words exactly. Few, large commands in a small loop body
+  // keep the flattened codegen (one dispatch per statement) under STEP_LIMIT.
+  const src = `
+    let n: i32;
+    export function tick(): void {
+      for (let i: i32 = 0; i < 2730; i++) {
+        rect(i, 1, 2, 3, 4); rect(i, 5, 6, 7, 8); rect(i, 9, 1, 2, 3); rect(i, 4, 5, 6, 7);
+      }
+      rect(0, 0, 0, 0, 0); rect(1, 1, 1, 1, 1); clear(1); clear(2);
+      n += 1;
+      if (n > 1) { clear(9); }
+    }
+  `;
+  await eachCodegen(src, async (fresh, tag) => {
+    const m = await fresh({ n: 0 });
+    assert.equal(m.tick(), "ok", `exactly at the cap is fine (${tag})`);
+    assert.equal(m.drawCommands().length, 65536, tag);
+    assert.equal(m.get("n"), 1, tag);
+    assert.equal(m.tick(), "draw-overflow", `one command past the cap traps (${tag})`);
+    assert.equal(m.get("n"), 1, `a trapped tick commits nothing (${tag})`);
+  });
+  const ref = new Reference(src);
+  assert.equal(ref.tick(), "ok", "reference: at the cap");
+  assert.equal(ref.drawCommands().length, 65536);
+  assert.equal(ref.tick(), "draw-overflow", "reference: past the cap");
+  assert.deepEqual(ref.snapshot(), [1], "reference rolls back the trapped tick");
 });

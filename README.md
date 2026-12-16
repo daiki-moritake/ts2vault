@@ -24,7 +24,10 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > ブロックスコープ・TDZ、switch の `continue`／case 途中の `break`／括弧つき case 本体、
 > ファジングの対象拡大）。**M19 実装済み**（ファジングで見つけた既存バグ 3 件を修正:
 > `tick()` 内 `return;` の trap・評価順序 2 件。`return` の形の検査、for のカンマ区切り
-> 更新・括弧つき代入先・空文）。
+> 更新・括弧つき代入先・空文）。**M20 実装済み**（ファジングの深さ: 約 8 割が tick 0 で
+> trap していた生成プログラムを safe / risky に分け、完走して比較される tick を約 32% →
+> 約 79% に。i32 の端の値を追加。参照インタプリタに描画上限を実装し、1 tick あたりの
+> 上限を文書化）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -428,6 +431,24 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       （`(a) = 1`・`(arr[i])++`）、**空文 `;`** に対応。参照インタプリタ・ジェネレータも
       追従し、数千 seed で ref==VM。
       全テスト（Rust 27・compiler 119・plugin 6・runtime e2e 65・browser e2e 6）緑
+- [x] M20: ファジングの深さ（**VM・コンパイラ変更なし**・v5 互換）— trap の内訳を測ると、
+      生成プログラムの約 8 割が tick 0 で 0 除算か範囲外添字により trap し（状態の nudge
+      なし）、nudge で復帰させる実際の差分テストでも完走して比較される tick は約 32% だった。
+      残りは「両方が同じように trap した」ことしか確かめておらず、状態の推移と描画は比較
+      されていなかった。プログラムごとに **safe / risky** を分け（約 3 割が risky）、safe は
+      除数を必ず奇数（`| 1`）・添字を必ず範囲内にして全 tick を完走させる。`(x | 1)` の
+      除数やマスク付き添字は trap しうる式として扱われたままなので、遅延 `?:`・本物の
+      短絡の下ろし方は毎 tick 実行される。risky は従来どおり trap と復帰を担う。整数
+      リテラルと状態の nudge に **i32 の端**（INT_MIN/INT_MAX・`0xFFFFFFFF`・シフト量
+      31〜33）も追加。完走 tick は約 32% → **約 79%**、8000 seed・約 238 万 tick で
+      ref==VM（両コード生成）。CI の縮小版は「比較 tick の過半が完走」を検査する（旧
+      ジェネレータは 28.9% で落ちる）。深く走るようになって、VM の **1 tick あたり描画
+      上限**（`DRAW_CAP` = 65,536 語）に届くプログラムが現れ、参照インタプリタがそれを
+      持たないことが判明。描画語数はソースから正確に数えられるので参照側に同じ上限を
+      実装し、VM が同じ描画呼び出しで `draw-overflow` を出すことまで突き合わせる（境界
+      ちょうど／1 語超過の回帰テスト付き）。これまで文書に無かった 1 tick あたりの上限
+      （命令数・描画バッファ・呼び出しの深さ・スタック）を LANGUAGE.md に記載。
+      全テスト（Rust 27・compiler 119・plugin 6・runtime e2e 66・browser e2e 6）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
