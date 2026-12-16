@@ -40,10 +40,13 @@ export async function differential(src, makeVm, { ticks, seed }) {
     return { ok: false, tick: -1, msg: `slot count: ref ${ref.numGlobals} vs vm ${vm.numGlobals}` };
   }
   const rand = mulberry(seed ^ 0x9e3779b9);
+  // Mostly small values; sometimes an i32 edge, so state holds extremes
+  // across ticks rather than only passing through expressions (M20).
+  const EDGES = [-2147483648, 2147483647, -2147483647, -1, 1 << 30, 65535];
   const nudge = () => {
     for (let k = 0; k < vm.numGlobals; k++) {
       if (rand() < 0.3) {
-        const v = ((rand() * 20) | 0) - 8;
+        const v = rand() < 0.1 ? EDGES[(rand() * EDGES.length) | 0] : ((rand() * 20) | 0) - 8;
         vm.setSlot(k, v);
         ref.setSlot(k, v);
       }

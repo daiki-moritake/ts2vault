@@ -36,6 +36,12 @@ const DRAW = { clear: [1, 1], rect: [2, 5], number: [3, 4] };
 // The VM's frame cap (vm.rs CALL_CAP).
 const CALL_CAP = 256;
 
+// The VM's per-tick draw buffer, in words (vm.rs DRAW_CAP). Unlike the step
+// budget this is exactly countable from the source — each draw call adds its
+// tag plus its arguments — so the reference models it and the VM must trap at
+// the same call (M20: programs that survive long enough reach it).
+const DRAW_CAP = 65536;
+
 const K = ts.SyntaxKind;
 
 // Compound assignment token -> the binary operator it applies.
@@ -504,7 +510,11 @@ export class Reference {
       const name = e.expression.text;
       if (DRAW[name]) {
         const [tag] = DRAW[name];
-        this.draw.push(tag, ...e.arguments.map((a) => this.ev(a, env)));
+        // Arguments first (left to right; one may trap or call), then the cap
+        // check — the VM's EMIT tests it with the arguments already pushed.
+        const args = e.arguments.map((a) => this.ev(a, env));
+        if (this.draw.length + 1 + args.length > DRAW_CAP) throw new Trap("draw-overflow");
+        this.draw.push(tag, ...args);
       } else {
         this.call(e, env);
       }

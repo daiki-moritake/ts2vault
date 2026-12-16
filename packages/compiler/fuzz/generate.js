@@ -54,6 +54,11 @@ export function generate(seed) {
     if (r < 0.5) return "-1";
     if (r < 0.56) return pick(["0xFF", "0x10", "0b101", "0b1_0000", "1_000"]);
     if (r < 0.6) return pick(["'A'", "'0'", "' '"]);
+    // i32 edges (M20): wraparound in + - * and folding, INT_MIN / -1, shift
+    // counts at and past 31, u32 literals that wrap to negative bit patterns.
+    if (r < 0.67) {
+      return pick(["2147483647", "-2147483648", "0x7FFFFFFF", "0x80000000", "0xFFFFFFFF", "65536", "-65536", "31", "32", "33"]);
+    }
     return String(((rand() * 2000) | 0) - 1000);
   };
 
@@ -121,6 +126,17 @@ export function generate(seed) {
   const callableI32 = (env) => userFns.filter((u) => !u.isVoid && (!env.fn || u.index < env.fn.index));
   const callableVoid = (env) => userFns.filter((u) => u.isVoid && (!env.fn || u.index < env.fn.index));
 
+  // About 30% of programs are `risky`: bare divisors and out-of-range
+  // subscripts, to exercise trap and recovery. The rest are `safe` — every
+  // divisor forced non-zero, every subscript in range — so they survive all
+  // their ticks and their evolving state and draw output are compared, not
+  // just "both trapped at tick entry" (before M20, ~80% of programs trapped on
+  // tick 0 without the harness's nudges, and only ~32% of compared ticks
+  // completed with them). Safe programs still compile the lazy
+  // `?:` / real short-circuit lowering: a `(x | 1)` divisor and a masked
+  // subscript are still mayTrapOrEffect, so those paths run every tick.
+  const programRisky = chance(0.3);
+
   // --- expressions --------------------------------------------------------------
   const leaf = (env) => {
     const r = rand();
@@ -140,15 +156,19 @@ export function generate(seed) {
     // A masked subscript that calls, divides or reads another element: its
     // side effects and traps must happen in TS order, exactly once (M16, M17).
     if (r < 0.94) return `(${riskySubscript(env, noCall)} & ${mask})`;
-    // A raw runtime value: may be out of range, and both engines must trap alike.
+    // A raw runtime value: may be out of range, and both engines must trap
+    // alike. Safe programs never emit it: they must survive every tick (M20).
+    if (!env.risky) return `(${pick(runtimeNames(env))} & ${mask})`;
     return pick(runtimeNames(env));
   };
 
   const riskySubscript = (env, noCall) => {
     const r = rand();
-    if (r < 0.3) return `(100 / ${leaf(env)})`;
+    // In a safe program the divisor is forced odd, hence non-zero (M20).
+    const divisor = () => (env.risky ? leaf(env) : `(${leaf(env)} | 1)`);
+    if (r < 0.3) return `(100 / ${divisor()})`;
     if (r < 0.5) return arrayRead(env, noCall, true);
-    if (noCall) return `(100 / ${leaf(env)})`;
+    if (noCall) return `(100 / ${divisor()})`;
     if (r < 0.7) return `f(${leaf(env)})`;
     if (r < 0.8) return `g(${leaf(env)}, ${leaf(env)})`;
     const fns = callableI32(env);
@@ -185,8 +205,12 @@ export function generate(seed) {
     const sub = () => expr(depth - 1, env, noCall);
     const r = rand();
     if (r < 0.18) return `(${sub()} ${pick(["+", "-", "*"])} ${sub()})`;
-    // Division: most divisors are made non-zero, so a tick gets further.
-    if (r < 0.28) return `(${sub()} ${pick(["/", "%"])} ${chance(0.25) ? sub() : `(${sub()} | 1)`})`;
+    // Division: most divisors are made non-zero, so a tick gets further; in a
+    // safe program all of them are (M20).
+    if (r < 0.28) {
+      const divisor = env.risky && chance(0.25) ? sub() : `(${sub()} | 1)`;
+      return `(${sub()} ${pick(["/", "%"])} ${divisor})`;
+    }
     if (r < 0.34) return `(${sub()} ${pick(["&", "|", "^"])} ${sub()})`;
     // Shifts keep a LEAF right operand: `x << (((... > ...` trips a TS parser
     // ambiguity (read as type arguments). A small shift amount is realistic.
@@ -200,13 +224,15 @@ export function generate(seed) {
       return `(${cmp(depth - 1, env, noCall)} ? ${pureLeaf()} : ${pureLeaf()})`;
     }
     if (r < 0.5) {
-      // Short-circuit: bias the right side toward something that can trap.
-      const risky = chance(0.35) ? `(100 / ${sub()})` : arrayRead(env, noCall);
+      // Short-circuit: bias the right side toward something that can trap. In
+      // a safe program it cannot, but is still lowered as a real short-circuit
+      // (a `(x | 1)` divisor and a masked subscript are still mayTrapOrEffect).
+      const risky = chance(0.35) ? `(100 / ${env.risky ? sub() : `(${sub()} | 1)`})` : arrayRead(env, noCall);
       return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
     }
     if (r < 0.6) {
       // Lazy ?: whose arms can trap or (unless noCall) call.
-      const t = noCall || chance(0.3) ? `(50 / ${sub()})` : callExpr(depth, env, noCall);
+      const t = noCall || chance(0.3) ? `(50 / ${env.risky ? sub() : `(${sub()} | 1)`})` : callExpr(depth, env, noCall);
       const f = chance(0.5) ? arrayRead(env, noCall) : sub();
       return `(${cmp(depth - 1, env, noCall)} ? ${t} : ${f})`;
     }
@@ -246,7 +272,7 @@ export function generate(seed) {
     if (r < 0.18) return `${target}${pick(["++", "--"])};`;
     if (r < 0.45) {
       const op = pick(["+=", "-=", "*=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "/=", "%="]);
-      const rhs = (op === "/=" || op === "%=") && chance(0.75) ? `(${expr(2, env)} | 1)` : expr(2, env);
+      const rhs = (op === "/=" || op === "%=") && (!env.risky || chance(0.75)) ? `(${expr(2, env)} | 1)` : expr(2, env);
       return `${target} ${op} ${rhs};`;
     }
     return `${target} = ${expr(3, env)};`;
@@ -420,7 +446,7 @@ export function generate(seed) {
       if (!params.includes(p)) params.push(p);
     }
     const info = { name: `h${k}`, params, isVoid, index: k };
-    const env = { vars: params.map((p) => ({ name: p, ro: false })), tdz: new Set(), fn: info, loopDepth: 0, labels: [] };
+    const env = { vars: params.map((p) => ({ name: p, ro: false })), tdz: new Set(), fn: info, loopDepth: 0, labels: [], risky: programRisky };
     // Body top level shares the params' block: its decls must not redeclare a param.
     const decls = blockDecls(env, params);
     const body = [];
@@ -432,7 +458,7 @@ export function generate(seed) {
     userFns.push(info); // callable by later functions and by tick()
   }
 
-  const tickEnv = { vars: [], tdz: new Set(), fn: null, loopDepth: 0, labels: [] };
+  const tickEnv = { vars: [], tdz: new Set(), fn: null, loopDepth: 0, labels: [], risky: programRisky };
   const tickDecls = blockDecls(tickEnv);
   const tickBody = [];
   const bn = 4 + ((rand() * 5) | 0);
