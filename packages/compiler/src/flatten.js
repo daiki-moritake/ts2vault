@@ -10,10 +10,25 @@
 // No new VM opcodes are needed. The dispatcher keeps the current block's state
 // id on the *bottom of the operand stack* for the whole tick; each block runs
 // stack-balanced above it, then pushes the next state id and jumps back to the
-// dispatcher. Block ids and the physical emission order are both seed-shuffled,
-// so neither the id constants nor the layout reveal the original order.
+// dispatcher. Block ids are seed-shuffled, so the id constants do not reveal
+// the original order.
+//
+// Cost (M21). The dispatcher was a linear chain of `state == id` tests, and
+// every statement was its own block, so a transition cost O(blocks) steps and
+// a straight run of N statements O(N^2) — flattened ticks used 5-9x the steps
+// of straight-line code and large ticks neared STEP_LIMIT. Now:
+//   - the dispatcher is a seed-randomized binary search over the arm ids
+//     (decoys included): O(log n) per transition. Split points and which half
+//     is laid out first are random, so the layout still varies per seed;
+//   - a block reached only by a plain goto from one predecessor is merged into
+//     it, up to a random 1..`chunk` statements per block. Fragments stay
+//     short, so recovering the order still means following the state machine;
+//     `chunk: 1` keeps one statement per block (the pre-M21 shape).
 
 import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel, resolveLoop } from "./codegen.js";
+
+// Default max statements per merged block (M21); see mergeChains.
+export const DEFAULT_CHUNK = 3;
 
 /**
  * Flatten the whole program: the tick() body and every user function, each into
@@ -25,9 +40,12 @@ import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel, resolve
  *
  * @param {{ stmts: any[], functions?: any[] }} program
  * @param {number} seed  flattening seed (u32); controls id + layout scramble
+ * @param {{ chunk?: number }} [opts]  `chunk`: max statements merged into one
+ *   block (>= 1; default DEFAULT_CHUNK)
  * @returns {Array} instruction list for the assembler
  */
-export function flatten(program, seed) {
+export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
+  if (!Number.isInteger(chunk) || chunk < 1) throw new Error(`flattenChunk must be an integer >= 1, got ${chunk}`);
   const rng = xorshift(seed >>> 0);
   const fnTable = functionTable(program);
   const instrs = [];
@@ -40,6 +58,7 @@ export function flatten(program, seed) {
   flattenBody(program.stmts, instrs, rng, fresh, {
     retOnFallthrough: false,
     reserveLocals: program.tickLocals || 0,
+    chunk,
   });
 
   // Flatten each user function behind its own label. A function's dispatcher
@@ -51,6 +70,7 @@ export function flatten(program, seed) {
     flattenBody(fn.stmts, instrs, rng, fresh, {
       retOnFallthrough: true,
       reserveLocals: 0,
+      chunk,
     });
   }
 
@@ -61,7 +81,7 @@ export function flatten(program, seed) {
 // Flatten one statement list into `instrs` as a self-contained dispatcher loop.
 // `retOnFallthrough`: when true, an unmatched dispatcher state returns 0 (for a
 // function body); when false, it HALTs (for the tick entry).
-function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocals = 0 }) {
+function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocals = 0, chunk = DEFAULT_CHUNK }) {
   const blocks = []; // { index, id, code, term }
 
   function newBlock() {
@@ -182,15 +202,19 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
 
   const entry = lowerSeq(stmts, END.index);
 
-  // Scrambled ids + emission order, independent per body.
+  // Merge straight-line chains (M21), then work only with the live blocks.
+  mergeChains(blocks, entry, chunk, rng);
+  const live = blocks.filter((b) => !b.dead);
+
+  // Scrambled ids, independent per body.
   const idSpace = shuffle(
-    Array.from({ length: blocks.length }, (_, i) => i),
+    Array.from({ length: live.length }, (_, i) => i),
     rng
   );
-  for (let i = 0; i < blocks.length; i++) blocks[i].id = idSpace[i];
-  const order = shuffle(blocks.slice(), rng);
+  for (let i = 0; i < live.length; i++) live[i].id = idSpace[i];
 
   const DISPATCH = fresh("disp");
+  const UNMATCHED = fresh("um");
   const idOf = (index) => blocks[index].id;
 
   // --- decoy dispatcher arms (M12: fake control flow) ---
@@ -200,15 +224,14 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   // dispatcher still sees them as plausible states (real opcodes, a goto back
   // to the dispatcher), thickening the flattening: they must prove each is dead
   // rather than read the real program off a short switch. Decoy ids live in a
-  // range disjoint from the real ids ([0, blocks.length)), so no collision can
-  // shadow a real arm.
-  const realIds = new Set(blocks.map((b) => b.id));
-  const decoys = makeDecoys(blocks.length, realIds, rng);
-  // Interleave decoys with real arms so they are not clustered at the end.
-  const arms = shuffle(
-    [...order.map((b) => ({ real: true, b })), ...decoys.map((d) => ({ real: false, d }))],
-    rng
-  );
+  // range disjoint from the real ids ([0, live.length)), so no collision can
+  // shadow a real arm. They sit in the search tree like any other arm.
+  const realIds = new Set(live.map((b) => b.id));
+  const decoys = makeDecoys(live.length, realIds, rng);
+  const arms = [
+    ...live.map((b) => ({ id: b.id, real: true, b })),
+    ...decoys.map((d) => ({ id: d.id, real: false, d })),
+  ].sort((x, y) => x.id - y.id);
 
   // Reserve frame-local slots below the dispatcher state id (tick entry only;
   // a called function's locals are reserved by its CALL).
@@ -217,43 +240,99 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   instrs.push({ op: "PUSHI", i: idOf(entry) }); // initial state
   instrs.push({ label: DISPATCH });
 
-  for (const arm of arms) {
-    const skip = fresh("s");
+  // Binary search over the sorted arm ids (M21). An inner node tests
+  // `state < pivot` and sends each half to its own subtree; the split point is
+  // random near the middle (depth stays O(log n)) and which half is laid out
+  // first is random too, so the layout varies per seed. A leaf still checks
+  // `state == id` exactly, so a state that is no arm's id (only a corrupt one)
+  // falls to UNMATCHED as before rather than running a neighbouring block.
+  // Every arm ends in a jump (to the dispatcher, RET or HALT), so a subtree
+  // never falls through into the next one.
+  const emitTree = (lo, hi) => {
+    const len = hi - lo;
+    if (len === 1) {
+      emitArm(arms[lo]);
+      return;
+    }
+    const q = Math.max(1, len >> 2);
+    const mid = lo + q + (rng() % (len - 2 * q + 1)); // left half: [lo, mid)
+    instrs.push({ op: "DUP" });
+    instrs.push({ op: "PUSHI", i: arms[mid].id });
+    instrs.push({ op: "LT" }); // 1 iff state < pivot (left half)
+    const other = fresh("t");
+    if (rng() & 1) {
+      instrs.push({ op: "JZ", label: other });
+      emitTree(lo, mid);
+      instrs.push({ label: other });
+      emitTree(mid, hi);
+    } else {
+      instrs.push({ op: "JNZ", label: other });
+      emitTree(mid, hi);
+      instrs.push({ label: other });
+      emitTree(lo, mid);
+    }
+  };
+
+  const emitArm = (arm) => {
+    instrs.push({ op: "DUP" });
+    instrs.push({ op: "PUSHI", i: arm.id });
+    instrs.push({ op: "EQ" });
+    instrs.push({ op: "JZ", label: UNMATCHED });
+    instrs.push({ op: "DROP" }); // drop the matched state id; stack clean above fp
     if (arm.real) {
-      const b = arm.b;
-      instrs.push({ op: "DUP" });
-      instrs.push({ op: "PUSHI", i: b.id });
-      instrs.push({ op: "EQ" });
-      instrs.push({ op: "JZ", label: skip });
-      instrs.push({ op: "DROP" }); // drop the matched state id; stack clean above fp
-      for (const ins of b.code) instrs.push(ins);
-      emitTerm(instrs, b.term, DISPATCH, idOf, fresh);
-      instrs.push({ label: skip });
+      for (const ins of arm.b.code) instrs.push(ins);
+      emitTerm(instrs, arm.b.term, DISPATCH, idOf, fresh);
     } else {
       // Decoy arm: same shape as a real one, never reached (its id is never the
       // current state). Body is stack-balanced above fp and ends by looping
       // back to the dispatcher with some id, so it reads as live code.
-      const d = arm.d;
-      instrs.push({ op: "DUP" });
-      instrs.push({ op: "PUSHI", i: d.id });
-      instrs.push({ op: "EQ" });
-      instrs.push({ op: "JZ", label: skip });
-      instrs.push({ op: "DROP" });
-      for (const ins of d.code) instrs.push(ins);
-      instrs.push({ op: "PUSHI", i: d.nextId });
+      for (const ins of arm.d.code) instrs.push(ins);
+      instrs.push({ op: "PUSHI", i: arm.d.nextId });
       instrs.push({ op: "JMP", label: DISPATCH });
-      instrs.push({ label: skip });
     }
-  }
+  };
+
+  emitTree(0, arms.length);
 
   // Unmatched state: HALT (tick) or return 0 (function). The dispatcher still
   // has the state id on the stack; for ret0 we drop it, push 0, RET.
+  instrs.push({ label: UNMATCHED });
   if (retOnFallthrough) {
     instrs.push({ op: "DROP" });
     instrs.push({ op: "PUSHI", i: 0 });
     instrs.push({ op: "RET" });
   } else {
     instrs.push({ op: "HALT" });
+  }
+}
+
+// Merge straight-line chains (M21): block B joins its predecessor A when A ends
+// in a plain `goto B` and A is B's only predecessor (the body entry counts as
+// one more, so the entry is never absorbed). B's code is appended to A's and A
+// takes B's terminator — the same instructions in the same order, minus one
+// dispatch. Each block may grow to a random 1..chunk statements, so fragments
+// stay short; loop headers (two predecessors) and branch targets reached from
+// more than one place stay separate blocks. chunk 1 merges nothing.
+function mergeChains(blocks, entry, chunk, rng) {
+  if (chunk <= 1) return;
+  const succ = (t) => (t.kind === "goto" ? [t.target] : t.kind === "branch" ? [t.nonzero, t.zero] : []);
+  const preds = new Array(blocks.length).fill(0);
+  preds[entry]++;
+  for (const b of blocks) for (const s of succ(b.term)) preds[s]++;
+  for (const b of blocks) {
+    b.weight = 1;
+    b.cap = 1 + (rng() % chunk);
+  }
+  for (const a of blocks) {
+    if (a.dead) continue;
+    while (a.term.kind === "goto") {
+      const b = blocks[a.term.target];
+      if (b === a || b.dead || preds[b.index] !== 1 || a.weight + b.weight > a.cap) break;
+      for (const ins of b.code) a.code.push(ins);
+      a.term = b.term;
+      a.weight += b.weight;
+      b.dead = true;
+    }
   }
 }
 

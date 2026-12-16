@@ -1470,7 +1470,8 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
     }
 
     for (const flatten of [true, false]) {
-      const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten });
+      // flattenChunk varies per seed (M21): chain merging at every setting.
+      const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten, flattenChunk: 1 + (s % 6) });
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
       const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
@@ -1746,4 +1747,69 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
   assert.equal(ref.drawCommands().length, 65536);
   assert.equal(ref.tick(), "draw-overflow", "reference: past the cap");
   assert.deepEqual(ref.snapshot(), [1], "reference rolls back the trapped tick");
+});
+
+// --- M21: cheaper dispatcher (binary search + chain merging) -----------------
+
+test("M21: a tick too long for the pre-M21 flattener now completes, same result (chain merging)", async () => {
+  // The old flattener gave every statement its own block and tested arms in a
+  // linear chain, so a long straight run cost ~O(n^2) steps. This tick is sized
+  // so the one-statement-per-block shape (flattenChunk: 1) overruns STEP_LIMIT,
+  // while the default (merged blocks + binary-search dispatch) finishes — and
+  // the two agree wherever both finish.
+  const src = `
+    let s: i32;
+    export function tick(): void {
+      for (let i: i32 = 0; i < 550; i++) {
+        ${"s += i; ".repeat(64)}
+      }
+    }
+  `;
+  const mk = async (opts) => {
+    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, ...opts });
+    const vm = await freshVm();
+    return VaultModule.create(vm, module, seed, globalIndex);
+  };
+  const thin = await mk({ flattenChunk: 1 });
+  assert.equal(thin.tick(), "step-limit", "one statement per block overruns the step budget");
+  const def = await mk({});
+  assert.equal(def.tick(), "ok", "the default flattener completes the same tick");
+  // Same computation: sum over the loop of (64 * i) for i in [0,800).
+  let expected = 0;
+  for (let i = 0; i < 550; i++) expected = (expected + Math.imul(64, i)) | 0;
+  assert.equal(def.get("s"), expected, "result matches the reference computation");
+});
+
+test("M21: every chunk setting computes the same result (branch- and loop-heavy, both codegens)", async () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    let acc: i32;
+    export function tick(): void {
+      a = 3; b = 0; acc = 0;
+      for (let i: i32 = 0; i < 12; i++) {
+        if (i > 6) { b += i; } else { b -= 1; }
+        acc = acc + a * i - b;
+        a = (a + i) & 255;
+      }
+      while (a > 0) { acc ^= a; a -= 1; }
+    }
+  `;
+  // A straight-line build is the ground truth; flattening at any chunk matches.
+  const ref = await (async () => {
+    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flatten: false });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok");
+    return { acc: m.get("acc"), a: m.get("a"), b: m.get("b") };
+  })();
+  for (const flattenChunk of [1, 2, 3, 5, 8]) {
+    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 9, flattenChunk });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `chunk ${flattenChunk}`);
+    assert.equal(m.get("acc"), ref.acc, `chunk ${flattenChunk}: acc`);
+    assert.equal(m.get("a"), ref.a, `chunk ${flattenChunk}: a`);
+    assert.equal(m.get("b"), ref.b, `chunk ${flattenChunk}: b`);
+  }
 });

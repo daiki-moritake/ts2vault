@@ -55,7 +55,9 @@ for (let s = START; s < START + COUNT; s++) {
   for (const flatten of [true, false]) {
     let compiled;
     try {
-      compiled = compile(src, { seed: 0x1234 + s, flatten });
+      // Vary the flattener's block-merge cap across seeds (M21) so chain
+      // merging is checked at every setting, not only the default.
+      compiled = compile(src, { seed: 0x1234 + s, flatten, flattenChunk: 1 + (s % 6) });
     } catch (e) {
       if (e instanceof CompileError) {
         // The reference accepted a program the compiler rejects: a real gap
