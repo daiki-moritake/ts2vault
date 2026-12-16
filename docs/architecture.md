@@ -154,6 +154,29 @@ wasm は既存の実 wasm E2E スイートで非難読版と挙動一致を検�
 - データの受け渡しは**線形メモリ上の生バイト配列**だけ。
   外からは「謎の数値配列がやり取りされて画面が変わる」ようにしか見えない。
 
+## ランタイムの堅牢性・観測性（M23）
+
+VM 変更なし・ランタイム（`packages/runtime/`）のみの本番向け整備。tick が返す trap 名を
+`classifyTrap(name)` が `{ kind, recoverable, message }` に分類する。`recoverable` は
+`recover()`（同じバイト列から VM を作り直し、状態をゼロから再シード）で復帰が見込めるか：
+
+- **recoverable=true（論理 trap）**: `step-limit`・`div-by-zero`・`bad-global`・
+  `draw-overflow`・`call-overflow`・`stack-*`。1 tick の走り過ぎ/不正アクセスなので、
+  クリーンな状態から作り直せば続行できる。
+- **recoverable=false（モジュール破損・非互換）**: `bad-magic`・`bad-version`・
+  `truncated`・`bad-const`・`bad-digest`、および `bad-jump`・`unknown-opcode`・`bad-frame`。
+  同じバイト列を作り直しても同じ失敗になる（コンパイラ/鍵/seed が不整合、または
+  バイトコードが壊れている）。
+
+観測性は両 React フックの `onTrap(info)`/`onError(err)` コールバックと、**再レンダーを
+起こさない** pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fps は
+rAF 間隔の指数移動平均を ref に持ち、`getStats()` は呼ばれたときだけ ref を読むので、
+canvas フックの「毎フレーム React を再描画しない」という設計を崩さない。堅牢化として、
+rAF ループと `useVault.tick` の `tick()` を try/catch で包み、VM trap ではない JS 例外
+（メモリ detach・バックエンドの描画失敗など）はループを止めて `error`/`onError` に出す。
+描画バックエンドは `createBackend` が WebGPU→WebGL→2D のフォールバックを
+`onBackendFallback({from,to,error})` で通知する。
+
 ## リポジトリ構成
 
 ```

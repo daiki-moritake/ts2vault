@@ -125,3 +125,51 @@ test("Space bar serves the ball too", async ({ page }) => {
   // After the serve the ball leaves the paddle and the scene changes.
   expect(after.url).not.toEqual(before.url);
 });
+
+// --- M23: runtime robustness & observability --------------------------------
+
+// Pull the hook's observability snapshot (getStats) exposed by the demo.
+async function vaultStats(page) {
+  return page.evaluate(() => (window.__ts2vaultStats ? window.__ts2vaultStats() : null));
+}
+
+test("M23: the observability stats report ticks and a live fps (no per-frame re-render)", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForTimeout(600); // let the rAF loop run
+
+  const s = await vaultStats(page);
+  expect(s).not.toBeNull();
+  // The loop advanced many ticks and reports a plausible fps (the canvas hook
+  // keeps these in refs, so reading them never triggered a React re-render).
+  expect(s.ticks).toBeGreaterThan(10);
+  expect(s.fps).toBeGreaterThan(0);
+  expect(s.traps).toBe(0); // breakout does not trap
+  expect(s.lastTrap).toBeNull();
+});
+
+test("M23: the renderer fallback is reported when the preferred backend is unavailable", async ({ page }) => {
+  await page.goto("/"); // auto backend
+  await page.waitForTimeout(400);
+
+  const be = await backendName(page);
+  const fallbacks = await page.evaluate(() => window.__ts2vaultFallbacks || []);
+  if (be !== "webgpu") {
+    // The auto path could not use WebGPU (headless Chromium), so it must have
+    // reported a fallback starting from webgpu before landing on `be`.
+    expect(fallbacks.length).toBeGreaterThan(0);
+    expect(fallbacks[0].from).toBe("webgpu");
+  }
+});
+
+test("M23: recover() restarts the loop (ticks keep climbing after Reset)", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForTimeout(400);
+
+  const before = (await vaultStats(page)).ticks;
+  await page.getByRole("button", { name: "Reset" }).click();
+  await page.waitForTimeout(400);
+  const after = (await vaultStats(page)).ticks;
+
+  // recover() rebuilt the VM and the rAF loop kept running, so ticks advanced.
+  expect(after).toBeGreaterThan(before);
+});

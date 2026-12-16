@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { compile } from "../../compiler/src/index.js";
 import { xorInPlace, keySchedule } from "../../compiler/src/crypto.js";
-import { loadVm, VaultModule } from "../src/index.js";
+import { loadVm, VaultModule, TRAP, TRAP_INFO, classifyTrap } from "../src/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = resolve(
@@ -1866,4 +1866,86 @@ test("M22: a literal division by zero still traps (fold must not evaluate /0)", 
     const m = VaultModule.create(vm, module, seed, globalIndex);
     assert.equal(m.tick(), "div-by-zero", `flatten=${flatten}`);
   }
+});
+
+// --- M23: runtime robustness & observability --------------------------------
+
+test("M23: every trap code has structured info and a sane recoverable flag", () => {
+  // TRAP_INFO must cover exactly the TRAP map, and each record be well-formed.
+  const infoNames = TRAP_INFO.map((t) => t.name).sort();
+  const trapNames = Object.values(TRAP).sort();
+  assert.deepEqual(infoNames, trapNames, "TRAP_INFO covers exactly the TRAP map");
+
+  // Load/corruption traps can't be fixed by rebuilding the same module.
+  for (const name of ["bad-magic", "bad-version", "truncated", "bad-const", "bad-digest",
+                      "bad-jump", "unknown-opcode", "bad-frame", "no-module"]) {
+    assert.equal(classifyTrap(name).recoverable, false, `${name} must be non-recoverable`);
+  }
+  // Per-tick logic overruns can: a fresh VM reseeded from a clean state can continue.
+  for (const name of ["step-limit", "div-by-zero", "bad-global", "draw-overflow",
+                      "call-overflow", "stack-overflow", "stack-underflow"]) {
+    const info = classifyTrap(name);
+    assert.equal(info.recoverable, true, `${name} must be recoverable`);
+    assert.equal(info.kind, "logic", `${name} kind`);
+    assert.ok(info.message.length > 0, `${name} has a message`);
+  }
+  assert.equal(classifyTrap("bad-magic").kind, "load");
+  assert.equal(classifyTrap("no-module").kind, "host");
+});
+
+test("M23: classifyTrap handles an unknown/synthetic name without throwing", () => {
+  const info = classifyTrap("trap-99");
+  assert.equal(info.kind, "unknown");
+  assert.equal(info.recoverable, false);
+  assert.equal(info.code, null);
+  assert.ok(info.message.includes("trap-99"));
+});
+
+test("M23: a runaway tick is classified recoverable and VaultModule counts ticks/traps", async () => {
+  const src = `
+    let n: i32;
+    export function tick(): void {
+      let i: i32 = 0;
+      while (i >= 0) { i += 1; }   // never terminates -> STEP_LIMIT
+      n = i;
+    }
+  `;
+  const { module, seed, globalIndex } = compile(src, { seed: 7, flatten: false });
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.ticks, 0);
+  const r = m.tick();
+  assert.equal(r, "step-limit");
+  assert.equal(classifyTrap(r).recoverable, true, "step-limit is recoverable");
+  assert.equal(m.ticks, 0, "a trapped tick does not count as a successful tick");
+  assert.equal(m.trapCount, 1);
+  assert.equal(m.lastTrap, "step-limit");
+});
+
+test("M23: a recoverable trap really recovers — a fresh instance from the same bytes ticks ok", async () => {
+  // `out = 100 / z`: with z=0 it traps div-by-zero; a fresh VM reseeded with a
+  // nonzero z computes cleanly. That is exactly what recover() does internally.
+  const src = `
+    let z: i32;
+    let out: i32;
+    export function tick(): void {
+      out = 100 / z;
+    }
+  `;
+  const { module, seed, globalIndex } = compile(src, { seed: 8, flatten: true });
+  const vm = await freshVm();
+
+  const bad = VaultModule.create(vm, module, seed, globalIndex);
+  bad.set("z", 0);
+  const r = bad.tick();
+  assert.equal(r, "div-by-zero");
+  assert.equal(classifyTrap(r).recoverable, true);
+
+  // "recover": rebuild from the same bytes (reruns d(), zeroed state), reseed.
+  const good = VaultModule.create(vm, module, seed, globalIndex);
+  good.set("z", 5);
+  assert.equal(good.tick(), "ok");
+  assert.equal(good.get("out"), 20);
+  assert.equal(good.ticks, 1);
+  assert.equal(good.trapCount, 0);
 });

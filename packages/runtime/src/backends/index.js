@@ -18,24 +18,34 @@ export { DRAW, numberWidth, NUMBER_HEIGHT } from "./geometry.js";
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{ prefer?: "auto"|"webgpu"|"webgl"|"2d" }} [opts]
+ * @param {{ prefer?: "auto"|"webgpu"|"webgl"|"2d",
+ *           onFallback?: (info: { from: string, to: string, error: Error }) => void }} [opts]
+ *   `onFallback` (M23) is called for each step the "auto" path falls back
+ *   (e.g. WebGPU unavailable -> WebGL), so a host can log/measure which renderer
+ *   actually took over and why. It is never called for a forced backend.
  * @returns {Promise<{ resize, render, destroy, name }>}
  */
-export async function createBackend(canvas, { prefer = "auto" } = {}) {
+export async function createBackend(canvas, { prefer = "auto", onFallback } = {}) {
   if (prefer === "2d") return new Canvas2DBackend(canvas);
   if (prefer === "webgl") return new WebGLBackend(canvas); // throws if no webgl2
   if (prefer === "webgpu") return WebGPUBackend.create(canvas); // throws if none
 
   // auto: WebGPU -> WebGL -> 2D, falling back on any failure (unavailable,
   // context refused, adapter/device/shader error on an odd driver, ...).
+  const report = (from, to, error) => {
+    if (typeof onFallback === "function") {
+      try { onFallback({ from, to, error }); } catch { /* a host logger must not break rendering */ }
+    }
+  };
   try {
     return await WebGPUBackend.create(canvas);
-  } catch {
-    /* fall through to WebGL */
+  } catch (e1) {
+    report("webgpu", "webgl", e1);
   }
   try {
     return new WebGLBackend(canvas);
-  } catch {
+  } catch (e2) {
+    report("webgl", "2d", e2);
     return new Canvas2DBackend(canvas);
   }
 }

@@ -30,7 +30,7 @@ export default function App() {
       ? new URLSearchParams(window.location.search).get("backend")
       : null;
 
-  const { ready, error, trap, backendName, canvasRef, set, recover } =
+  const { ready, error, trap, backendName, canvasRef, set, recover, getStats } =
     useVaultCanvas(logic, {
       width: W,
       height: H,
@@ -38,13 +38,30 @@ export default function App() {
       backend: ["2d", "webgl", "webgpu"].includes(forcedBackend)
         ? forcedBackend
         : "auto",
+      // Observability (M23): a host can log traps and renderer fallbacks without
+      // threading state through render. Here we just record them for the e2e
+      // suite and the console.
+      onTrap: (info) => {
+        window.__ts2vaultLastTrap = info;
+        console.warn(`[ts2vault] trap: ${info.name} (recoverable=${info.recoverable}) — ${info.message}`);
+      },
+      onBackendFallback: (info) => {
+        (window.__ts2vaultFallbacks ||= []).push(info);
+        console.info(`[ts2vault] renderer fallback: ${info.from} -> ${info.to}`);
+      },
     });
 
-  // Expose the selected backend for the e2e test (not game state — just which
-  // renderer is active).
+  // Expose the selected backend + a stats getter for the e2e test (not game
+  // state — just which renderer is active and how the loop is doing).
   useEffect(() => {
     if (backendName) window.__ts2vaultBackend = backendName;
   }, [backendName]);
+  useEffect(() => {
+    window.__ts2vaultStats = getStats;
+    return () => {
+      if (window.__ts2vaultStats === getStats) delete window.__ts2vaultStats;
+    };
+  }, [getStats]);
 
   // Real-time input: hold ArrowLeft/ArrowRight to move, Space to serve a docked
   // ball. We keep the held-state in slots (moveL/moveR) that the VM reads every

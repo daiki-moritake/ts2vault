@@ -32,7 +32,10 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > 平坦化で約 625µs → 約 128µs に。難読化は維持）。**M22 実装済み**（バイトコードの
 > ピープホール最適化: 脱糖が撒く冗長命令を掃除。定数畳み込み（`/0` は温存）・余分な
 > `NOT;NOT` 正規化の除去・右恒等の簡約・到達不能命令の除去で毎 tick の命令数を削減。
-> デコイ・ディスパッチャには触れず難読化は不変）。
+> デコイ・ディスパッチャには触れず難読化は不変）。**M23 実装済み**（ランタイムの堅牢性・
+> 観測性: `classifyTrap` で trap を recoverable/fatal に分類、`onTrap`/`onError`/`getStats`
+> （ticks・traps・fps、再レンダーなし）・描画バックエンドのフォールバック通知、tick の例外を
+> ループごと握りつぶさず表面化）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -287,6 +290,27 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
 // {trap && <Overlay onRestart={() => recover(initial)}>VM trap: {trap}</Overlay>}
 ```
 
+**構造化 trap と観測性（M23）**。trap 名を `classifyTrap(name)` で
+`{ name, code, kind, recoverable, message }` に分類できます。`recoverable` は
+`recover()` で復帰が見込めるか（`step-limit`・`div-by-zero`・`bad-global` など
+1 tick の論理 trap は `true`、`bad-magic`・`bad-version`・`bad-digest` などモジュール
+破損・非互換は `false`＝作り直しても同じ失敗）を示します。両フックは観測用に
+`onTrap(info)`・`onError(err)` コールバックと、再レンダーを起こさない pull 型の
+`getStats()`（`{ ticks, traps, lastTrap, fps }`）を提供します。`useVaultCanvas` は
+さらに `onBackendFallback({ from, to, error })` で描画バックエンドのフォールバック
+（WebGPU → WebGL → 2D）を通知します。`tick()` が JS 例外を投げた場合はループを
+止めて `error`／`onError` に出し、無言でフレームを叩き続けません。
+
+```jsx
+import { classifyTrap } from "@ts2vault/runtime";
+const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
+  width, height, initial,
+  onTrap: (info) => metrics.count("ts2vault.trap", { name: info.name, recoverable: info.recoverable }),
+  onBackendFallback: ({ from, to }) => console.info(`renderer ${from} -> ${to}`),
+});
+// const { fps, ticks } = getStats();   // 毎フレーム再レンダーなしで読める
+```
+
 ## ロードマップ
 
 - [x] M1: 独自 VM（スタックマシン）/ 暗号化バイトコード / 最小コンパイラ / React デモ
@@ -483,6 +507,23 @@ const { trap, recover, canvasRef, set } = useVaultCanvas(logic, { width, height,
       1834→1768、`&&`/`?:` の密なループでは毎反復の実行ステップが約 212→182（**約 14% 減**、同じ
       tick 予算で 4716→5494 反復）。差分ファジングは `flattenChunk` を seed ごとに 1〜6 で変え、
       ref==VM を再確認。全テスト（Rust 27・compiler 124・plugin 6・runtime e2e 70・browser e2e 6）緑
+- [x] M23: ランタイムの堅牢性・観測性（**VM・コンパイラ変更なし**・v5 互換・ランタイムのみ）—
+      本番投入に向けて「trap したあと何が起きるか」を型で扱えるようにした。**(1) 構造化 trap**
+      （`classifyTrap(name)` / `TRAP_INFO`）で各 trap を `{ kind, recoverable, message }` に分類。
+      `recoverable` は `recover()` で復帰が見込めるか＝1 tick の論理 trap（`step-limit`・
+      `div-by-zero`・`bad-global`・`draw-overflow`・`call-overflow`・`stack-*`）は `true`、
+      モジュール破損・非互換（`bad-magic`・`bad-version`・`bad-digest`・`bad-jump`・
+      `unknown-opcode`・`bad-frame`）は `false`。未知名も安全に既定値を返す。**(2) 観測性**:
+      両フックに `onTrap(info)`・`onError(err)` コールバックと、再レンダーを起こさない pull 型
+      `getStats()`（`{ ticks, traps, lastTrap, fps }`）。canvas フックは fps を rAF 間隔の EMA で
+      ref に保持するので毎フレーム再レンダーしない（canvas 版の肝を維持）。`VaultModule` にも
+      `ticks`/`trapCount`/`lastTrap` カウンタを追加（非 React 利用向け）。**(3) 堅牢化**: rAF
+      ループと `useVault.tick` の `tick()` を try/catch で包み、VM trap でない JS 例外はループを
+      止めて `error`/`onError` に出す（無言でフレームを叩き続けない）。**(4) 描画フォールバックの
+      通知**: `createBackend` が WebGPU→WebGL→2D のフォールバックを `onBackendFallback({from,to,
+      error})` で通知。ヘッドレス Chromium は WebGPU 非対応なので、実ブラウザ E2E が
+      WebGPU→WebGL のフォールバック通知・`getStats()` の ticks/fps・`recover()` 後のループ再開を
+      実際に検証。全テスト（Rust 27・compiler 124・plugin 6・runtime e2e 74・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
