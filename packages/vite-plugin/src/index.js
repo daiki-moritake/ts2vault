@@ -14,10 +14,12 @@
 //
 // Options (all optional):
 //   wasm        "plain" | "obfuscated" | "<absolute-or-cwd-relative path>"
-//               Which VM wasm to ship. "plain" and "obfuscated" resolve to the
-//               crate's build output (the obfuscated build writes back to the
-//               same path via tools/docker). A string path uses that file
-//               verbatim. Default: "plain".
+//               Which VM wasm to ship. "plain" (default) uses the prebuilt wasm
+//               SHIPPED inside this package (resolved relative to the package,
+//               so it works with no crate checkout; in this monorepo it falls
+//               back to the crate build if the bundled copy isn't there yet).
+//               "obfuscated" uses the crate/Docker build output. A string path
+//               uses that file verbatim. Default: "plain".
 //   wasmPath    Explicit override for where to find the wasm, regardless of the
 //               `wasm` mode's default location. Useful for custom build dirs.
 //   rotateSeed  If true, pick fresh random seeds PER BUILD (crypto + layout +
@@ -30,8 +32,9 @@
 //               straight-line bytecode for debugging.
 
 import { readFile, writeFile, access } from "node:fs/promises";
-import { constants as FS } from "node:fs";
+import { constants as FS, existsSync } from "node:fs";
 import { resolve, isAbsolute, basename } from "node:path";
+import { fileURLToPath } from "node:url";
 // The compiler is a sibling package. We import it by relative path so the
 // plugin works in this monorepo without a root npm workspace / symlink; when
 // published, "@ts2vault/compiler" (declared in package.json deps) resolves
@@ -52,10 +55,16 @@ function vaultTarget(id) {
 }
 
 // Where the crate build writes the VM wasm. The obfuscated Docker build writes
-// back to the SAME path, so "plain" and "obfuscated" share a default location;
-// `wasmPath` or a string `wasm` lets you point elsewhere when you keep both.
+// back to the SAME path, so "obfuscated" and the monorepo-dev fallback share
+// this location; `wasmPath` or a string `wasm` lets you point elsewhere.
 const DEFAULT_WASM_REL =
   "crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm";
+
+// The plain VM wasm SHIPPED inside this package (copied from the crate build at
+// pack time; see scripts/copy-wasm.mjs). Resolved relative to THIS file, so an
+// installed `@ts2vault/vite` finds its VM regardless of the app's cwd — the
+// default `wasm: "plain"` works out of the box with no crate checkout (M24).
+const BUNDLED_WASM = fileURLToPath(new URL("../wasm/ts2vault_vm.wasm", import.meta.url));
 
 function rnd() {
   return (Math.random() * 0xffffffff) >>> 0;
@@ -142,7 +151,14 @@ export default function ts2vault(opts = {}) {
     let p;
     if (wasmPath) {
       p = isAbsolute(wasmPath) ? wasmPath : resolve(root, wasmPath);
-    } else if (wasm === "plain" || wasm === "obfuscated") {
+    } else if (wasm === "plain") {
+      // Prefer the wasm shipped inside this package (works for an installed
+      // consumer with no crate checkout). Fall back to the crate build only in
+      // the monorepo, where the bundled copy may be absent before `copy:wasm`.
+      p = existsSync(BUNDLED_WASM) ? BUNDLED_WASM : resolve(root, DEFAULT_WASM_REL);
+    } else if (wasm === "obfuscated") {
+      // The obfuscated build is a crate/Docker artifact, not shipped: use the
+      // crate path (or point `wasmPath` at it).
       p = resolve(root, DEFAULT_WASM_REL);
     } else {
       // treat `wasm` as a path
@@ -174,7 +190,9 @@ export default function ts2vault(opts = {}) {
         const how =
           wasm === "obfuscated"
             ? "Run the obfuscated build first (see tools/README.md: docker run ... build-obfuscated.sh)."
-            : "Build the VM first: (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown).";
+            : wasm === "plain"
+              ? "An installed @ts2vault/vite ships this wasm; if you see this in the monorepo, build the VM (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown) or run `npm run -w @ts2vault/vite copy:wasm`."
+              : "Point { wasmPath } / { wasm: \"<path>\" } at an existing .wasm.";
         this.error(
           `[ts2vault] VM wasm not found at:\n    ${p}\n` +
             `  (wasm mode: "${wasm}"). ${how}\n` +

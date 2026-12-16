@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFile, readFile, mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts2vault from "../src/index.js";
@@ -147,4 +148,43 @@ test("build mode emits the wasm as a Rollup asset reference", async () => {
     assert.ok(emitted.source?.length > 0, "wasm bytes emitted");
     assert.match(out, /import\.meta\.ROLLUP_FILE_URL_ABC/);
   });
+});
+
+// --- M24: the default `wasm: "plain"` ships with the package -----------------
+
+import { execFileSync } from "node:child_process";
+
+const BUNDLED_WASM = new URL("../wasm/ts2vault_vm.wasm", import.meta.url).pathname;
+
+test("M24: wasm:'plain' resolves the package-bundled wasm, independent of the app's cwd", async (t) => {
+  // The bundled copy is produced by `pretest` (copy:wasm). If the crate wasn't
+  // built, it won't exist — skip rather than fail an unrelated checkout.
+  if (!existsSync(BUNDLED_WASM)) {
+    t.skip("bundled wasm absent (build the VM / run copy:wasm)");
+    return;
+  }
+  await withTmp(async (dir) => {
+    // `root` is a throwaway dir with NO crate inside it, and we pass no wasmPath.
+    // If buildStart succeeds, the plugin must have found its OWN bundled wasm
+    // (resolve(root, DEFAULT_WASM_REL) would be <tmp>/crates/... which is absent).
+    const plugin = ts2vault({ wasm: "plain" });
+    plugin.configResolved({ root: dir, command: "build" });
+    const ctx = { emitFile: () => "REF", error: (m) => { throw new Error(m); } };
+    await plugin.buildStart.call(ctx); // must not throw
+  });
+});
+
+test("M24: the published package includes the VM wasm (npm pack contents)", async (t) => {
+  if (!existsSync(BUNDLED_WASM)) {
+    t.skip("bundled wasm absent (build the VM / run copy:wasm)");
+    return;
+  }
+  const pkgDir = new URL("..", import.meta.url).pathname;
+  // `npm pack --dry-run --json` lists exactly what would be published, without
+  // writing a tarball. --ignore-scripts keeps stdout pure JSON (the prepack
+  // copy already ran in pretest) and keeps the test fast.
+  const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: pkgDir, encoding: "utf8" });
+  const files = JSON.parse(out)[0].files.map((f) => f.path.replace(/\\/g, "/"));
+  assert.ok(files.includes("wasm/ts2vault_vm.wasm"), `tarball must ship the wasm; files: ${files.join(", ")}`);
+  assert.ok(files.some((f) => f === "src/index.js"), "tarball ships the plugin source");
 });

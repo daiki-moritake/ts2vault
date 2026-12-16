@@ -24,9 +24,13 @@
     ".": "./src/index.js"
   },
   "files": [
-    "src"
+    "src",
+    "wasm"
   ],
   "scripts": {
+    "copy:wasm": "node scripts/copy-wasm.mjs",
+    "pretest": "node scripts/copy-wasm.mjs",
+    "prepack": "node scripts/copy-wasm.mjs",
     "test": "node --test"
   },
   "peerDependencies": {
