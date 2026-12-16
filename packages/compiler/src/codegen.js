@@ -368,7 +368,174 @@ export function generate(program) {
   }
 
   resolveCalls(instrs, fnTable);
-  return instrs;
+  // Peephole the whole straight-line stream (no decoys here): fold constant
+  // sub-sequences left by lowering and drop redundant 0/1 normalization (M22).
+  return peephole(instrs);
+}
+
+// --- peephole optimizer (M22) ---------------------------------------------
+//
+// A label-safe cleanup over an emitted instruction list ({op,...} / {label}
+// markers). It removes redundancy that the lowering admits for simplicity —
+// `emitBool` always appends NOT;NOT even to a value that is already 0/1; `~x`
+// becomes NEG then SUB 1; `abs`/branch-free `?:`/bounds checks fold constants —
+// and so trims the per-tick instruction count (the STEP_LIMIT headroom that
+// M20/M21 kept bumping into) without any new opcode (v5) and without changing
+// observable behavior: every rule is value-preserving and stack-neutral, folds
+// exactly match the VM's i32 semantics (vm.rs), and a constant `/0`/`%0` is
+// left intact so it still traps at run time.
+//
+// It runs ONLY over semantic code — the straight-line stream, and each real
+// flattened block's body — never over the flattener's decoys or its dispatcher,
+// so the obfuscation (decoy arms that look like real computation, the binary
+// search over arm ids) is untouched.
+
+const PEEPHOLE_FOLDABLE = new Set([
+  "ADD", "SUB", "MUL", "MIN", "MAX",
+  "EQ", "NE", "LT", "LE", "GT", "GE",
+  "BAND", "BOR", "BXOR", "SHL", "SHR", "USHR", "DIV", "MOD",
+]);
+// Ops whose result is already 0/1, so a following NOT;NOT (normalization) is a
+// no-op and can be dropped.
+const PEEPHOLE_BOOL = new Set(["EQ", "NE", "LT", "LE", "GT", "GE", "NOT"]);
+
+// Fold `a OP b` with the VM's exact i32 semantics (vm.rs binop handlers). All
+// results wrap to i32. Returns null when the op must NOT be folded (DIV/MOD by
+// zero: the VM traps, so leaving the instructions preserves that trap).
+function foldBinConst(op, a, b) {
+  a |= 0;
+  b |= 0;
+  switch (op) {
+    case "ADD": return (a + b) | 0;
+    case "SUB": return (a - b) | 0;
+    case "MUL": return Math.imul(a, b); // exact 32-bit wrapping multiply
+    case "MIN": return a < b ? a : b;
+    case "MAX": return a > b ? a : b;
+    case "EQ": return a === b ? 1 : 0;
+    case "NE": return a !== b ? 1 : 0;
+    case "LT": return a < b ? 1 : 0;
+    case "LE": return a <= b ? 1 : 0;
+    case "GT": return a > b ? 1 : 0;
+    case "GE": return a >= b ? 1 : 0;
+    case "BAND": return (a & b) | 0;
+    case "BOR": return (a | b) | 0;
+    case "BXOR": return (a ^ b) | 0;
+    case "SHL": return (a << (b & 31)) | 0;
+    case "SHR": return (a >> (b & 31)) | 0; // arithmetic (sign-preserving)
+    case "USHR": return (a >>> (b & 31)) | 0; // logical (zero-fill)
+    case "DIV": return b === 0 ? null : (a / b) | 0; // trunc toward zero; INT_MIN/-1 -> INT_MIN
+    case "MOD": return b === 0 ? null : (a % b) | 0; // INT_MIN%-1 -> 0
+    default: return null;
+  }
+}
+
+function foldUnaryConst(op, a) {
+  a |= 0;
+  if (op === "NEG") return (-a) | 0; // -INT_MIN wraps to INT_MIN
+  if (op === "NOT") return a === 0 ? 1 : 0;
+  return null;
+}
+
+// Is `x OP k == x` (a right-operand identity)? Lets `v + 0`, `v * 1`, `v | 0`,
+// `v & -1`, `v << 0`, ... collapse to just `v`. Not MOD (x%1 is 0, not x) and
+// not MUL by 0 (that would need a DROP + PUSHI 0, no smaller).
+function isRightIdentity(op, k) {
+  switch (op) {
+    case "ADD": case "SUB": case "BOR": case "BXOR": return k === 0;
+    case "MUL": case "DIV": return k === 1;
+    case "BAND": return k === -1;
+    case "SHL": case "SHR": case "USHR": return (k & 31) === 0;
+    default: return false;
+  }
+}
+
+const isPushi = (x) => x !== undefined && x.op === "PUSHI";
+const isLabelMarker = (x) => x !== undefined && x.op === undefined && x.label !== undefined;
+
+// Try to simplify the tail of `out` by one rule. Returns true if it changed.
+// Every rule only touches real instructions (those with `.op`); a label marker
+// is a jump target and a hard barrier, so no fusion crosses one.
+function reducePeepholeTail(out) {
+  const n = out.length;
+  const t1 = out[n - 1];
+  const t2 = out[n - 2];
+  const t3 = out[n - 3];
+  if (!t1 || t1.op === undefined) return false;
+
+  // PUSHI a; PUSHI b; OP  ->  PUSHI fold(a,b)
+  if (PEEPHOLE_FOLDABLE.has(t1.op) && isPushi(t2) && isPushi(t3)) {
+    const v = foldBinConst(t1.op, t3.i, t2.i);
+    if (v !== null) {
+      out.splice(n - 3, 3, { op: "PUSHI", i: v | 0 });
+      return true;
+    }
+  }
+  // PUSHI a; NEG|NOT  ->  PUSHI fold(a)
+  if ((t1.op === "NEG" || t1.op === "NOT") && isPushi(t2)) {
+    const v = foldUnaryConst(t1.op, t2.i);
+    out.splice(n - 2, 2, { op: "PUSHI", i: v | 0 });
+    return true;
+  }
+  // <produces 0/1>; NOT; NOT  ->  <produces 0/1>   (normalization is redundant)
+  if (t1.op === "NOT" && t2 && t2.op === "NOT" && t3 && PEEPHOLE_BOOL.has(t3.op)) {
+    out.splice(n - 2, 2);
+    return true;
+  }
+  // NEG; NEG  ->  (nothing)
+  if (t1.op === "NEG" && t2 && t2.op === "NEG") {
+    out.splice(n - 2, 2);
+    return true;
+  }
+  // X; PUSHI k; OP  ->  X   when `? OP k` is the identity (X is not a constant,
+  // else the fold rule above already handled it).
+  if (isPushi(t2) && !isPushi(t3) && isRightIdentity(t1.op, t2.i | 0)) {
+    out.splice(n - 2, 2);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Peephole a single instruction list in place-safe fashion (returns a new list).
+ * Label-safe and stack-neutral; see the block comment above. Iterates to a fixed
+ * point so reductions can cascade.
+ *
+ * @param {Array} instrs  {op,...} instructions and {label} markers
+ * @returns {Array} the simplified list
+ */
+export function peephole(instrs) {
+  let cur = instrs;
+  for (let pass = 0; pass <= cur.length + 2; pass++) {
+    const out = [];
+    let changed = false;
+    let dead = false; // after an unconditional terminator, until the next label
+    for (const ins of cur) {
+      if (isLabelMarker(ins)) {
+        // A jump target: code is reachable again. Also thread a `JMP L` that
+        // sits immediately before `L:` (jump to the next instruction).
+        dead = false;
+        const last = out[out.length - 1];
+        if (last && last.op === "JMP" && last.label === ins.label) {
+          out.pop();
+          changed = true;
+        }
+        out.push(ins);
+        continue;
+      }
+      if (dead) {
+        // Unreachable instruction between a terminator and the next label: drop.
+        changed = true;
+        continue;
+      }
+      out.push(ins);
+      while (reducePeepholeTail(out)) changed = true;
+      const t = out[out.length - 1];
+      if (t && (t.op === "JMP" || t.op === "RET" || t.op === "HALT")) dead = true;
+    }
+    if (!changed) return out;
+    cur = out;
+  }
+  return cur;
 }
 
 // Resolve a break/continue to its target loop on the `loops` stack. With no
