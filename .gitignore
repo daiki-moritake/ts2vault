@@ -28,3 +28,6 @@ tools/obfuscator-pass/build/
 .DS_Store
 .vscode/
 .idea/
+
+# M24: bundled plain VM wasm copied from the crate build at pack/test time
+packages/vite-plugin/wasm/

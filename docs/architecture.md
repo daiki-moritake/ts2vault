@@ -177,6 +177,17 @@ rAF ループと `useVault.tick` の `tick()` を try/catch で包み、VM trap 
 描画バックエンドは `createBackend` が WebGPU→WebGL→2D のフォールバックを
 `onBackendFallback({from,to,error})` で通知する。
 
+## 配布（M24）
+
+`@ts2vault/vite` は plain VM wasm を**パッケージに同梱**して配る。pack 時に
+`scripts/copy-wasm.mjs` が crate のビルド出力（`crates/.../release/ts2vault_vm.wasm`）を
+パッケージの `wasm/` へコピーし（`files` に含め、`prepack`/`pretest` で実行。コピー自体は
+gitignore＝ビルド成果物）、プラグインは既定 `wasm:"plain"` でこの同梱 wasm を
+**`import.meta.url` 相対**で解決する。これによりアプリの cwd や crate チェックアウトに
+依存せず、`npm install @ts2vault/vite` だけで VM が箱出しで動く。モノレポ内で同梱コピーが
+まだ無いときだけ crate パスへフォールバックする。`obfuscated` は配布物ではない crate/Docker
+成果物なので crate パス（または明示 `wasmPath`）を使う。
+
 ## リポジトリ構成
 
 ```

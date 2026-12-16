@@ -35,7 +35,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > デコイ・ディスパッチャには触れず難読化は不変）。**M23 実装済み**（ランタイムの堅牢性・
 > 観測性: `classifyTrap` で trap を recoverable/fatal に分類、`onTrap`/`onError`/`getStats`
 > （ticks・traps・fps、再レンダーなし）・描画バックエンドのフォールバック通知、tick の例外を
-> ループごと握りつぶさず表面化）。
+> ループごと握りつぶさず表面化）。**M24 実装済み**（配布: VM の plain wasm を
+> `@ts2vault/vite` に同梱し、既定の `wasm:"plain"` がパッケージ相対で解決。`npm i -D
+> @ts2vault/vite` だけで crate ビルドなしに箱出しで動く。インストール smoke テストで検証）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -524,6 +526,21 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       error})` で通知。ヘッドレス Chromium は WebGPU 非対応なので、実ブラウザ E2E が
       WebGPU→WebGL のフォールバック通知・`getStats()` の ticks/fps・`recover()` 後のループ再開を
       実際に検証。全テスト（Rust 27・compiler 124・plugin 6・runtime e2e 74・browser e2e 9）緑
+- [x] M24: 配布 — 箱出しで動く（**VM・コンパイラ変更なし**・プラグインのパッケージングのみ）—
+      本格運用の最大のブロッカー「`npm install @ts2vault/vite` しても VM wasm が見つからない」を
+      解消。これまで wasm は**アプリのプロジェクトルート基準**（`crates/.../target/...`）で解決して
+      いたため、他プロジェクトでは crate を自前ビルドして `wasmPath` を指定しないと動かなかった。
+      M24 で **plain VM wasm を `@ts2vault/vite` に同梱**（`scripts/copy-wasm.mjs` が crate ビルドから
+      `wasm/` へコピー、`files` に追加、`prepack`/`pretest` で実行。コピー自体は gitignore＝ビルド
+      成果物）。既定の `wasm:"plain"` は**パッケージ相対**（`import.meta.url` 基準）で同梱 wasm を
+      解決するので、アプリの cwd に依存せず crate チェックアウト不要で動く。モノレポ内で同梱コピーが
+      まだ無いときだけ crate パスにフォールバック（デモは従来どおり明示 `wasmPath`）。`obfuscated`
+      は従来どおり crate/Docker 成果物。buildStart のエラーメッセージも更新。検証: プラグイン単体
+      テストで「cwd 非依存で同梱 wasm を解決」「`npm pack` のファイル一覧に wasm が含まれる」を確認
+      （plugin 6→8）。加えて**実インストール smoke テスト**（3 パッケージを `npm pack` → 隔離した
+      node_modules に展開 → 既定 `wasm:"plain"`・`wasmPath` なしで実 `vite build`）で、同梱 wasm が
+      アセットとして出力され暗号化モジュールが JS に載ることを確認。全テスト（Rust 27・compiler 124・
+      plugin 8・runtime e2e 74・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
