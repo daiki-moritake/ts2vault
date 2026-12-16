@@ -46,7 +46,11 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > 到達可能性解析で静的に枝刈りできたが、M26 は一部の実 arm を全 i32 で恒真な不透明述語に通し、
 > その常に通らない枝から decoy id を push。実行時は必ず実コード側＝挙動不変だが、decoy id が
 > 静的に到達可能な分岐上に現れるため枝刈りが効かず、解析者は述語の恒真性を証明する必要が生じる。
-> VM・オペコード変更なし）。
+> VM・オペコード変更なし）。**M27 実装済み**（データ難読化: プログラムの数値リテラルを
+> すべて定数プールへ interning し、各定数を `layout_seed` 由来のインデックス別キーストリームで
+> XOR マスクして格納。復号後のモジュールにも生の i32（マジックナンバー・しきい値・色）が
+> 現れず、VM は PUSHC 実行時にのみ一時的にアンマスクする＝常駐配列に平文が載らない。
+> コンパイラ↔VM のマスク関数は既知ベクタで byte 一致を担保。VERSION=5 のまま）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -584,6 +588,22 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       別の場所で実際にマッチされる arm id でもある（＝静的に到達可能で枝刈り不能）」ことをアセンブリ列で
       確認。ランタイム e2e で多 seed × 全 chunk × 複数入力の平坦化結果が直線コードと一致することを実 VM で
       確認。全テスト（Rust 27・compiler 126・plugin 9・runtime e2e 76・browser e2e 9）緑
+- [x] M27: データ難読化 — 定数プールの obfuscation（**コンパイラ + VM のミラー**・v5 互換・ヘッダ/
+      オペコード変更なし）— これまでプログラムの数値リテラル（マジックナンバー・しきい値・色・
+      オフセット）は `PUSHI` の即値として**コード領域に平文の i32 で**載っていたため、at-rest 層を
+      剥がした復号モジュールからそのまま読めた。M27 で (1) アセンブル時（ピープホール/平坦化の**後**
+      なので M22 の畳み込みに影響なし）に全 `PUSHI` 即値を**定数プールへ interning** して `PUSHC` に
+      書き換え、(2) 各定数を `layout_seed` 由来の**インデックス別キーストリーム**で XOR マスクして
+      格納、(3) VM は `PUSHC` 実行時にのみ `const_word(seed, idx)` で**一時的にアンマスク**（平文は
+      常駐の `consts` 配列に載らず、スタック上に一瞬だけ現れる）。マスク済みバイトはこれまでの平文
+      バイトと同様に digest 対象なので改ざん検知は不変。キーは `layout_seed`（既にヘッダにあり digest
+      対象）由来なので**新ヘッダフィールド不要・オンワイヤのレイアウトも VERSION も不変**。コンパイラ側
+      `maskConst`/`constWord`/`constMaskSeedFrom` と VM 側 `const_word`/`const_mask_seed_from` は
+      **既知ベクタ**（`constMaskSeedFrom(0x12345678)=0x3EDF30DD` ほか）で両側 byte 一致を担保（分割鍵・
+      nonce の mix と同じ方式）。**検証**: 既知ベクタ一致 + ラウンドトリップ（両言語）。復号モジュールに
+      マジックナンバー `0x0BADF00D` が平文で現れないことを確認。差分ファジング（ref==VM）を両コード生成・
+      `flattenChunk` 1〜6 で再確認（PUSHC 経路を全面的に通る）。ブラウザ E2E で実ゲームが正しく動作。
+      全テスト（Rust 29・compiler 128・plugin 9・runtime e2e 76・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

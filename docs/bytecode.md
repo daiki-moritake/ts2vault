@@ -14,9 +14,16 @@ offset  size   field
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; オペコード多態化の seed (M2)
 14      4      digest (u32, LE)        ; 改ざん検知ダイジェスト (M4)
-18      ...    consts: num_consts × i32 (LE)
+18      ...    consts: num_consts × i32 (LE) ; 各要素は M27 でマスク済み（下記）
 ...     ...    code: バイト列（命令列、終端まで）
 ```
+
+**定数プールのマスク（M27）**: プログラムの数値リテラルはすべて定数プールへ interning され
+（コンパイラのアセンブル段で `PUSHI` 即値を `PUSHC` へ書き換え）、各要素は `layout_seed` 由来の
+インデックス別キーストリーム `const_word(const_mask_seed, idx)` で XOR マスクして格納される。
+したがって上の `consts` 領域は（at-rest 暗号を剥がしても）平文の i32 ではない。VM は `PUSHC`
+実行時にのみ一時的にアンマスクし、平文は常駐配列に載らない。マスク済みバイトは従来どおり
+digest の対象。
 
 ロード時、バイトコードは XOR ローリングキーで暗号化されている（`src/crypto.rs`）。
 VM は復号してから検証・実行する。

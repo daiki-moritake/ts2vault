@@ -1406,6 +1406,48 @@ test("mixNonce matches the Rust known vector and is identity at 0", async () => 
   assert.notEqual(keySchedule3(0x1234, 0x5678, 1), keySchedule3(0x1234, 0x5678, 2));
 });
 
+test("M27: const mask matches the Rust known vector and round-trips", async () => {
+  const { constMaskSeedFrom, constWord, maskConst } = await import("../src/crypto.js");
+  // These exact values are asserted in Rust too (crypto.rs), proving the
+  // const-pool obfuscation is byte-identical on both sides.
+  const seed = constMaskSeedFrom(0x12345678) >>> 0;
+  assert.equal(seed, 0x3edf30dd, "const mask seed known vector");
+  assert.equal(constWord(seed, 0) >>> 0, 0x8ba1c691, "word[0]");
+  assert.equal(constWord(seed, 1) >>> 0, 0x04f58e18, "word[1]");
+  assert.equal(constWord(seed, 7) >>> 0, 0xbcbbbbc9, "word[7]");
+  // maskConst is reversible by re-XOR with the same per-index word.
+  const s2 = constMaskSeedFrom(0x99991111) >>> 0;
+  for (const [i, v] of [[0, -12345], [1, 0], [2, 0x7fffffff], [3, -2147483648]]) {
+    const masked = maskConst(v | 0, s2, i);
+    const back = ((masked >>> 0) ^ constWord(s2, i)) | 0;
+    assert.equal(back, v | 0, `round-trip at index ${i}`);
+  }
+  // Equal values at different indices mask to different stored bytes.
+  assert.notEqual(maskConst(1000, seed, 2), maskConst(1000, seed, 5), "per-index keying");
+});
+
+test("M27: the stored constant pool is not plaintext (obfuscated at rest)", async () => {
+  // A constant with an unmistakable value must NOT appear verbatim in the
+  // decrypted module body. We decrypt the at-rest layer, then scan the const
+  // region: the magic value is present pre-M27 but masked post-M27.
+  const { keySchedule } = await import("../src/crypto.js");
+  const MAGIC_CONST = 0x0badf00d | 0; // distinctive 32-bit pattern
+  const src = `
+    let x: i32;
+    export function tick(): void { x = ${MAGIC_CONST}; }
+  `;
+  const { module, seed, keyB } = compile(src, { seed: 1, layoutSeed: 0xabcdef01 });
+  const dec = module.slice();
+  xorInPlace(keySchedule(seed, keyB), dec); // undo at-rest encryption
+  // Search the whole decrypted module for the little-endian plaintext bytes.
+  const le = [MAGIC_CONST & 0xff, (MAGIC_CONST >>> 8) & 0xff, (MAGIC_CONST >>> 16) & 0xff, (MAGIC_CONST >>> 24) & 0xff];
+  let found = false;
+  for (let i = 0; i + 4 <= dec.length; i++) {
+    if (dec[i] === le[0] && dec[i + 1] === le[1] && dec[i + 2] === le[2] && dec[i + 3] === le[3]) { found = true; break; }
+  }
+  assert.equal(found, false, "a literal constant must not appear verbatim in the decrypted module");
+});
+
 test("compile with a nonce encrypts under the rotated key", async () => {
   const { keySchedule3 } = await import("../src/crypto.js");
   const nonce = 0xcafe1234;

@@ -5,6 +5,7 @@
 // a later step.
 
 import { OP, MAGIC, VERSION, deriveLayout, digest } from "./opcodes.js";
+import { constMaskSeedFrom, maskConst } from "./crypto.js";
 
 /**
  * An instruction is one of:
@@ -39,12 +40,31 @@ export class Assembler {
     const v = value | 0;
     const idx = this.consts.indexOf(v);
     if (idx !== -1) return idx;
+    if (this.consts.length >= 0xffff) {
+      // PUSHC's operand is a u16 index; a program with >65535 distinct
+      // constants can't be addressed. (Astronomically unlikely for game logic.)
+      throw new Error("constant pool overflow: more than 65535 distinct constants");
+    }
     this.consts.push(v);
     return this.consts.length - 1;
   }
 
   /** Assemble instructions into a plaintext Uint8Array module. */
   assemble(instrs) {
+    // --- Pass 0: intern immediates into the (masked) constant pool (M27) ---
+    // Every PUSHI immediate is a plaintext i32 sitting in the code region, so
+    // even after the at-rest layer is peeled the decrypted module reveals every
+    // magic number, threshold, color and offset. Rewrite each PUSHI into a
+    // PUSHC that references the constant pool, whose entries are stored masked
+    // (see the body emission below) and unmasked by the VM only transiently as
+    // PUSHC runs. Done here, AFTER peephole/flatten, so M22 constant folding
+    // (which pattern-matches PUSHI) is unaffected — by now a surviving PUSHI is
+    // a real value, not a foldable pair. Jump/CALL targets, global/local
+    // indices and EMIT counts are NOT immediates and are untouched.
+    instrs = instrs.map((ins) =>
+      ins.op === "PUSHI" ? { op: "PUSHC", c: ins.i | 0 } : ins
+    );
+
     // --- Pass 1: compute code-relative offset of every label ---
     const labelOffset = new Map();
     let pc = 0;
@@ -135,8 +155,19 @@ export class Assembler {
     }
 
     // --- Body (consts + code) ---
+    // Constant-pool obfuscation (M27): each constant is stored XOR-masked with a
+    // per-index keystream keyed by the module's layout_seed, so the decrypted
+    // module's constant pool no longer reads as plaintext i32s (magic numbers,
+    // thresholds, colors). The VM unmasks a constant only transiently as it runs
+    // PUSHC, so the plaintext never sits in a resident array. The masked bytes
+    // feed the digest exactly as plaintext bytes used to, so tamper-detection is
+    // unchanged. Keyed by layout_seed (already in the header + digested), so no
+    // new header field and the on-wire layout / VERSION are unchanged.
     const body = [];
-    for (const c of this.consts) pushI32(body, c);
+    const constMaskSeed = constMaskSeedFrom(this.layoutSeed);
+    for (let i = 0; i < this.consts.length; i++) {
+      pushI32(body, maskConst(this.consts[i], constMaskSeed, i));
+    }
     for (const b of code) body.push(b);
 
     // --- Integrity-relevant header fields (num_globals, num_consts,
