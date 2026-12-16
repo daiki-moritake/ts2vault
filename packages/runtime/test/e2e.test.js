@@ -1813,3 +1813,57 @@ test("M21: every chunk setting computes the same result (branch- and loop-heavy,
     assert.equal(m.get("b"), ref.b, `chunk ${flattenChunk}: b`);
   }
 });
+
+// --- M22: peephole (constant folding + redundancy removal) ------------------
+
+test("M22: a peephole-heavy tick computes the same result (both codegens, every chunk)", async () => {
+  // Dense in exactly what the peephole targets: `~x` (NEG;SUB 1), branch-free
+  // `&&`/`||`/`?:` (emitBool NOT;NOT over comparisons), and `+0`/`*1`/`&-1`
+  // identities. The optimized stream must observably equal the unoptimized one.
+  const src = `
+    let a: i32; let b: i32; let c: i32; let acc: i32;
+    export function tick(): void {
+      acc = 0; a = 4; b = 7; c = 2;
+      for (let i: i32 = 0; i < 16; i++) {
+        acc += (a < b && b > c) ? ~i : (i & 7);
+        acc += ((a <= b) && (c < b)) + ((a > c) || (b < c));
+        acc = (acc + 0) * 1;
+        acc ^= (i & -1) + ((a < b) && (b < 100) ? i : -i);
+        a = (a + 1) & 63;
+      }
+    }
+  `;
+  // Straight-line is the ground truth; every flattened chunk must match it.
+  const ref = await (async () => {
+    const { module, seed, globalIndex } = compile(src, { seed: 2, layoutSeed: 2, flatten: false });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok");
+    return m.get("acc");
+  })();
+  for (const flattenChunk of [1, 2, 3, 5, 8]) {
+    const { module, seed, globalIndex } = compile(src, { seed: 2, layoutSeed: 2, flattenSeed: 11, flattenChunk });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "ok", `chunk ${flattenChunk}`);
+    assert.equal(m.get("acc"), ref, `chunk ${flattenChunk}: acc`);
+  }
+});
+
+test("M22: a literal division by zero still traps (fold must not evaluate /0)", async () => {
+  // `5 / 0` reaches the bytecode as PUSHI 5; PUSHI 0; DIV (the frontend does not
+  // fold a statement-level /0). The peephole leaves it alone (b == 0), so the VM
+  // traps div-by-zero exactly as before — the value is never silently folded.
+  const src = `
+    let out: i32;
+    export function tick(): void {
+      out = 5 / 0;
+    }
+  `;
+  for (const flatten of [false, true]) {
+    const { module, seed, globalIndex } = compile(src, { seed: 3, layoutSeed: 3, flatten });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, module, seed, globalIndex);
+    assert.equal(m.tick(), "div-by-zero", `flatten=${flatten}`);
+  }
+});

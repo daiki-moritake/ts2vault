@@ -25,7 +25,7 @@
 //     short, so recovering the order still means following the state machine;
 //     `chunk: 1` keeps one statement per block (the pre-M21 shape).
 
-import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel, resolveLoop } from "./codegen.js";
+import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel, resolveLoop, peephole } from "./codegen.js";
 
 // Default max statements per merged block (M21); see mergeChains.
 export const DEFAULT_CHUNK = 3;
@@ -205,6 +205,14 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   // Merge straight-line chains (M21), then work only with the live blocks.
   mergeChains(blocks, entry, chunk, rng);
   const live = blocks.filter((b) => !b.dead);
+
+  // Peephole each real block's body (M22): fold constant sub-sequences and drop
+  // redundant 0/1 normalization left by lowering, cutting the per-tick step
+  // count. Only real bodies are touched — never the decoy arms or the dispatcher
+  // emitted below — so the control-flow obfuscation is preserved. A block body
+  // is self-contained and stack-balanced above fp, and the pass is stack-neutral
+  // and label-safe, so the balance the dispatcher relies on is unchanged.
+  for (const b of live) b.code = peephole(b.code);
 
   // Scrambled ids, independent per body.
   const idSpace = shuffle(

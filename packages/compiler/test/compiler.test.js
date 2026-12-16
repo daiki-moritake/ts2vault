@@ -134,6 +134,71 @@ test("M21: flattenChunk must be an integer >= 1", () => {
   }
 });
 
+test("M22: the peephole folds constants, drops redundant normalization, and preserves /0", async () => {
+  // Unit-test the pass directly on crafted streams (what lowering emits).
+  const { peephole } = await import("../src/codegen.js");
+  const real = (xs) => xs.filter((x) => x.op !== undefined);
+
+  // PUSHI a; PUSHI b; OP  -> one PUSHI with the VM's exact i32 result.
+  assert.deepEqual(
+    real(peephole([{ op: "PUSHI", i: 5 }, { op: "PUSHI", i: 3 }, { op: "ADD" }])),
+    [{ op: "PUSHI", i: 8 }]
+  );
+  // MUL wraps 32-bit (Math.imul), not JS float multiply.
+  assert.deepEqual(
+    real(peephole([{ op: "PUSHI", i: 0x10000 }, { op: "PUSHI", i: 0x10000 }, { op: "MUL" }])),
+    [{ op: "PUSHI", i: 0 }]
+  );
+  // `~x` lowering on a constant: PUSHI 5; NEG; PUSHI 1; SUB  ->  PUSHI -6.
+  assert.deepEqual(
+    real(peephole([{ op: "PUSHI", i: 5 }, { op: "NEG" }, { op: "PUSHI", i: 1 }, { op: "SUB" }])),
+    [{ op: "PUSHI", i: -6 }]
+  );
+  // A comparison already yields 0/1, so emitBool's NOT;NOT after it is redundant.
+  assert.deepEqual(
+    real(peephole([{ op: "LOADG", g: 0 }, { op: "LOADG", g: 1 }, { op: "LT" }, { op: "NOT" }, { op: "NOT" }])),
+    [{ op: "LOADG", g: 0 }, { op: "LOADG", g: 1 }, { op: "LT" }]
+  );
+  // But NOT;NOT after a plain load is a real normalization and must stay.
+  assert.deepEqual(
+    real(peephole([{ op: "LOADG", g: 0 }, { op: "NOT" }, { op: "NOT" }])),
+    [{ op: "LOADG", g: 0 }, { op: "NOT" }, { op: "NOT" }]
+  );
+  // Right-operand identities collapse:  v + 0 -> v,  v * 1 -> v,  v & -1 -> v.
+  assert.deepEqual(
+    real(peephole([{ op: "LOADG", g: 0 }, { op: "PUSHI", i: 0 }, { op: "ADD" }])),
+    [{ op: "LOADG", g: 0 }]
+  );
+  // A constant /0 is NOT folded away — it must still trap at run time.
+  assert.deepEqual(
+    real(peephole([{ op: "PUSHI", i: 7 }, { op: "PUSHI", i: 0 }, { op: "DIV" }])),
+    [{ op: "PUSHI", i: 7 }, { op: "PUSHI", i: 0 }, { op: "DIV" }]
+  );
+  // Never fuses across a label (jump target): the barrier is respected.
+  const across = peephole([{ op: "PUSHI", i: 5 }, { label: "L" }, { op: "PUSHI", i: 3 }, { op: "ADD" }]);
+  assert.ok(across.some((x) => x.label === "L"), "label preserved");
+  assert.equal(real(across).length, 3, "no fold across the label");
+});
+
+test("M22: optimizing block bodies keeps the flattening obfuscation (still > straight-line, varies by seed)", () => {
+  // The peephole only touches real code, never decoys/dispatcher, so the M21
+  // obfuscation invariant must still hold after M22.
+  const src = `
+    let a: i32; let b: i32; let c: i32;
+    export function tick(): void {
+      if ((a < b) && (b < c) ? a : ~b) { c = (c + 0) * 1; } else { c = a & -1; }
+      a += c;
+    }
+  `;
+  const straight = compile(src, { seed: 1, layoutSeed: 1, flatten: false });
+  for (const flattenChunk of [1, 3, 8]) {
+    const flat = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk });
+    assert.ok(flat.plaintextSize > straight.plaintextSize, `chunk ${flattenChunk}: flattened must still exceed straight-line`);
+    const other = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 6, flattenChunk });
+    assert.notDeepEqual([...flat.module], [...other.module], `chunk ${flattenChunk}: layout must still vary by seed`);
+  }
+});
+
 test("if/else compiles", () => {
   const src = `
     let hp: i32;
