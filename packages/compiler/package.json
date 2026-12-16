@@ -20,8 +20,12 @@
   "license": "MIT",
   "type": "module",
   "main": "src/index.js",
+  "types": "./types/index.d.ts",
   "exports": {
-    ".": "./src/index.js",
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.js"
+    },
     "./ts2": "./types/ts2.d.ts",
     "./tsconfig.ts2.json": "./types/tsconfig.ts2.json"
   },

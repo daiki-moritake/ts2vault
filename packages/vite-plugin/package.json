@@ -20,8 +20,12 @@
   "license": "MIT",
   "type": "module",
   "main": "src/index.js",
+  "types": "./src/index.d.ts",
   "exports": {
-    ".": "./src/index.js"
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    }
   },
   "files": [
     "src",
@@ -38,6 +42,10 @@
   },
   "dependencies": {
     "@ts2vault/compiler": "^0.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^5.4.11"
   },
   "engines": {
     "node": ">=20"

@@ -1,0 +1,104 @@
+// Type declarations for @ts2vault/compiler (the package's `.` entry point).
+//
+// The compiler is authored in hand-written JS (src/*.js); these declarations
+// are hand-written to match its public API exactly. They are NOT generated.
+// Keep them in sync with src/index.js when the public surface changes.
+//
+// This types ONLY the public boundary (`compile` + `CompileError`); the AST,
+// IR, codegen, flattener and assembler are internal and intentionally not
+// exported.
+
+/** Options for {@link compile}. All fields are optional. */
+export interface CompileOptions {
+  /**
+   * At-rest encryption seed (this is `seedA`, which rides in the bundle).
+   * Unsigned 32-bit; defaults to a random value per build.
+   */
+  seed?: number;
+  /** Per-build opcode-permutation seed. Unsigned 32-bit; random by default. */
+  layoutSeed?: number;
+  /** Control-flow-flattening seed. Unsigned 32-bit; random by default. */
+  flattenSeed?: number;
+  /**
+   * Split-key secret (`seedB`) that is ALSO embedded in the wasm VM. The
+   * effective keystream seed is `keySchedule3(seed, keyB, nonce)`, so the
+   * bundle-side `seed` alone cannot decrypt a module. MUST match the value
+   * baked into the VM (its build.rs `TS2VAULT_KEY_B`). Defaults to the shared
+   * `DEFAULT_KEY_B`.
+   */
+  keyB?: number;
+  /**
+   * Per-session key rotation (M12). `0` (default) reproduces the plain
+   * split-key behavior; a nonzero value must equal the nonce the host passes to
+   * the VM at load, so a module encrypted for one session's nonce fails to load
+   * under another.
+   */
+  nonce?: number;
+  /**
+   * Control-flow flattening. `true` (default) scrambles the program into a
+   * dispatcher loop; `false` emits straight-line bytecode (useful for
+   * debugging).
+   */
+  flatten?: boolean;
+  /**
+   * The most statements the flattener merges into one block (M21). An integer
+   * `>= 1`, default `3`. Smaller means more, shorter dispatcher arms (`1` = one
+   * statement per block, the pre-M21 shape) at a higher step cost per tick.
+   */
+  flattenChunk?: number;
+}
+
+/** The result of {@link compile}. */
+export interface CompileResult {
+  /**
+   * The ENCRYPTED `.b2v` byte buffer, ready to ship to the VM via the runtime's
+   * `d(ptr, len, seed, nonce)` boundary call.
+   */
+  module: Uint8Array;
+  /** The at-rest encryption seed used (echoed, resolved from opts or random). */
+  seed: number;
+  /** The opcode-permutation seed used. */
+  layoutSeed: number;
+  /** The control-flow-flattening seed used. */
+  flattenSeed: number;
+  /** The split-key secret used (the resolved `keyB`). */
+  keyB: number;
+  /** The per-session nonce used (`0` when no rotation). */
+  nonce: number;
+  /**
+   * Ordered list of state-slot names, so the runtime/app can map names to
+   * indices. Names never cross the wasm boundary; they stay on the JS side.
+   */
+  globals: string[];
+  /** Name -> slot-index map (the same information as {@link globals}). */
+  globalIndex: Map<string, number>;
+  /** Size in bytes of the plaintext module before encryption. */
+  plaintextSize: number;
+}
+
+/**
+ * Compile ts2vault logic source into encrypted bytecode.
+ *
+ * @param source  ts2vault logic source (a strict TypeScript subset; see
+ *   LANGUAGE.md).
+ * @param opts    see {@link CompileOptions}.
+ * @throws {CompileError} if the source is outside the supported subset.
+ */
+export function compile(source: string, opts?: CompileOptions): CompileResult;
+
+/**
+ * Thrown by {@link compile} for source outside the supported subset. `message`
+ * is the full decorated string; the raw fields below give the parts separately.
+ */
+export class CompileError extends Error {
+  constructor(msg: string, pos?: { line?: number; column?: number; frame?: string });
+  name: "CompileError";
+  /** The message without the location/frame decoration. */
+  reason: string;
+  /** 1-based source line, when known. */
+  line?: number;
+  /** 0-based source column, when known. */
+  column?: number;
+  /** A rendered source-frame excerpt, when known. */
+  frame?: string;
+}
