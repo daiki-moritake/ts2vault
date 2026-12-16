@@ -225,15 +225,17 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   const UNMATCHED = fresh("um");
   const idOf = (index) => blocks[index].id;
 
-  // --- decoy dispatcher arms (M12: fake control flow) ---
-  // Inject dispatcher arms for state ids that NO real block has and that NO
-  // real terminator ever pushes — so they can never become the current state
-  // and their bodies never execute. A static analyst reconstructing the
-  // dispatcher still sees them as plausible states (real opcodes, a goto back
-  // to the dispatcher), thickening the flattening: they must prove each is dead
-  // rather than read the real program off a short switch. Decoy ids live in a
-  // range disjoint from the real ids ([0, live.length)), so no collision can
-  // shadow a real arm. They sit in the search tree like any other arm.
+  // --- decoy dispatcher arms (M12: fake control flow; M26: opaque edges) ---
+  // Inject dispatcher arms for state ids disjoint from the real id range
+  // ([0, live.length)). A decoy's body never executes at runtime (its id is
+  // never actually the current state). M12 left them statically PRUNABLE: no
+  // real transition pushed a decoy id, so a reachable-state analysis could drop
+  // them. M26 (emitOpaqueConsume, below) makes a seed-chosen subset of real
+  // arms push a decoy id on an OPAQUE always-dead edge, so decoy ids now appear
+  // as reachable `PUSHI` targets — an analyst must prove the guarding predicate
+  // constant to rule them out, not just follow reachability. Decoy ids sit in
+  // the search tree like any other arm; the disjoint range means no collision
+  // can shadow a real arm even when one is referenced by a guard.
   const realIds = new Set(live.map((b) => b.id));
   const decoys = makeDecoys(live.length, realIds, rng);
   const arms = [
@@ -281,13 +283,71 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
     }
   };
 
+  // --- opaque-predicate decoy transitions (M26) ---
+  // A plain decoy arm (above) is statically provably dead: no real terminator
+  // ever pushes a decoy id, so a reachable-state analysis over the dispatcher
+  // prunes every decoy. M26 defeats that: on a seed-chosen subset of REAL arms,
+  // the matched state id `s` (live on top of the stack, and genuinely
+  // runtime-variable — a different id each dispatch) is consumed through an
+  // OPAQUE PREDICATE whose "false" edge pushes a decoy id and loops back to the
+  // dispatcher. The predicate is an identity true for every i32 `s` (i32-wrap
+  // safe), so the real branch is ALWAYS taken at runtime and behavior is
+  // unchanged — but the decoy id now appears as a `PUSHI` on a statically
+  // reachable branch, so reachability-pruning no longer removes the decoy: an
+  // analyst must prove the predicate constant (value-range + algebra) instead.
+  //
+  // Each variant CONSUMES the one `s` on top and leaves the stack clean above
+  // fp, so a guard is a drop-in replacement for the plain `DROP` the arm would
+  // otherwise do. `JZ`/`JNZ` picks the always-taken edge to the real body.
+  const decoyIds = decoys.map((d) => d.id);
+  const emitOpaqueConsume = (realLabel) => {
+    // Precondition: state id `s` is on top of the stack.
+    const variant = rng() % 3;
+    if (variant === 0) {
+      // (s | 1) is always nonzero -> JNZ real.
+      instrs.push({ op: "PUSHI", i: 1 });
+      instrs.push({ op: "BOR" });
+      instrs.push({ op: "JNZ", label: realLabel });
+    } else if (variant === 1) {
+      // (s ^ s) is always zero -> JZ real.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "BXOR" });
+      instrs.push({ op: "JZ", label: realLabel });
+    } else {
+      // (s - s*s) & 1 is always 0: s - s^2 = -s(s-1), and s(s-1) is even for
+      // every i32 (consecutive integers); 32-bit wrapping preserves the low
+      // bit, so MUL (Math.imul) is fine -> JZ real.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "SUB" });
+      instrs.push({ op: "PUSHI", i: 1 });
+      instrs.push({ op: "BAND" });
+      instrs.push({ op: "JZ", label: realLabel });
+    }
+    // The dead edge: never executed (predicate is constant), but statically
+    // reachable. Push a decoy id and loop back so it reads as a live transition.
+    instrs.push({ op: "PUSHI", i: decoyIds[rng() % decoyIds.length] });
+    instrs.push({ op: "JMP", label: DISPATCH });
+    instrs.push({ label: realLabel });
+    // stack is now clean above fp (the guard consumed `s`).
+  };
+
   const emitArm = (arm) => {
     instrs.push({ op: "DUP" });
     instrs.push({ op: "PUSHI", i: arm.id });
     instrs.push({ op: "EQ" });
     instrs.push({ op: "JZ", label: UNMATCHED });
-    instrs.push({ op: "DROP" }); // drop the matched state id; stack clean above fp
+    // Drop the matched state id (stack clean above fp). On a seed-chosen subset
+    // of real arms we instead CONSUME it through an opaque-predicate guard
+    // (M26) that routes an always-dead edge to a decoy id — same net effect
+    // (s gone, stack clean), but the decoy becomes statically reachable.
+    const guard = arm.real && decoyIds.length > 0 && (rng() & 1) === 0;
+    if (!guard) {
+      instrs.push({ op: "DROP" });
+    }
     if (arm.real) {
+      if (guard) emitOpaqueConsume(fresh("ok"));
       for (const ins of arm.b.code) instrs.push(ins);
       emitTerm(instrs, arm.b.term, DISPATCH, idOf, fresh);
     } else {

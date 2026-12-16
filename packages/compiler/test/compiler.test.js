@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
 import { xorInPlace, keySchedule } from "../src/crypto.js";
 import { MAGIC } from "../src/opcodes.js";
+import { compileSource } from "../src/frontend-ts.js";
+import { flatten } from "../src/flatten.js";
 
 const DAMAGE = `
   let hp: i32;
@@ -197,6 +199,69 @@ test("M22: optimizing block bodies keeps the flattening obfuscation (still > str
     const other = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 6, flattenChunk });
     assert.notDeepEqual([...flat.module], [...other.module], `chunk ${flattenChunk}: layout must still vary by seed`);
   }
+});
+
+test("M26: opaque-predicate guards make decoy ids statically reachable", () => {
+  // M26 routes some real dispatcher arms through an opaque predicate whose
+  // always-false edge pushes a decoy id and loops back to the dispatcher. The
+  // obfuscation claim is structural: (1) such guards are emitted, and (2) each
+  // id they push is ALSO a matched dispatcher arm id — so a reachable-state
+  // analysis can no longer prune the decoy by "no transition pushes it". We
+  // inspect the pre-assembly instruction stream (where M26 operates).
+  const prog = compileSource(`
+    let n: i32; let acc: i32;
+    export function tick(): void {
+      acc = 0;
+      let i: i32 = 0;
+      while (i < n) { if ((i & 1) == 0) { acc = acc + i; } else { acc = acc - i; } i = i + 1; }
+    }
+  `);
+
+  // Collect every id that a dispatcher arm matches on: the pattern
+  // `DUP; PUSHI id; EQ; JZ <unmatched>` at an arm head.
+  const armIds = (instrs) => {
+    const ids = new Set();
+    for (let k = 0; k + 3 < instrs.length; k++) {
+      if (
+        instrs[k].op === "DUP" &&
+        instrs[k + 1].op === "PUSHI" &&
+        instrs[k + 2].op === "EQ" &&
+        instrs[k + 3].op === "JZ"
+      ) {
+        ids.add(instrs[k + 1].i);
+      }
+    }
+    return ids;
+  };
+
+  // A guard dead-edge is `(JNZ|JZ) L; PUSHI id; JMP disp; {label L}` — the push
+  // sits on the branch's fall-through, i.e. a statically reachable edge.
+  const guardPushes = (instrs) => {
+    const pushed = [];
+    for (let k = 0; k + 3 < instrs.length; k++) {
+      const a = instrs[k], b = instrs[k + 1], c = instrs[k + 2], d = instrs[k + 3];
+      if ((a.op === "JNZ" || a.op === "JZ") && b.op === "PUSHI" && c.op === "JMP" && d.label === a.label) {
+        pushed.push(b.i);
+      }
+    }
+    return pushed;
+  };
+
+  let seedsWithGuards = 0;
+  for (let flattenSeed = 1; flattenSeed <= 20; flattenSeed++) {
+    const instrs = flatten(prog, flattenSeed, { chunk: 3 });
+    const ids = armIds(instrs);
+    const pushes = guardPushes(instrs);
+    if (pushes.length === 0) continue;
+    seedsWithGuards++;
+    for (const id of pushes) {
+      assert.ok(
+        ids.has(id),
+        `seed ${flattenSeed}: guard pushes id ${id} that is not a matched dispatcher arm (would be prunable)`
+      );
+    }
+  }
+  assert.ok(seedsWithGuards >= 15, `expected opaque guards on most seeds, got ${seedsWithGuards}/20`);
 });
 
 test("if/else compiles", () => {

@@ -380,6 +380,60 @@ test("flattened and straight-line bytecode behave identically", async () => {
   }
 });
 
+test("M26: opaque-predicate decoy transitions never change behavior (many seeds, all chunks)", async () => {
+  // M26 routes a seed-chosen subset of real dispatcher arms through an opaque
+  // predicate whose always-false edge pushes a decoy id. The predicate is an
+  // identity true for every i32, so the real branch is ALWAYS taken and the
+  // result must equal the straight-line build — across many flatten seeds and
+  // every chunk setting (which vary which arms get guarded and with which
+  // predicate). Branch + loop + user function exercise goto/branch terminators.
+  const src = `
+    let n: i32;
+    let acc: i32;
+    function step(x: i32): i32 {
+      if (x < 0) { return 0 - x; }
+      return x * 2;
+    }
+    export function tick(): void {
+      acc = 0;
+      let i: i32 = 0;
+      while (i < n) {
+        if ((i & 1) == 0) { acc = acc + step(i); } else { acc = acc - step(i); }
+        i = i + 1;
+      }
+    }
+  `;
+  // Reference: straight-line (no flattening, so no M26 guards at all).
+  const plain = compile(src, { flatten: false, seed: 1, layoutSeed: 1 });
+  const expected = {};
+  {
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, plain.module, plain.seed, plain.globalIndex);
+    for (const n of [0, 1, 5, 12, -3]) {
+      m.set("n", n);
+      assert.equal(m.tick(), "ok", `plain n=${n}`);
+      expected[n] = m.get("acc");
+    }
+  }
+  // Flattened (guards present) must match for every seed/chunk combination.
+  for (const flattenSeed of [1, 2, 3, 7, 11, 23, 101]) {
+    for (const flattenChunk of [1, 2, 3, 6]) {
+      const flat = compile(src, { flatten: true, seed: 1, layoutSeed: 1, flattenSeed, flattenChunk });
+      const vm = await freshVm();
+      const m = VaultModule.create(vm, flat.module, flat.seed, flat.globalIndex);
+      for (const n of [0, 1, 5, 12, -3]) {
+        m.set("n", n);
+        assert.equal(m.tick(), "ok", `seed=${flattenSeed} chunk=${flattenChunk} n=${n}`);
+        assert.equal(
+          m.get("acc"),
+          expected[n],
+          `seed=${flattenSeed} chunk=${flattenChunk} n=${n}: flattened must equal straight-line`
+        );
+      }
+    }
+  }
+});
+
 test("while loop + compound assignment sum correctly (both generators)", async () => {
   // sum = n + (n-1) + ... + 1 via a while loop and `+=`/`-=`. The loop body
   // and its back-edge must survive control-flow flattening unchanged.
