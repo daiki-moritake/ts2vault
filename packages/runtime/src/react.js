@@ -9,7 +9,7 @@
 // avoid bundling a second copy.
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { loadVm, VaultModule } from "./index.js";
+import { loadVm, VaultModule, classifyTrap } from "./index.js";
 import { createBackend } from "./backends/index.js";
 
 // Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
@@ -35,7 +35,13 @@ function normalize(logicOrOpts, extra) {
 /**
  * @param {object} logic  the plugin's logic object (module/seed/globalIndex/
  *   wasm), OR a legacy options object with those plus initial.
- * @param {{ initial?: Record<string,number> }} [extra]
+ * @param {{ initial?: Record<string,number>,
+ *           onTrap?: (info: ReturnType<typeof classifyTrap>) => void,
+ *           onError?: (err: Error) => void }} [extra]
+ *   `onTrap` (M23) is called once when a tick traps, with the structured
+ *   classification (`recoverable`, `kind`, `message`); `onError` is called if a
+ *   tick throws a JS error (not a VM trap) — the hook then stops and sets
+ *   `error` instead of letting the exception escape.
  * @returns {{
  *   ready: boolean,
  *   error: Error|null,
@@ -44,22 +50,33 @@ function normalize(logicOrOpts, extra) {
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
+ *   getStats: () => { ticks: number, traps: number, lastTrap: object|null, fps: number },
  * }}
  *   `trap` is null while the VM is healthy and the trap name (e.g.
  *   "step-limit", "div-by-zero") once a tick trapped — the VM does not advance
  *   after a trap. `recover(initial?)` rebuilds a fresh VM from the same module,
  *   reseeds slots (the given `initial`, else the hook's original `initial`),
  *   clears the trap, and returns "ok" or a trap name. This lets an app show a
- *   message and offer "restart" instead of silently freezing.
+ *   message and offer "restart" instead of silently freezing. `getStats()`
+ *   returns cumulative observability counters without triggering a re-render.
  */
 export function useVault(logic, extra) {
-  const { wasm, module, seed, globalIndex, initial, nonce = 0 } = normalize(logic, extra);
+  const { wasm, module, seed, globalIndex, initial, nonce = 0, onTrap, onError } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
   const [trap, setTrap] = useState(null);
   const [state, setState] = useState(globalIndex ? {} : []);
   const vmRef = useRef(null); // loaded wasm instance (reused across recover)
   const modRef = useRef(null);
+  // Observability counters live in refs so reading them never re-renders (M23).
+  const statsRef = useRef({ ticks: 0, traps: 0, lastTrap: null });
+  // Latest callbacks in a ref so changing them doesn't rebuild tick/loop.
+  const cbRef = useRef({ onTrap, onError });
+  cbRef.current = { onTrap, onError };
+  const getStats = useCallback(
+    () => ({ ticks: statsRef.current.ticks, traps: statsRef.current.traps, lastTrap: statsRef.current.lastTrap, fps: 0 }),
+    []
+  );
 
   // (Re)create the VaultModule from the already-loaded wasm, applying initial
   // slot values. Re-calling create() reruns the VM's `d()` entry, which rebuilds
@@ -103,9 +120,26 @@ export function useVault(logic, extra) {
     if (!m) return "no-module";
     // A trapped VM stays trapped until recover(): don't advance a dead VM.
     if (trap) return trap;
-    const result = m.tick();
+    let result;
+    try {
+      result = m.tick();
+    } catch (e) {
+      // A thrown JS error is not a VM trap (e.g. detached memory): surface it
+      // and stop rather than letting it escape into the caller's render.
+      setError(e);
+      cbRef.current.onError?.(e);
+      return "error";
+    }
     setState(readState(m, globalIndex));
-    if (result !== "ok") setTrap(result);
+    const s = statsRef.current;
+    if (result === "ok") {
+      s.ticks++;
+    } else {
+      s.traps++;
+      s.lastTrap = classifyTrap(result);
+      setTrap(result);
+      cbRef.current.onTrap?.(s.lastTrap);
+    }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [globalIndex, trap]);
@@ -124,6 +158,7 @@ export function useVault(logic, extra) {
     (init) => {
       if (!vmRef.current) return "no-module";
       const m = instantiate(init ?? initial);
+      statsRef.current.lastTrap = null;
       setTrap(null);
       return m ? "ok" : "no-module";
     },
@@ -132,7 +167,7 @@ export function useVault(logic, extra) {
     [instantiate]
   );
 
-  return { ready, error, trap, state, tick, set, recover };
+  return { ready, error, trap, state, tick, set, recover, getStats };
 }
 
 function readState(m, globalIndex) {
@@ -162,8 +197,14 @@ function readState(m, globalIndex) {
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
  * @param {{ width?: number, height?: number,
  *           initial?: Record<string,number>, loop?: boolean,
- *           backend?: "auto"|"webgpu"|"webgl"|"2d" }} [extra]
- * @returns {{ ready, error, trap, canvasRef, set, recover, backendName, module }}
+ *           backend?: "auto"|"webgpu"|"webgl"|"2d",
+ *           onTrap?: (info: ReturnType<typeof classifyTrap>) => void,
+ *           onError?: (err: Error) => void,
+ *           onBackendFallback?: (info: { from: string, to: string, error: Error }) => void }} [extra]
+ *   `onTrap`/`onError` mirror useVault's. `onBackendFallback` (M23) fires when
+ *   the "auto" renderer path falls back (e.g. WebGPU unavailable -> WebGL).
+ * @returns {{ ready, error, trap, canvasRef, set, recover, backendName, module,
+ *             getStats: () => { ticks, traps, lastTrap, fps } }}
  */
 export function useVaultCanvas(logic, extra) {
   const {
@@ -177,6 +218,9 @@ export function useVaultCanvas(logic, extra) {
     loop = true,
     backend = "auto",
     nonce = 0,
+    onTrap,
+    onError,
+    onBackendFallback,
   } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
@@ -190,6 +234,17 @@ export function useVaultCanvas(logic, extra) {
   const rafRef = useRef(0);
   const loopRef = useRef(loop);
   loopRef.current = loop;
+  // Observability (M23): counters + an fps estimate kept in refs so the rAF
+  // loop never triggers a React re-render (the whole point of the canvas hook).
+  // `getStats()` pulls a snapshot on demand.
+  const statsRef = useRef({ ticks: 0, traps: 0, lastTrap: null, fps: 0 });
+  const fpsRef = useRef({ last: 0, ema: 0 });
+  const cbRef = useRef({ onTrap, onError, onBackendFallback });
+  cbRef.current = { onTrap, onError, onBackendFallback };
+  const getStats = useCallback(
+    () => ({ ...statsRef.current }),
+    []
+  );
 
   // The rAF frame. Stored in a ref so recover() can restart it without the
   // effect re-running. Stops (and records) on the first trap.
@@ -199,15 +254,42 @@ export function useVaultCanvas(logic, extra) {
     const m = modRef.current;
     const be = backendRef.current;
     if (!m || !be) return;
-    const r = m.tick();
+    let r;
+    try {
+      r = m.tick();
+      if (r === "ok") be.render(m.drawCommands());
+    } catch (e) {
+      // A thrown JS error (detached memory, a backend draw failure) is not a VM
+      // trap: stop the loop and surface it rather than crashing every frame.
+      rafRef.current = 0;
+      setError(e);
+      cbRef.current.onError?.(e);
+      return;
+    }
+    const s = statsRef.current;
     if (r === "ok") {
-      be.render(m.drawCommands());
+      s.ticks++;
+      // fps: exponential moving average of 1000/Δt between painted frames.
+      const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const f = fpsRef.current;
+      if (f.last) {
+        const dt = now - f.last;
+        if (dt > 0) {
+          const inst = 1000 / dt;
+          f.ema = f.ema ? f.ema * 0.9 + inst * 0.1 : inst;
+          s.fps = Math.round(f.ema);
+        }
+      }
+      f.last = now;
       if (loopRef.current) rafRef.current = requestAnimationFrame(frameRef.current);
     } else {
       // Trapped: stop the loop and surface it. Paint whatever the last good
       // frame produced (leave the canvas as-is) and wait for recover().
       rafRef.current = 0;
+      s.traps++;
+      s.lastTrap = classifyTrap(r);
       setTrap(r);
+      cbRef.current.onTrap?.(s.lastTrap);
     }
   };
 
@@ -229,7 +311,10 @@ export function useVaultCanvas(logic, extra) {
         if (!aliveRef.current || !canvasRef.current) return;
         vmRef.current = vm;
         instantiate(initial);
-        const be = await createBackend(canvasRef.current, { prefer: backend });
+        const be = await createBackend(canvasRef.current, {
+          prefer: backend,
+          onFallback: (info) => cbRef.current.onBackendFallback?.(info),
+        });
         // The async backend init (WebGPU) can resolve after unmount; bail.
         if (!aliveRef.current) {
           be.destroy();
@@ -269,6 +354,8 @@ export function useVaultCanvas(logic, extra) {
     (init) => {
       if (!vmRef.current) return "no-module";
       instantiate(init ?? initial);
+      statsRef.current.lastTrap = null;
+      fpsRef.current = { last: 0, ema: 0 };
       setTrap(null);
       // Restart the loop if it isn't already running.
       if (aliveRef.current && !rafRef.current && loopRef.current) {
@@ -280,5 +367,5 @@ export function useVaultCanvas(logic, extra) {
     [instantiate]
   );
 
-  return { ready, error, trap, backendName, canvasRef, set, recover, module: modRef };
+  return { ready, error, trap, backendName, canvasRef, set, recover, module: modRef, getStats };
 }
