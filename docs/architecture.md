@@ -188,6 +188,34 @@ gitignore＝ビルド成果物）、プラグインは既定 `wasm:"plain"` で�
 まだ無いときだけ crate パスへフォールバックする。`obfuscated` は配布物ではない crate/Docker
 成果物なので crate パス（または明示 `wasmPath`）を使う。
 
+## 型定義（M25）
+
+公開 3 パッケージは手書きの `.d.ts` を同梱し、`package.json` の各 `exports` を
+`{ "types": ..., "import": ... }` 条件付きにして、TypeScript 消費側に本物の型を渡す
+（従来は JSDoc のみで、import すると `any` だった）。宣言は `src`（`.js`）と 1:1 で
+手書き保守する——生成物ではない。境界だけを型付けし、AST/IR/codegen/平坦化などの内部は
+露出しない。
+
+- `@ts2vault/compiler`（`.`）→ `types/index.d.ts`:
+  `compile(source, opts?)`・`CompileOptions`・`CompileResult`・`CompileError`。
+  言語サブセットのアンビエント型 `@ts2vault/compiler/ts2`（`types/ts2.d.ts`）とは別物。
+- `@ts2vault/runtime`:
+  `.` → `index.d.ts`（`loadVm`・`VaultModule`・`classifyTrap`・`TRAP`/`TRAP_INFO`・
+  `TrapClassification`/`TrapKind`/`Vm`）、
+  `./react` → `react.d.ts`（`useVault`/`useVaultCanvas` と戻り型・`VaultLogic`・`VaultStats`。
+  `react` はオプショナル peer なので型は dev 依存の `@types/react` で検査）、
+  `./backends` → `backends/index.d.ts`（`createBackend`・`Backend`・`DRAW`・`numberWidth`・
+  `NUMBER_HEIGHT`）、`./canvas` → `canvas.d.ts`（互換シム）。
+- `@ts2vault/vite`（`.`）→ `src/index.d.ts`:
+  既定エクスポート `ts2vault(opts?)` が Vite の `Plugin` を返す・`Ts2VaultOptions`。
+
+**宣言の検証**は各パッケージのテストに置いた（`test/types.test.js`）。一時ディレクトリに
+現実的な consumer（`.ts`）と `tsconfig` を書き出し、パッケージ同梱の `tsc --noEmit` で型検査する。
+consumer にはわざと誤った呼び出しを `@ts-expect-error` 付きで並べてあり、良い使い方が通ること
+**かつ** 誤用が弾かれること（＝型が `any` に潰れていないこと。潰れていれば期待したエラーが
+出ず、未使用の `@ts-expect-error` で tsc が落ちる）を同一ランで担保する。`react`/`vite` は
+実型（`@types/react`・`vite`）へ解決して検査するので、フック・プラグインの署名も本物を見る。
+
 ## リポジトリ構成
 
 ```

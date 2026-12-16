@@ -38,6 +38,10 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > ループごと握りつぶさず表面化）。**M24 実装済み**（配布: VM の plain wasm を
 > `@ts2vault/vite` に同梱し、既定の `wasm:"plain"` がパッケージ相対で解決。`npm i -D
 > @ts2vault/vite` だけで crate ビルドなしに箱出しで動く。インストール smoke テストで検証）。
+> **M25 実装済み**（公開 3 パッケージの `.d.ts` 型定義: `@ts2vault/compiler`・
+> `@ts2vault/runtime`（`./react`・`./backends`・`./canvas` を含む）・`@ts2vault/vite` に
+> 手書きの宣言を同梱。TypeScript 消費側で `any` ではなく本物の型・補完が効く。各パッケージの
+> テストが実際に `tsc --noEmit` で宣言を検証）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -541,6 +545,23 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       node_modules に展開 → 既定 `wasm:"plain"`・`wasmPath` なしで実 `vite build`）で、同梱 wasm が
       アセットとして出力され暗号化モジュールが JS に載ることを確認。全テスト（Rust 27・compiler 124・
       plugin 8・runtime e2e 74・browser e2e 9）緑
+- [x] M25: 公開 3 パッケージの `.d.ts` 型定義（**VM・コンパイラ変更なし**・パッケージングのみ）—
+      本格運用の最後の穴「TypeScript 消費側で全 API が `any`」を解消。これまで JSDoc はあったが
+      `types` フィールドも宣言ファイルも無く、`@ts2vault/*` を import すると型が付かなかった。M25 で
+      **各公開エントリに手書きの `.d.ts` を同梱**し、`package.json` の `exports` を `{ types, import }`
+      条件付きに変更:
+      `@ts2vault/compiler`（`compile()` / `CompileOptions` / `CompileResult` / `CompileError`）、
+      `@ts2vault/runtime` の `.`（`loadVm`・`VaultModule`・`classifyTrap`・`TRAP`/`TRAP_INFO` と
+      trap 分類型）・`./react`（`useVault`/`useVaultCanvas` とフックの戻り型・`VaultLogic`・
+      `VaultStats`）・`./backends`（`createBackend`・`Backend`・`DRAW` ほか）・`./canvas`、
+      `@ts2vault/vite`（既定エクスポート `ts2vault(opts)` が Vite の `Plugin` を返す・`Ts2VaultOptions`）。
+      宣言は生成物ではなく手書き（src と 1:1 で保守）。**検証**: 各パッケージのテストが一時ディレクトリに
+      現実的な consumer（React フック・`vite.config` 相当）と `tsconfig` を書き出し、パッケージ同梱の
+      `tsc --noEmit` で型検査。わざと誤った呼び出しを `@ts-expect-error` で並べ、良い使い方が通ること
+      **かつ** 悪い使い方が弾かれること（＝型が `any` に潰れていないこと）を同一ランで保証。`react` は
+      `@types/react`・`vite` は `vite` の実型に解決して検査するので、フック/プラグインの署名も本物。
+      `npm pack` のファイル一覧に全 `.d.ts` が含まれることも確認。全テスト（Rust 27・compiler 125・
+      plugin 9・runtime e2e 75・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

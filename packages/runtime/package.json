@@ -21,11 +21,24 @@
   "license": "MIT",
   "type": "module",
   "main": "src/index.js",
+  "types": "./src/index.d.ts",
   "exports": {
-    ".": "./src/index.js",
-    "./react": "./src/react.js",
-    "./backends": "./src/backends/index.js",
-    "./canvas": "./src/canvas.js"
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./react": {
+      "types": "./src/react.d.ts",
+      "import": "./src/react.js"
+    },
+    "./backends": {
+      "types": "./src/backends/index.d.ts",
+      "import": "./src/backends/index.js"
+    },
+    "./canvas": {
+      "types": "./src/canvas.d.ts",
+      "import": "./src/canvas.js"
+    }
   },
   "files": [
     "src"
@@ -40,6 +53,10 @@
   },
   "scripts": {
     "test": "node --test"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": ">=20"

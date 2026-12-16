@@ -1,0 +1,137 @@
+// Type declarations for @ts2vault/runtime (the package's `.` entry point).
+//
+// Hand-written to match src/index.js exactly. Sits next to the .js so Node's
+// exports map ("." -> "./src/index.js") and TypeScript's sibling-.d.ts
+// resolution both find them. Keep in sync with src/index.js.
+
+/**
+ * A trap-classification `kind`:
+ *   - `"ok"`      no trap.
+ *   - `"load"`    the module could not be decrypted/parsed/verified; a rebuild
+ *                 from the same bytes repeats it (seed/keyB/nonce is wrong).
+ *   - `"logic"`   the VM ran but a tick hit a limit or an illegal op.
+ *   - `"host"`    no module is loaded (a JS-side usage error).
+ *   - `"unknown"` an unrecognized/synthetic trap name.
+ */
+export type TrapKind = "ok" | "load" | "logic" | "host" | "unknown";
+
+/** Structured classification of a trap name (see {@link classifyTrap}). */
+export interface TrapClassification {
+  /** The trap name (e.g. `"step-limit"`). */
+  name: string;
+  /** The numeric trap code, or `null` for an unknown/synthetic name. */
+  code: number | null;
+  kind: TrapKind;
+  /**
+   * `true` exactly when a fresh VM reseeded from a clean state can reasonably
+   * continue — i.e. a per-tick logic overrun, not a corrupt module or a
+   * codegen-level invariant break.
+   */
+  recoverable: boolean;
+  /** A human-readable explanation. */
+  message: string;
+}
+
+/** One row of {@link TRAP_INFO}. */
+export interface TrapInfo {
+  code: number;
+  name: string;
+  kind: TrapKind;
+  recoverable: boolean;
+  message: string;
+}
+
+/**
+ * Trap codes returned by the VM's tick, keyed by numeric code (mirror of
+ * lib.rs `trap_code()`). `0` is `"ok"`; `-1` is `"no-module"`.
+ */
+export const TRAP: Readonly<Record<number, string>>;
+
+/** All trap names with their code/kind/recoverable/message. Frozen. */
+export const TRAP_INFO: ReadonlyArray<Readonly<TrapInfo>>;
+
+/**
+ * Classify a trap name (what {@link VaultModule.tick} returns) into structured
+ * info a host can branch on. An unknown or synthetic name returns a
+ * conservative, non-recoverable `"unknown"` record rather than throwing, so a
+ * host callback is always safe.
+ */
+export function classifyTrap(name: string): Readonly<TrapClassification>;
+
+/** A loaded wasm instance, as returned by {@link loadVm}. */
+export interface Vm {
+  exports: WebAssembly.Exports & Record<string, (...args: number[]) => number>;
+  memory: WebAssembly.Memory;
+}
+
+/**
+ * Instantiate the VM wasm.
+ * @param wasmSource  the wasm bytes (ArrayBuffer/TypedArray) or a fetch
+ *   `Response` (or a promise of one — what the Vite plugin emits).
+ */
+export function loadVm(
+  wasmSource: BufferSource | Response | Promise<Response>
+): Promise<Vm>;
+
+/**
+ * A loaded, running logic module. Create with {@link VaultModule.create}.
+ */
+export class VaultModule {
+  /** Not public — construct with {@link VaultModule.create}. */
+  private constructor();
+
+  /**
+   * Load an encrypted `.b2v` module into the VM.
+   * @param vm              result of {@link loadVm}.
+   * @param encryptedModule the compiler's encrypted module bytes.
+   * @param seed            the compiler's per-build seed (unsigned 32-bit).
+   * @param globalIndex     optional name->slot map (JS side only); enables
+   *                        {@link get}/{@link set} by name.
+   * @param nonce           per-session key rotation (M12); must match the nonce
+   *                        the module was encrypted with (`0` by default).
+   * @throws if the module fails to load (bad bytes or seed/keyB/nonce).
+   */
+  static create(
+    vm: Vm,
+    encryptedModule: Uint8Array,
+    seed: number,
+    globalIndex?: Map<string, number>,
+    nonce?: number
+  ): VaultModule;
+
+  /** Count of successful (`"ok"`) ticks run through this module (M23). */
+  ticks: number;
+  /** Count of traps observed (non-`"ok"` tick results) (M23). */
+  trapCount: number;
+  /** The most recent non-`"ok"` trap name, or `null` (M23). */
+  lastTrap: string | null;
+
+  /** Number of state slots in the module. */
+  readonly numGlobals: number;
+
+  /** Read a state slot by index. */
+  getSlot(i: number): number;
+  /** Write a state slot by index (coerced to i32). */
+  setSlot(i: number, v: number): void;
+  /** Read a state slot by declared name (requires a `globalIndex` map). */
+  get(name: string): number;
+  /** Write a state slot by declared name. Returns `this` for chaining. */
+  set(name: string, v: number): this;
+  /** Snapshot all slots as a plain array (for rendering). */
+  snapshot(): number[];
+
+  /**
+   * The draw-command buffer produced by the most recent {@link tick}, as an
+   * `Int32Array` view over wasm memory: a flat sequence of `[tag, ...args]`
+   * records. Read it right after `tick()`; the view is re-created each call
+   * because wasm memory growth can detach the old `ArrayBuffer`.
+   */
+  drawCommands(): Int32Array;
+
+  /**
+   * Run one tick of game logic. Never throws for a VM trap — it returns the
+   * trap name (`"ok"` on success); classify it with {@link classifyTrap}. Also
+   * maintains the `ticks`/`trapCount`/`lastTrap` counters.
+   */
+  tick(): string;
+}
