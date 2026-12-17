@@ -55,6 +55,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > `a+b == a-(-b)`（`NEG;SUB`）・`a-b == a+(-b)`（`NEG;ADD`）へ書き換え。オペコードだけでは
 > 加算か減算か判別できなくなる。全 i32 で wrapping 一致・スタック中立・純粋に位置的な置換なので
 > 平坦化や定数 interning と合成可能。VM 変更なし・v5 のまま）。
+> **M29 実装済み**（XOR の MBA: `a^b == (a+b)-2*(a&b)` を seed で選んで書き換え。二項演算の MBA 化に
+> 要るオペランド複製のため、スタックシャッフル `OVER`/`SWAP` を VM 末尾スロットに追加＝バイトコード **v6**。
+> 列は `OVER OVER SWAP BAND DUP ADD SUB ADD` で一時スロット不要・全 i32 で厳密）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -621,6 +624,21 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       e2e で多 layout_seed × INT_MIN/オーバーフロー境界を含む入力群の結果が素の i32 演算と一致することを実 VM で
       確認。差分ファジング（ref==VM・両コード生成・`flattenChunk` 1〜6）を 2000 seed で再確認。ブラウザ E2E で
       実ゲームが正しく動作。全テスト（Rust 29・compiler 128・plugin 9・runtime e2e 77・browser e2e 9）緑
+- [x] M29: XOR の MBA とスタックシャッフル（**コンパイラ + VM**・オペコード 2 個追加・バイトコード **v6**）—
+      M28 の命令置換を XOR へ拡張する。二項演算を MBA 化するには消費前にオペランドを複製する必要があるが、
+      既存のスタック操作は `DUP`/`DROP` だけで「top の 1 つ下に埋もれたオペランド」に届かない。そこで
+      スタックシャッフル 2 命令を VM の**末尾スロット**に追加した（既存スロットは不変、`NUM_OPS` 38→40、
+      header v6）: `OVER`（slot 38, `a b → a b a` 2 番目を top へ複製）・`SWAP`（slot 39, `a b → b a`
+      top 2 入替）。アセンブラ Pass -1 が seed で選んだ `BXOR` を `a ^ b == (a + b) - 2*(a & b)` へ、
+      スタックのみ・一時スロットなしで書き換える: `OVER OVER SWAP BAND DUP ADD SUB ADD`。`BAND` はビット
+      演算・加減算は VM の wrapping に一致するので**全 i32 で厳密**。M28 と同じ位置的・スタック中立な置換で
+      平坦化・デコイ・定数 interning と合成でき、`noSubst` で個別除外も可能。コンパイラと VM は同梱・バージョン
+      同期なので旧 v5 モジュールは VERSION チェックで弾かれる。**検証**: Rust 単体で `OVER`/`SWAP` の
+      セマンティクス・underflow・XOR 系列の境界 i32 一致。コンパイラテストで、BXOR を含むストリームを
+      アセンブルして物理バイトを各 seed のレイアウトで論理オペコードへ逆引きし、置換が起きた seed では厳密に
+      上記 8 命令列へ・起きない seed では `BXOR` のままになることを確認。ランタイム e2e で多 layout_seed ×
+      境界入力の XOR 結果が素の i32 演算と一致。差分ファジング（`^`/`^=` を生成・ref==VM・両コード生成）と
+      ブラウザ E2E も緑。全テスト（Rust 34・compiler 129・plugin 9・runtime e2e 78・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

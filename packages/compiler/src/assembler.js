@@ -51,19 +51,35 @@ export class Assembler {
 
   /** Assemble instructions into a plaintext Uint8Array module. */
   assemble(instrs) {
-    // --- Pass -1: instruction substitution / MBA (M28) ---
-    // Obscure WHICH operation runs: rewrite a seed-chosen subset of add/subtract
-    // into an i32-exact equivalent that negates the top operand and uses the
-    // other op, so the opcode alone no longer reveals add-vs-subtract:
+    // --- Pass -1: instruction substitution / MBA (M28, M29) ---
+    // Obscure WHICH operation runs. Each rewrite is value-identical for every
+    // i32 under the VM's wrapping arithmetic, stack-neutral (consumes exactly the
+    // op's operands, leaves exactly its one result), and purely POSITIONAL (the
+    // operands are already on the stack where codegen left them), so it composes
+    // with flattening/decoys and the PUSHI->PUSHC interning below, and stays
+    // value-preserving even on dispatcher/decoy arithmetic. Seeded by layout_seed
+    // so it varies per build and stays reproducible. A `noSubst` marker opts an
+    // instruction out.
+    //
+    // M28 — add/subtract via operand negation (the opcode no longer reveals
+    // add-vs-subtract):
     //     a + b  ==  a - (-b)   ->  NEG ; SUB
     //     a - b  ==  a + (-b)   ->  NEG ; ADD
-    // Both are exact for every i32 (wrapping_neg then wrapping_{add,sub}, which
-    // the VM uses), stack-neutral (NEG negates the top operand `b` in place),
-    // and purely positional (the op's operands are already on the stack), so
-    // this composes with flattening and the PUSHI->PUSHC interning below. Runs
-    // over the whole finalized stream — dispatcher/decoy arithmetic is value-
-    // preserving under it too. Seeded by layout_seed so it varies per build and
-    // stays reproducible. A `noSubst` marker on an instruction opts it out.
+    //   (NEG negates the top operand `b` in place.)
+    //
+    // M29 — xor via a mixed boolean-arithmetic identity, using the new OVER/SWAP
+    // stack shuffles so each operand is referenced more than once with no temp
+    // slot (the reason v6 added OVER/SWAP):
+    //     a ^ b  ==  (a + b) - 2*(a & b)
+    //   emitted, with `a b` on the stack, as:
+    //     OVER OVER  -> a b a b
+    //     SWAP       -> a b b a
+    //     BAND       -> a b (a&b)
+    //     DUP        -> a b (a&b) (a&b)
+    //     ADD        -> a b 2*(a&b)
+    //     SUB        -> a (b - 2*(a&b))
+    //     ADD        -> (a + b - 2*(a&b))  == a ^ b
+    //   Exact for every i32 (BAND is bitwise; the adds/subs wrap like the VM).
     {
       const r = substRng(this.layoutSeed);
       const out = [];
@@ -71,6 +87,15 @@ export class Assembler {
         if ((ins.op === "ADD" || ins.op === "SUB") && !ins.noSubst && (r() & 1) === 0) {
           out.push({ op: "NEG" });
           out.push({ op: ins.op === "ADD" ? "SUB" : "ADD" });
+        } else if (ins.op === "BXOR" && !ins.noSubst && (r() & 1) === 0) {
+          out.push({ op: "OVER" });
+          out.push({ op: "OVER" });
+          out.push({ op: "SWAP" });
+          out.push({ op: "BAND" });
+          out.push({ op: "DUP" });
+          out.push({ op: "ADD" });
+          out.push({ op: "SUB" });
+          out.push({ op: "ADD" });
         } else {
           out.push(ins);
         }

@@ -471,6 +471,44 @@ test("M28: add/subtract instruction substitution preserves i32 results (many lay
   }
 });
 
+test("M29: XOR MBA substitution preserves i32 results (many layout seeds)", async () => {
+  // M29 rewrites a seed-chosen subset of BXOR into the MBA identity
+  //   a ^ b == (a + b) - 2*(a & b)
+  // emitted with the new OVER/SWAP stack shuffles (v6). This must be exact for
+  // every i32 and must hold whatever subset a given layout_seed substitutes. We
+  // exercise several XORs in one tick (so a multi-op stream is substituted) and
+  // compare the real VM against plain JS i32 arithmetic across many seeds.
+  const src = `
+    let a: i32; let b: i32; let c: i32; let w: i32;
+    export function tick(): void {
+      w = (a ^ b) ^ (b ^ c) ^ (a ^ c);
+    }
+  `;
+  // (a^b)^(b^c)^(a^c) == 0 for all inputs, but we don't rely on that — compare
+  // against the same expression evaluated with JS i32 wrapping.
+  const ref = (a, b, c) => ((a ^ b) ^ (b ^ c) ^ (a ^ c)) | 0;
+  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const inputs = [
+    [0, 0, 0], [1, 2, 3], [-3, 7, -11], [INT_MAX, 1, -1], [INT_MIN, -1, 1],
+    [INT_MIN, INT_MIN, INT_MIN], [INT_MAX, INT_MAX, 0], [123456, -654321, 42],
+    [0x55555555 | 0, 0x33333333, 0x0f0f0f0f],
+  ];
+  for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000]) {
+    const built = compile(src, { seed: 1, layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    for (const [a, b, c] of inputs) {
+      m.set("a", a).set("b", b).set("c", c);
+      assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}`);
+      assert.equal(
+        m.get("w") | 0,
+        ref(a, b, c),
+        `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}: XOR MBA must match i32 arithmetic`
+      );
+    }
+  }
+});
+
 test("while loop + compound assignment sum correctly (both generators)", async () => {
   // sum = n + (n-1) + ... + 1 via a while loop and `+=`/`-=`. The loop body
   // and its back-edge must survive control-flow flattening unchanged.
