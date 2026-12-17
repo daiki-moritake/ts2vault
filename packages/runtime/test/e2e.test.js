@@ -434,6 +434,43 @@ test("M26: opaque-predicate decoy transitions never change behavior (many seeds,
   }
 });
 
+test("M28: add/subtract instruction substitution preserves i32 results (many layout seeds)", async () => {
+  // M28 rewrites a seed-chosen subset of ADD/SUB into NEG+the-other-op
+  // (a + b == a - (-b); a - b == a + (-b)). This must be exact for EVERY i32,
+  // including the wrapping edges (NEG of INT_MIN wraps to INT_MIN), and must
+  // hold for whatever subset a given layout_seed happens to substitute. We
+  // compute a reference with plain JS i32 wrapping and compare the real VM
+  // across many layout seeds. `w` is the state read back (wraps to i32).
+  const src = `
+    let a: i32; let b: i32; let w: i32;
+    export function tick(): void {
+      w = a + b - a + b - b + a - b;
+    }
+  `;
+  // w = a + b - a + b - b + a - b  ==  a (mod 2^32). Verify that identity, then
+  // check the VM matches plain i32 wrapping for a range of inputs incl. edges.
+  const ref = (a, b) => (((a + b - a + b - b + a - b) | 0)); // JS wraps via |0
+  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const inputs = [
+    [0, 0], [1, 2], [-3, 7], [INT_MAX, 1], [INT_MIN, -1],
+    [INT_MIN, INT_MIN], [INT_MAX, INT_MAX], [123456, -654321], [-1, -1],
+  ];
+  for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000]) {
+    const built = compile(src, { seed: 1, layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    for (const [a, b] of inputs) {
+      m.set("a", a).set("b", b);
+      assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} a=${a} b=${b}`);
+      assert.equal(
+        m.get("w") | 0,
+        ref(a, b),
+        `layoutSeed=${layoutSeed} a=${a} b=${b}: substitution must match i32 arithmetic`
+      );
+    }
+  }
+});
+
 test("while loop + compound assignment sum correctly (both generators)", async () => {
   // sum = n + (n-1) + ... + 1 via a while loop and `+=`/`-=`. The loop body
   // and its back-edge must survive control-flow flattening unchanged.
