@@ -71,6 +71,58 @@ export function keySchedule3(seedA, seedB, nonce) {
 }
 
 /**
+ * Constant-pool obfuscation seed (M27), derived from the module's `layout_seed`
+ * with a distinct avalanche so it is not simply the layout seed. Like
+ * `code_mask_seed_from` in the VM, this keeps the derivation inside the
+ * obfuscated wasm (it is NOT the at-rest file key). MUST stay byte-identical to
+ * `const_mask_seed_from` in the VM (crypto.rs).
+ * @param {number} layoutSeed unsigned 32-bit
+ * @returns {number} unsigned 32-bit
+ */
+export function constMaskSeedFrom(layoutSeed) {
+  let x = (layoutSeed ^ 0x2b1c_0f17) >>> 0;
+  x = (x ^ (x >>> 16)) >>> 0;
+  x = Math.imul(x, 0x85eb_ca6b) >>> 0;
+  x = (x ^ (x >>> 13)) >>> 0;
+  x = (((x << 7) | (x >>> 25)) >>> 0) ^ 0x3c6e_f35f; // rotate_left(7) then xor
+  return x >>> 0;
+}
+
+/**
+ * Per-index keystream word for constant-pool obfuscation (M27). Reversible by
+ * XOR: `mask(mask(v)) === v`. Each constant is stored as `value ^
+ * constWord(seed, index)`, so the decrypted module's constant pool no longer
+ * reads as plaintext i32s, and the VM unmasks a constant only transiently as it
+ * executes PUSHC (the plaintext value is never a resident array). MUST stay
+ * byte-identical to `const_word` in the VM (crypto.rs).
+ * @param {number} seed  unsigned 32-bit (from constMaskSeedFrom)
+ * @param {number} index unsigned 32-bit constant index
+ * @returns {number} unsigned 32-bit keystream word
+ */
+export function constWord(seed, index) {
+  let x = (((seed >>> 0) ^ Math.imul(index >>> 0, 0x9e37_79b1)) >>> 0);
+  x = (x ^ (x >>> 15)) >>> 0;
+  x = Math.imul(x, 0xd6e8_feb5) >>> 0;
+  x = (x ^ (x >>> 13)) >>> 0;
+  x = Math.imul(x, 0xca5a_826d) >>> 0;
+  x = (x ^ (x >>> 16)) >>> 0;
+  return x >>> 0;
+}
+
+/**
+ * Obfuscate one constant value for storage (M27). Symmetric with itself: the VM
+ * applies the same XOR to recover the value. `index` keys the per-slot word so
+ * equal values at different indices store differently.
+ * @param {number} value      i32 constant value
+ * @param {number} maskSeed   from constMaskSeedFrom(layoutSeed)
+ * @param {number} index      constant index
+ * @returns {number} the masked i32 (as a signed 32-bit, like the stored value)
+ */
+export function maskConst(value, maskSeed, index) {
+  return ((value ^ constWord(maskSeed, index)) | 0);
+}
+
+/**
  * XOR `buf` (Uint8Array) in place with the keystream derived from `seed`.
  * Symmetric: same call encrypts and decrypts.
  * @param {number} seed  unsigned 32-bit

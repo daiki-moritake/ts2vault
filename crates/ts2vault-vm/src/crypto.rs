@@ -61,6 +61,38 @@ pub fn key_schedule3(seed_a: u32, seed_b: u32, nonce: u32) -> u32 {
     key_schedule(seed_a, seed_b) ^ mix_nonce(nonce)
 }
 
+/// Constant-pool obfuscation seed (M27), derived from the module's `layout_seed`
+/// with a distinct avalanche so it is not simply the layout seed. Like
+/// `code_mask_seed_from` in vm.rs, this keeps the derivation inside the
+/// obfuscated wasm (it is NOT the at-rest file key). MUST stay byte-identical to
+/// `constMaskSeedFrom` in the JS compiler (crypto.js).
+#[inline]
+pub fn const_mask_seed_from(layout_seed: u32) -> u32 {
+    let mut x = layout_seed ^ 0x2b1c_0f17;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x85eb_ca6b);
+    x ^= x >> 13;
+    x = x.rotate_left(7) ^ 0x3c6e_f35f;
+    x
+}
+
+/// Per-index keystream word for constant-pool obfuscation (M27). Reversible by
+/// XOR. Each constant is stored as `value ^ const_word(seed, index)`, so the
+/// decrypted module's constant pool does not read as plaintext i32s; the VM
+/// unmasks a constant only transiently as it executes PUSHC, so the plaintext
+/// value is never a resident array. MUST stay byte-identical to `constWord` in
+/// the JS compiler (crypto.js).
+#[inline]
+pub fn const_word(seed: u32, index: u32) -> u32 {
+    let mut x = seed ^ index.wrapping_mul(0x9e37_79b1);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0xd6e8_feb5);
+    x ^= x >> 13;
+    x = x.wrapping_mul(0xca5a_826d);
+    x ^= x >> 16;
+    x
+}
+
 /// Produce `len` keystream bytes from a 32-bit seed.
 ///
 /// The stream is a cheap PRNG (xorshift + rotate) rather than a repeating key,
@@ -144,6 +176,31 @@ mod tests {
         // the two key schedules are proven byte-identical. If you change the
         // schedule, update both.
         assert_eq!(key_schedule(0x1234_5678, 0x9E3B_7A15), 0xED53_E512);
+    }
+
+    #[test]
+    fn const_mask_known_vector_mirrors_js() {
+        // These exact values are asserted on the JS side too (crypto.js test),
+        // proving const_mask_seed_from / const_word are byte-identical. If you
+        // change either, update both.
+        let seed = const_mask_seed_from(0x1234_5678);
+        assert_eq!(seed, 0x3EDF_30DD);
+        assert_eq!(const_word(seed, 0), 0x8BA1_C691);
+        assert_eq!(const_word(seed, 1), 0x04F5_8E18);
+        assert_eq!(const_word(seed, 7), 0xBCBB_BBC9);
+    }
+
+    #[test]
+    fn const_mask_roundtrips() {
+        let seed = const_mask_seed_from(0x9999_1111);
+        for (i, &v) in [-12345_i32, 0, 1, i32::MIN, i32::MAX, 0x0BAD_F00Du32 as i32]
+            .iter()
+            .enumerate()
+        {
+            let masked = (v as u32 ^ const_word(seed, i as u32)) as i32;
+            let back = (masked as u32 ^ const_word(seed, i as u32)) as i32;
+            assert_eq!(back, v, "const mask must round-trip at index {i}");
+        }
     }
 
     #[test]

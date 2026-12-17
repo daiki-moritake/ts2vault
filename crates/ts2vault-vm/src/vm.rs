@@ -50,6 +50,13 @@ const INTEGRITY_CHECK_INTERVAL: u32 = 240;
 #[derive(Debug)]
 pub struct Module {
     pub num_globals: usize,
+    /// The constant pool, kept MASKED in memory (M27). Each entry is stored
+    /// XOR-masked with a per-index keystream keyed by `const_mask_seed`, so the
+    /// decrypted module's constant pool does not read as plaintext i32s and a
+    /// memory dump of the running VM still shows masked values. A constant is
+    /// unmasked (via `const_word`) only transiently as PUSHC executes, so the
+    /// plaintext never sits in a resident array. The masked bytes are exactly
+    /// what the digest covers (same as the pre-M27 plaintext bytes did).
     consts: Vec<i32>,
     /// The code region, kept MASKED in memory (M12 "always-encrypted"). The
     /// plaintext is never resident between ticks: `tick()` unmasks into a
@@ -61,6 +68,9 @@ pub struct Module {
     /// Keystream seed for `code_enc` (in-memory mask only; distinct from the
     /// at-rest file key).
     code_mask_seed: u32,
+    /// Keystream seed for the constant pool (M27), derived from `layout_seed`.
+    /// A PUSHC unmasks `consts[idx]` with `const_word(const_mask_seed, idx)`.
+    const_mask_seed: u32,
     layout: OpLayout,
     /// The layout seed the digest is keyed by (header [10..14]).
     layout_seed: u32,
@@ -141,6 +151,7 @@ impl Module {
             consts,
             code_enc,
             code_mask_seed,
+            const_mask_seed: crypto::const_mask_seed_from(layout_seed),
             layout: OpLayout::derive(layout_seed),
             layout_seed,
             header_integrity,
@@ -439,7 +450,10 @@ fn h_halt(_vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
 
 fn h_pushc(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let idx = read_u16(vm, pc)?;
-    let c = *vm.module.consts.get(idx).ok_or(Trap::BadConst)?;
+    let masked = *vm.module.consts.get(idx).ok_or(Trap::BadConst)?;
+    // Unmask the constant (M27) only here, transiently onto the stack; the
+    // resident `consts` stays masked. `idx` keys the per-slot word.
+    let c = (masked as u32 ^ crypto::const_word(vm.module.const_mask_seed, idx as u32)) as i32;
     vm.push(c)?;
     Ok(Cont::Go)
 }
