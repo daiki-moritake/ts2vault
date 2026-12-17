@@ -51,6 +51,10 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > XOR マスクして格納。復号後のモジュールにも生の i32（マジックナンバー・しきい値・色）が
 > 現れず、VM は PUSHC 実行時にのみ一時的にアンマスクする＝常駐配列に平文が載らない。
 > コンパイラ↔VM のマスク関数は既知ベクタで byte 一致を担保。VERSION=5 のまま）。
+> **M28 実装済み**（命令置換/MBA: 加減算の一部を seed で選び、i32 完全等価な
+> `a+b == a-(-b)`（`NEG;SUB`）・`a-b == a+(-b)`（`NEG;ADD`）へ書き換え。オペコードだけでは
+> 加算か減算か判別できなくなる。全 i32 で wrapping 一致・スタック中立・純粋に位置的な置換なので
+> 平坦化や定数 interning と合成可能。VM 変更なし・v5 のまま）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -604,6 +608,19 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       マジックナンバー `0x0BADF00D` が平文で現れないことを確認。差分ファジング（ref==VM）を両コード生成・
       `flattenChunk` 1〜6 で再確認（PUSHC 経路を全面的に通る）。ブラウザ E2E で実ゲームが正しく動作。
       全テスト（Rust 29・compiler 128・plugin 9・runtime e2e 76・browser e2e 9）緑
+- [x] M28: 命令置換 / MBA（**コンパイラのみ**・VM/オペコード/VERSION 変更なし・v5 互換）—
+      制御フロー（構造）とデータ（定数）を守ってきたので、次は**演算そのもの**を隠す。オペコードを
+      復元できても「この命令が加算か減算か」が自明だと意味が漏れる。アセンブル段（ピープホール/平坦化・
+      M27 interning の**前**）で、seed で選んだ `ADD`/`SUB` の一部を i32 完全等価な系列へ書き換える:
+      `a + b == a - (-b)` → `NEG; SUB`、`a - b == a + (-b)` → `NEG; ADD`。VM は `wrapping_neg`/
+      `wrapping_add`/`wrapping_sub` なので**全 i32 で厳密一致**（`NEG(INT_MIN)=INT_MIN` を含む）、
+      スタック中立（`NEG` はスタック先頭の第 2 オペランド `b` をその場で反転）、**純粋に位置的**な置換
+      （オペランドは既にスタック上）なので、平坦化・デコイ・定数 interning と素直に合成できる。`layout_seed`
+      由来の専用 PRNG で選ぶのでビルドごとに変わり再現可能（`noSubst` マーカーで個別除外も可能）。結果、
+      同じソースでもビルドで加減算の見え方が変わり、オペコード列だけでは演算を読めない。**検証**: ランタイム
+      e2e で多 layout_seed × INT_MIN/オーバーフロー境界を含む入力群の結果が素の i32 演算と一致することを実 VM で
+      確認。差分ファジング（ref==VM・両コード生成・`flattenChunk` 1〜6）を 2000 seed で再確認。ブラウザ E2E で
+      実ゲームが正しく動作。全テスト（Rust 29・compiler 128・plugin 9・runtime e2e 77・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

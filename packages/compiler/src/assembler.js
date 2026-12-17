@@ -51,6 +51,33 @@ export class Assembler {
 
   /** Assemble instructions into a plaintext Uint8Array module. */
   assemble(instrs) {
+    // --- Pass -1: instruction substitution / MBA (M28) ---
+    // Obscure WHICH operation runs: rewrite a seed-chosen subset of add/subtract
+    // into an i32-exact equivalent that negates the top operand and uses the
+    // other op, so the opcode alone no longer reveals add-vs-subtract:
+    //     a + b  ==  a - (-b)   ->  NEG ; SUB
+    //     a - b  ==  a + (-b)   ->  NEG ; ADD
+    // Both are exact for every i32 (wrapping_neg then wrapping_{add,sub}, which
+    // the VM uses), stack-neutral (NEG negates the top operand `b` in place),
+    // and purely positional (the op's operands are already on the stack), so
+    // this composes with flattening and the PUSHI->PUSHC interning below. Runs
+    // over the whole finalized stream — dispatcher/decoy arithmetic is value-
+    // preserving under it too. Seeded by layout_seed so it varies per build and
+    // stays reproducible. A `noSubst` marker on an instruction opts it out.
+    {
+      const r = substRng(this.layoutSeed);
+      const out = [];
+      for (const ins of instrs) {
+        if ((ins.op === "ADD" || ins.op === "SUB") && !ins.noSubst && (r() & 1) === 0) {
+          out.push({ op: "NEG" });
+          out.push({ op: ins.op === "ADD" ? "SUB" : "ADD" });
+        } else {
+          out.push(ins);
+        }
+      }
+      instrs = out;
+    }
+
     // --- Pass 0: intern immediates into the (masked) constant pool (M27) ---
     // Every PUSHI immediate is a plaintext i32 sitting in the code region, so
     // even after the at-rest layer is peeled the decrypted module reveals every
@@ -224,4 +251,20 @@ function pushU32(arr, v) {
 
 function pushI32(arr, v) {
   arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+}
+
+// Seeded PRNG for instruction substitution (M28). Distinct avalanche of the
+// layout seed so the substitution pattern isn't simply the opcode permutation,
+// and local to the assembler (not the VM crypto stream). xorshift32.
+function substRng(layoutSeed) {
+  let s = ((layoutSeed >>> 0) ^ 0x1b873593) >>> 0;
+  s = (s ^ (s >>> 15)) >>> 0;
+  s = (Math.imul(s, 0x2c1b3c6d) >>> 0);
+  s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
+  return () => {
+    s = (s ^ (s << 13)) >>> 0;
+    s = (s ^ (s >>> 17)) >>> 0;
+    s = (s ^ (s << 5)) >>> 0;
+    return s >>> 0;
+  };
 }
