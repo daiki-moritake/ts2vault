@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
 import { xorInPlace, keySchedule } from "../src/crypto.js";
-import { MAGIC } from "../src/opcodes.js";
+import { MAGIC, VERSION, OP, deriveLayout } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
+import { Assembler } from "../src/assembler.js";
 
 const DAMAGE = `
   let hp: i32;
@@ -29,7 +30,7 @@ test("compiles a damage tick and encrypts it", () => {
   const dec = module.slice();
   xorInPlace(keySchedule(seed, keyB), dec);
   assert.deepEqual([...dec.slice(0, 4)], MAGIC);
-  assert.equal(dec[4] | (dec[5] << 8), 5, "version=5");
+  assert.equal(dec[4] | (dec[5] << 8), VERSION, "version matches opcodes.VERSION");
   assert.equal(dec[6] | (dec[7] << 8), 2, "num_globals=2");
   // layout_seed at offset 10..14 (LE)
   const ls = (dec[10] | (dec[11] << 8) | (dec[12] << 16) | (dec[13] << 24)) >>> 0;
@@ -262,6 +263,75 @@ test("M26: opaque-predicate guards make decoy ids statically reachable", () => {
     }
   }
   assert.ok(seedsWithGuards >= 15, `expected opaque guards on most seeds, got ${seedsWithGuards}/20`);
+});
+
+test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () => {
+  // M29's assembler Pass -1 rewrites a seed-chosen subset of BXOR into the
+  // i32-exact MBA identity a^b == (a+b) - 2*(a&b), emitted stack-locally with
+  // the new OVER/SWAP shuffles:
+  //   OVER OVER SWAP BAND DUP ADD SUB ADD
+  // We assemble a tiny `a ^ b` stream across layout seeds, decode the physical
+  // opcode bytes back to logical ops under each seed's layout, and assert that
+  // whenever the BXOR is gone the exact 8-op sequence appears in its place, and
+  // that at least some seeds leave BXOR intact (probability 1/2).
+  const EXPECT = ["OVER", "OVER", "SWAP", "BAND", "DUP", "ADD", "SUB", "ADD"];
+  // invert OP: physical byte -> logical name, per layout
+  const names = Object.keys(OP);
+  const slotName = (slot) => names.find((n) => OP[n] === slot);
+
+  // Decode the code region of a plaintext module into a logical-op name list,
+  // skipping each op's operand bytes.
+  const operandBytes = {
+    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
+    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+  };
+  const decodeOps = (plaintext, layoutSeed) => {
+    const { phys } = deriveLayout(layoutSeed);
+    const byteToSlot = new Map();
+    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
+    // header is 18 bytes; body = consts (num_consts * 4) + code
+    const numConsts = plaintext[8] | (plaintext[9] << 8);
+    let pc = 18 + numConsts * 4;
+    const ops = [];
+    while (pc < plaintext.length) {
+      const slot = byteToSlot.get(plaintext[pc]);
+      const name = slotName(slot);
+      ops.push(name);
+      pc += 1 + (operandBytes[name] || 0);
+    }
+    return ops;
+  };
+
+  let substituted = 0;
+  let intact = 0;
+  for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
+    const asm = new Assembler(1, layoutSeed);
+    const plaintext = asm.assemble([
+      { op: "PUSHI", i: 0x1234 },
+      { op: "PUSHI", i: 0x5678 },
+      { op: "BXOR" },
+      { op: "STOREG", g: 0 },
+      { op: "HALT" },
+    ]);
+    const ops = decodeOps(plaintext, layoutSeed);
+    const hasBxor = ops.includes("BXOR");
+    if (hasBxor) {
+      intact++;
+      continue;
+    }
+    substituted++;
+    // find the 8-op MBA window and confirm it matches exactly
+    let found = false;
+    for (let k = 0; k + EXPECT.length <= ops.length; k++) {
+      if (EXPECT.every((want, j) => ops[k + j] === want)) {
+        found = true;
+        break;
+      }
+    }
+    assert.ok(found, `seed ${layoutSeed}: BXOR removed but MBA sequence not found; got ${ops.join(" ")}`);
+  }
+  assert.ok(substituted >= 10, `expected many seeds to substitute, got ${substituted}/40`);
+  assert.ok(intact >= 10, `expected many seeds to leave BXOR intact, got ${intact}/40`);
 });
 
 test("if/else compiles", () => {

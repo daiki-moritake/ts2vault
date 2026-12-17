@@ -65,10 +65,17 @@ pub enum Op {
     Shl,  // a << (b & 31)
     Shr,  // a >> (b & 31)   (arithmetic, sign-preserving)
     UShr, // a >>> (b & 31)  (logical, zero-fill)
+    // Stack shuffle (M29): reorder/duplicate operands so a binary op can be
+    // rewritten into a mixed boolean-arithmetic (MBA) identity that references
+    // each operand more than once, all stack-locally with no temp slot. Appended
+    // at the end so every existing opcode keeps its canonical slot index (the
+    // layout permutation depends on slot order).
+    Over, // [.. a b] -> [.. a b a]   (copy second-from-top over the top)
+    Swap, // [.. a b] -> [.. b a]     (exchange the top two)
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 38;
+pub const NUM_OPS: usize = 40;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 pub const LOGICAL: [Op; NUM_OPS] = [
@@ -78,11 +85,13 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Jmp, Op::Jz, Op::Jnz, Op::Emit, Op::LoadI, Op::StoreI,
     Op::LoadL, Op::StoreL, Op::Call, Op::Ret,
     Op::BAnd, Op::BOr, Op::BXor, Op::Shl, Op::Shr, Op::UShr,
+    Op::Over, Op::Swap,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-pub const VERSION: u16 = 5; // v5: bitwise ops; v4 = call frames; v3 = digest
+// v6: OVER stack shuffle; v5 = bitwise ops; v4 = call frames; v3 = digest
+pub const VERSION: u16 = 6;
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS

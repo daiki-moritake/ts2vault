@@ -270,6 +270,7 @@ impl Vm {
             h_jmp, h_jz, h_jnz, h_emit, h_loadi, h_storei,
             h_loadl, h_storel, h_call, h_ret,
             h_band, h_bor, h_bxor, h_shl, h_shr, h_ushr,
+            h_over, h_swap,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -578,6 +579,27 @@ fn h_drop(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     Ok(Cont::Go)
 }
 
+fn h_over(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    // Copy the second-from-top over the top: [.. a b] -> [.. a b a].
+    let n = vm.stack.len();
+    if n < 2 {
+        return Err(Trap::StackUnderflow);
+    }
+    let a = vm.stack[n - 2];
+    vm.push(a)?;
+    Ok(Cont::Go)
+}
+
+fn h_swap(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    // Exchange the top two: [.. a b] -> [.. b a].
+    let n = vm.stack.len();
+    if n < 2 {
+        return Err(Trap::StackUnderflow);
+    }
+    vm.stack.swap(n - 1, n - 2);
+    Ok(Cont::Go)
+}
+
 fn h_emit(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let argc = read_u8(vm, pc)?;
     if vm.draw.len() + argc > DRAW_CAP {
@@ -797,6 +819,112 @@ mod tests {
             let mut vm = Vm::new(m);
             vm.tick().unwrap();
             assert_eq!(vm.get_global(0), want, "op {bop:?} with rhs {rhs}");
+        }
+    }
+
+    #[test]
+    fn over_copies_second_from_top() {
+        // [a b] -> OVER -> [a b a]; store top (a) and next (b) to see the layout.
+        let l = OpLayout::derive(TEST_SEED);
+        let (a, bb): (i32, i32) = (7, 11);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, bb);
+        code.push(b(&l, Op::Over)); // stack: a b a
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0); // g0 = a (top)
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 1); // g1 = b
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 2); // g2 = a
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(3, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), a);
+        assert_eq!(vm.get_global(1), bb);
+        assert_eq!(vm.get_global(2), a);
+    }
+
+    #[test]
+    fn over_on_short_stack_underflows() {
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 1); // only one value
+        code.push(b(&l, Op::Over));
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
+    }
+
+    #[test]
+    fn swap_exchanges_top_two() {
+        // [a b] -> SWAP -> [b a]; store top then next to observe the order.
+        let l = OpLayout::derive(TEST_SEED);
+        let (a, bb): (i32, i32) = (7, 11);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, bb); // a b
+        code.push(b(&l, Op::Swap)); // b a
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0); // g0 = a (top)
+        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 1); // g1 = b
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(2, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), a);
+        assert_eq!(vm.get_global(1), bb);
+    }
+
+    #[test]
+    fn swap_on_short_stack_underflows() {
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 1);
+        code.push(b(&l, Op::Swap));
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
+    }
+
+    #[test]
+    fn xor_mba_sequence_is_exact_for_edge_i32s() {
+        // M29 rewrites `a ^ b` (operands already on the stack as `a b`) into the
+        // exact MBA identity a^b == (a + b) - 2*(a & b), realized stack-locally
+        // with the new OVER/SWAP shuffles and no temp slot:
+        //   a b                          operands as codegen left them
+        //   OVER OVER   -> a b a b
+        //   SWAP        -> a b b a
+        //   BAnd        -> a b (a&b)
+        //   DUP         -> a b (a&b) (a&b)
+        //   ADD         -> a b (2*(a&b))
+        //   SUB         -> a (b - 2*(a&b))
+        //   ADD         -> (a + b - 2*(a&b))  == a ^ b
+        // Exact for every i32 under the VM's wrapping add/sub (mirrors the
+        // assembler's emitted shape). Verify across edge pairs.
+        let l = OpLayout::derive(TEST_SEED);
+        let pairs: &[(i32, i32)] = &[
+            (0, 0), (-1, -1), (i32::MIN, i32::MAX), (123456, -654321),
+            (i32::MIN, i32::MIN), (-1, i32::MIN), (i32::MAX, i32::MAX),
+            (0x5555_5555u32 as i32, 0x3333_3333),
+        ];
+        for &(a, c) in pairs {
+            let mut code = Vec::new();
+            code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
+            code.push(b(&l, Op::PushI)); emit_i32(&mut code, c); // a c
+            code.push(b(&l, Op::Over)); // a c a
+            code.push(b(&l, Op::Over)); // a c a c
+            code.push(b(&l, Op::Swap)); // a c c a
+            code.push(b(&l, Op::BAnd)); // a c (a&c)
+            code.push(b(&l, Op::Dup)); //  a c (a&c) (a&c)
+            code.push(b(&l, Op::Add)); //  a c (2*(a&c))
+            code.push(b(&l, Op::Sub)); //  a (c - 2*(a&c))
+            code.push(b(&l, Op::Add)); //  (a + c - 2*(a&c))
+            code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+            code.push(b(&l, Op::Halt));
+            let m = Module::parse(&module_bytes(1, code)).unwrap();
+            let mut vm = Vm::new(m);
+            vm.tick().unwrap();
+            assert_eq!(vm.get_global(0), a ^ c, "MBA xor != a^c for ({a},{c})");
         }
     }
 

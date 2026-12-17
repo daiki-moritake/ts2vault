@@ -51,9 +51,14 @@ export const OP = {
   SHL: 35, //  a << (b & 31)
   SHR: 36, //  a >> (b & 31)   (arithmetic / sign-preserving)
   USHR: 37, // a >>> (b & 31)  (logical / zero-fill)
+  // Stack shuffles (M29). Appended at the end so every existing opcode keeps its
+  // canonical slot index. They let the assembler rewrite a binary op into an
+  // MBA identity that uses each operand more than once, stack-locally.
+  OVER: 38, // [a b] -> [a b a]   (copy second-from-top over the top)
+  SWAP: 39, // [a b] -> [b a]     (exchange the top two)
 };
 
-export const NUM_OPS = 38;
+export const NUM_OPS = 40;
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.
@@ -64,7 +69,8 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-export const VERSION = 5; // v5: bitwise ops; v4 = call frames; v3 = digest
+// v6: OVER/SWAP stack shuffles; v5 = bitwise ops; v4 = call frames; v3 = digest
+export const VERSION = 6;
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust
