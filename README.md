@@ -58,6 +58,9 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > **M29 実装済み**（XOR の MBA: `a^b == (a+b)-2*(a&b)` を seed で選んで書き換え。二項演算の MBA 化に
 > 要るオペランド複製のため、スタックシャッフル `OVER`/`SWAP` を VM 末尾スロットに追加＝バイトコード **v6**。
 > 列は `OVER OVER SWAP BAND DUP ADD SUB ADD` で一時スロット不要・全 i32 で厳密）。
+> **M30 実装済み**（定数の算術分割: seed で選んだ即値 `PUSHI k` を `k1 op k2`（`k=k1^k2 / k1+k2 / k1-k2`）へ
+> 展開。interning 前に行うのでプールにも `k` が現れず、現れるのは意味を持たない `k1`・`k2` だけ。結合演算は
+> M28/M29 置換にも流れて層が重なる。コンパイラのみ・v6 のまま）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -639,6 +642,22 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       上記 8 命令列へ・起きない seed では `BXOR` のままになることを確認。ランタイム e2e で多 layout_seed ×
       境界入力の XOR 結果が素の i32 演算と一致。差分ファジング（`^`/`^=` を生成・ref==VM・両コード生成）と
       ブラウザ E2E も緑。全テスト（Rust 34・compiler 129・plugin 9・runtime e2e 78・browser e2e 9）緑
+- [x] M30: 定数の算術分割（**コンパイラのみ**・VM/オペコード/VERSION 変更なし・v6 互換）— M27 で定数プールを
+      マスク保存しても、プールへ届いた値は at-rest とプールのマスクを剥がせば 1 個の i32 として復元できる。M30 は
+      seed で選んだ即値を「保存」ではなく「実行時に算術で生成」へ変える。アセンブル段の最初（`PUSHI→PUSHC`
+      interning の**前**・M28/M29 置換の**前**）で `PUSHI k` を 2 加数＋結合演算へ展開: `k==k1^k2`→
+      `PUSHI k1; PUSHI k2; BXOR`、`k==k1+k2`→`…; ADD`、`k==k1-k2`→`…; SUB`（加減算は wrapping）。いずれも
+      i32 完全等価・スタック中立。展開後の `PUSHI k1`/`PUSHI k2` は interning されてプールに `k1`・`k2` が入り
+      `k` は現れず、結合演算は M28/M29 の演算置換にも流れる（分割した `ADD` がさらに `NEG;SUB` 化する等、層が
+      重なる）。`k1` は `layout_seed` 由来の専用 PRNG（`splitRng`）から引き、`k` がそのまま露出する退化ケース
+      （`k2==k`／加数の一方 `==k`）は数回リトライで回避。`noSplit` で個別除外も可能。**トレードオフ**: 即値 1 個が
+      3 命令へ増えるのでホットループ中の定数（ループ境界・`i++` の `1`）は実行コストが増える（M21 のベンチが
+      STEP_LIMIT に当たったため、そのベンチのループ幅 64→44 に縮めて余裕を回復。M30 と直交）。**検証**: コンパイラ
+      テストで定数 1 個のストリームを多 layout_seed でアセンブルし、プールをアンマスクして、分割が起きた seed では
+      `k` がどのプール要素にも現れず・デコードしたストリームを評価すると `k` に戻ること、起きない seed ではプールが
+      `[k]` だけであることを確認。ランタイム e2e で `0x0BADF00D`・INT_MIN/MAX・-1・0 等が多 layout_seed で正しく
+      読み戻せることを実 VM で確認。差分ファジング（全即値が分割対象・ref==VM・両コード生成）2000 seed とブラウザ
+      E2E も緑。全テスト（Rust 34・compiler 130・plugin 9・runtime e2e 79・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
