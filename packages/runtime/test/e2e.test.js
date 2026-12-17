@@ -509,6 +509,39 @@ test("M29: XOR MBA substitution preserves i32 results (many layout seeds)", asyn
   }
 });
 
+test("M30: constant arithmetic-splitting preserves literal values (many layout seeds)", async () => {
+  // M30 rewrites a seed-chosen subset of immediates into two addends + a
+  // combining op (k == k1^k2 / k1+k2 / k1-k2). Whatever subset a given
+  // layout_seed splits, every literal the program uses must still evaluate to
+  // its original value. Use a spread of literals incl. edges, and read each one
+  // back through a global. (The splits also flow through the M28/M29
+  // op-substitution pass, so this exercises the full stacked pipeline.)
+  const src = `
+    const A: i32 = 0x0badf00d;
+    const B: i32 = -2147483648;
+    const C: i32 = 2147483647;
+    const D: i32 = 0;
+    const E: i32 = -1;
+    const F: i32 = 1013904223;
+    let a: i32; let b: i32; let c: i32; let d: i32; let e: i32; let f: i32;
+    export function tick(): void {
+      a = A; b = B; c = C; d = D; e = E; f = F;
+    }
+  `;
+  const want = {
+    a: 0x0badf00d | 0, b: -2147483648, c: 2147483647, d: 0, e: -1, f: 1013904223,
+  };
+  for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 55, 99, 1000, 65537]) {
+    const built = compile(src, { seed: 1, layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} should run`);
+    for (const [name, v] of Object.entries(want)) {
+      assert.equal(m.get(name) | 0, v, `layoutSeed=${layoutSeed}: ${name} must be ${v}`);
+    }
+  }
+});
+
 test("while loop + compound assignment sum correctly (both generators)", async () => {
   // sum = n + (n-1) + ... + 1 via a while loop and `+=`/`-=`. The loop body
   // and its back-edge must survive control-flow flattening unchanged.
@@ -1886,11 +1919,15 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
   // so the one-statement-per-block shape (flattenChunk: 1) overruns STEP_LIMIT,
   // while the default (merged blocks + binary-search dispatch) finishes — and
   // the two agree wherever both finish.
+  // Body width (44) sized so chunk-1 overruns STEP_LIMIT while the default
+  // dispatcher finishes, WITH M30 constant-splitting active (which inflates the
+  // per-iteration instruction count — the i++/bound literals get split); the
+  // relationship this test checks is about the dispatcher cost, not M30.
   const src = `
     let s: i32;
     export function tick(): void {
       for (let i: i32 = 0; i < 550; i++) {
-        ${"s += i; ".repeat(64)}
+        ${"s += i; ".repeat(44)}
       }
     }
   `;
@@ -1903,9 +1940,9 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
   assert.equal(thin.tick(), "step-limit", "one statement per block overruns the step budget");
   const def = await mk({});
   assert.equal(def.tick(), "ok", "the default flattener completes the same tick");
-  // Same computation: sum over the loop of (64 * i) for i in [0,800).
+  // Same computation: sum over the loop of (44 * i) for i in [0,550).
   let expected = 0;
-  for (let i = 0; i < 550; i++) expected = (expected + Math.imul(64, i)) | 0;
+  for (let i = 0; i < 550; i++) expected = (expected + Math.imul(44, i)) | 0;
   assert.equal(def.get("s"), expected, "result matches the reference computation");
 });
 

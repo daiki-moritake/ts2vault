@@ -306,9 +306,11 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
   let intact = 0;
   for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
     const asm = new Assembler(1, layoutSeed);
+    // noSplit so M30 constant-splitting doesn't introduce extra combining ops
+    // that would confuse the single-BXOR assertion; this test is about M29 only.
     const plaintext = asm.assemble([
-      { op: "PUSHI", i: 0x1234 },
-      { op: "PUSHI", i: 0x5678 },
+      { op: "PUSHI", i: 0x1234, noSplit: true },
+      { op: "PUSHI", i: 0x5678, noSplit: true },
       { op: "BXOR" },
       { op: "STOREG", g: 0 },
       { op: "HALT" },
@@ -332,6 +334,105 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
   }
   assert.ok(substituted >= 10, `expected many seeds to substitute, got ${substituted}/40`);
   assert.ok(intact >= 10, `expected many seeds to leave BXOR intact, got ${intact}/40`);
+});
+
+test("M30: a seed-chosen constant is split into two addends + a combining op", async () => {
+  const { constMaskSeedFrom, constWord } = await import("../src/crypto.js");
+  // M30's assembler Pass -2 rewrites a seed-chosen `PUSHI k` into
+  //   PUSHI k1 ; PUSHI k2 ; (BXOR | ADD | SUB)
+  // with k == k1^k2 / k1+k2 / k1-k2. After Pass 0 the two pushes are interned,
+  // so the pool holds k1,k2 (not k). We assemble a stream whose only constant is
+  // K, across layout seeds, and assert: whenever the split fires, (a) the pool
+  // has >= 2 entries and (b) K itself appears in NO pool slot verbatim (once the
+  // pool + at-rest masks are peeled the analyst sees k1,k2, never k); and that
+  // some seeds leave K unsplit (a single pool entry == K). We also recompute the
+  // value from the decoded stream to prove the split is exact.
+  const K = 0x0badf00d | 0;
+  const names = Object.keys(OP);
+  const slotName = (slot) => names.find((n) => OP[n] === slot);
+  const operandSize = {
+    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
+    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+  };
+
+  // Decode (op, operand) pairs and the unmasked constant pool.
+  const decode = (plaintext, layoutSeed) => {
+    const { phys } = deriveLayout(layoutSeed);
+    const byteToSlot = new Map();
+    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
+    const numConsts = plaintext[8] | (plaintext[9] << 8);
+    // unmask the pool (M27): stored value ^ constWord(constMaskSeed, i)
+    const maskSeed = constMaskSeedFrom(layoutSeed);
+    const pool = [];
+    for (let i = 0; i < numConsts; i++) {
+      const off = 18 + i * 4;
+      const stored = (plaintext[off] | (plaintext[off + 1] << 8) |
+        (plaintext[off + 2] << 16) | (plaintext[off + 3] << 24)) >>> 0;
+      pool.push(((stored ^ constWord(maskSeed, i)) | 0));
+    }
+    let pc = 18 + numConsts * 4;
+    const stream = [];
+    while (pc < plaintext.length) {
+      const name = slotName(byteToSlot.get(plaintext[pc]));
+      const sz = operandSize[name] || 0;
+      let operand = null;
+      if (sz === 2) operand = plaintext[pc + 1] | (plaintext[pc + 2] << 8);
+      else if (sz === 4) operand = (plaintext[pc + 1] | (plaintext[pc + 2] << 8) |
+        (plaintext[pc + 3] << 16) | (plaintext[pc + 4] << 24)) | 0;
+      stream.push({ name, operand });
+      pc += 1 + sz;
+    }
+    return { stream, pool };
+  };
+
+  // Evaluate the decoded stream on a tiny i32 stack (enough ops for this test).
+  const evalStream = (stream, pool) => {
+    const st = [];
+    for (const { name, operand } of stream) {
+      switch (name) {
+        case "PUSHC": st.push(pool[operand] | 0); break;
+        case "PUSHI": st.push(operand | 0); break;
+        case "ADD": { const b = st.pop(), a = st.pop(); st.push((a + b) | 0); break; }
+        case "SUB": { const b = st.pop(), a = st.pop(); st.push((a - b) | 0); break; }
+        case "BXOR": { const b = st.pop(), a = st.pop(); st.push((a ^ b) | 0); break; }
+        case "BAND": { const b = st.pop(), a = st.pop(); st.push((a & b) | 0); break; }
+        case "NEG": { const a = st.pop(); st.push((-a) | 0); break; }
+        case "OVER": st.push(st[st.length - 2] | 0); break;
+        case "SWAP": { const n = st.length; const t = st[n - 1]; st[n - 1] = st[n - 2]; st[n - 2] = t; break; }
+        case "DUP": st.push(st[st.length - 1] | 0); break;
+        case "STOREG": return st.pop() | 0; // the value being stored
+        case "HALT": break;
+        default: break;
+      }
+    }
+    return st.length ? st[st.length - 1] | 0 : undefined;
+  };
+
+  let split = 0;
+  let unsplit = 0;
+  for (let layoutSeed = 1; layoutSeed <= 60; layoutSeed++) {
+    const asm = new Assembler(1, layoutSeed);
+    const plaintext = asm.assemble([
+      { op: "PUSHI", i: K },
+      { op: "STOREG", g: 0 },
+      { op: "HALT" },
+    ]);
+    const { stream, pool } = decode(plaintext, layoutSeed);
+    // the value stored to g0 must always equal K (split is exact)
+    assert.equal(evalStream(stream, pool), K, `seed ${layoutSeed}: split changed the value`);
+
+    const pushcCount = stream.filter((s) => s.name === "PUSHC").length;
+    if (pushcCount >= 2) {
+      split++;
+      // K must not sit verbatim in any pool slot once unmasked
+      assert.ok(!pool.includes(K), `seed ${layoutSeed}: split but K still in the pool ${pool}`);
+    } else {
+      unsplit++;
+      assert.deepEqual(pool, [K], `seed ${layoutSeed}: unsplit pool should be exactly [K]`);
+    }
+  }
+  assert.ok(split >= 15, `expected many seeds to split, got ${split}/60`);
+  assert.ok(unsplit >= 15, `expected many seeds to leave K unsplit, got ${unsplit}/60`);
 });
 
 test("if/else compiles", () => {

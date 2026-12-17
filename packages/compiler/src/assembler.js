@@ -51,6 +51,58 @@ export class Assembler {
 
   /** Assemble instructions into a plaintext Uint8Array module. */
   assemble(instrs) {
+    // --- Pass -2: constant arithmetic-splitting (M30) ---
+    // Even after M27 interns every immediate into the masked constant pool, a
+    // value that survives to the pool is still ONE recoverable i32 once the
+    // at-rest + pool masks are peeled. This pass makes a seed-chosen subset of
+    // immediates computed at runtime instead of stored: rewrite `PUSHI k` into
+    // two addends plus a combining op, so neither the code nor the pool holds
+    // `k` verbatim — only `k1` and `k2`, which carry no obvious meaning.
+    //     k == k1 ^ k2   ->  PUSHI k1 ; PUSHI k2 ; BXOR
+    //     k == k1 + k2   ->  PUSHI k1 ; PUSHI k2 ; ADD    (wrapping)
+    //     k == k1 - k2   ->  PUSHI k1 ; PUSHI k2 ; SUB    (wrapping)
+    // Each is i32-exact and stack-neutral (two pushes consumed by one binary op,
+    // leaving one value), so it composes with flattening/decoys. It runs BEFORE
+    // the M28/M29 op-substitution pass, so the combining op it emits (and the
+    // split addends) then flow through that pass too (a split ADD may become
+    // NEG;SUB, etc.) for extra layering — all still value-preserving. The two
+    // `PUSHI k1`/`PUSHI k2` are interned by Pass 0 like any other immediate, so
+    // the pool holds k1,k2 rather than k. k1 is drawn from splitRng; we reject
+    // degenerate draws that would leave k itself exposed (k2==k or an addend==k).
+    // `noSplit` opts an instruction out (e.g. if a later pass needs the literal).
+    {
+      const r = splitRng(this.layoutSeed);
+      const out = [];
+      for (const ins of instrs) {
+        if (ins.op === "PUSHI" && !ins.noSplit && (r() & 1) === 0) {
+          const k = ins.i | 0;
+          const variant = r() % 3;
+          // pick k1 avoiding a draw that leaves k plainly visible
+          let k1 = 0;
+          let k2 = 0;
+          let ok = false;
+          for (let tries = 0; tries < 4 && !ok; tries++) {
+            k1 = r() | 0;
+            if (variant === 0) k2 = (k ^ k1) | 0; // k = k1 ^ k2
+            else if (variant === 1) k2 = (k - k1) | 0; // k = k1 + k2
+            else k2 = (k1 - k) | 0; // k = k1 - k2
+            // reject if either addend, or the derived one, equals k verbatim
+            ok = k1 !== k && k2 !== k;
+          }
+          if (!ok) {
+            out.push(ins); // couldn't find a clean split; leave it
+            continue;
+          }
+          out.push({ op: "PUSHI", i: k1, noSplit: true });
+          out.push({ op: "PUSHI", i: k2, noSplit: true });
+          out.push({ op: variant === 0 ? "BXOR" : variant === 1 ? "ADD" : "SUB" });
+        } else {
+          out.push(ins);
+        }
+      }
+      instrs = out;
+    }
+
     // --- Pass -1: instruction substitution / MBA (M28, M29) ---
     // Obscure WHICH operation runs. Each rewrite is value-identical for every
     // i32 under the VM's wrapping arithmetic, stack-neutral (consumes exactly the
@@ -285,6 +337,22 @@ function substRng(layoutSeed) {
   let s = ((layoutSeed >>> 0) ^ 0x1b873593) >>> 0;
   s = (s ^ (s >>> 15)) >>> 0;
   s = (Math.imul(s, 0x2c1b3c6d) >>> 0);
+  s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
+  return () => {
+    s = (s ^ (s << 13)) >>> 0;
+    s = (s ^ (s >>> 17)) >>> 0;
+    s = (s ^ (s << 5)) >>> 0;
+    return s >>> 0;
+  };
+}
+
+// Seeded PRNG for constant arithmetic-splitting (M30). A different avalanche of
+// the layout seed than substRng so the split decisions/addends are independent
+// of the op-substitution pattern. xorshift32, local to the assembler.
+function splitRng(layoutSeed) {
+  let s = ((layoutSeed >>> 0) ^ 0x6b43a9b5) >>> 0;
+  s = (s ^ (s >>> 13)) >>> 0;
+  s = (Math.imul(s, 0x85ebca6b) >>> 0);
   s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
   return () => {
     s = (s ^ (s << 13)) >>> 0;
