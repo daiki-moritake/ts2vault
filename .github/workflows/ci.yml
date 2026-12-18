@@ -92,6 +92,75 @@ jobs:
       - name: JS tests (compiler + plugin + runtime)
         run: npm run test:js
 
+  # Differential fuzzing (M31): generate thousands of random in-subset programs
+  # and assert the plain-reading reference interpreter and the real wasm VM
+  # agree tick-by-tick on state, traps and draws — on BOTH codegens, at every
+  # flattenChunk setting. This is the check that found the M16/M17/M19 semantic
+  # bugs; before M31 it only ran by hand. Now a fixed-size sweep runs per push,
+  # in parallel with `test` and `browser`.
+  #
+  # Seed window ROTATES per run (keyed off the run number) so successive pushes
+  # explore different regions of the generator's space, accumulating coverage
+  # over time rather than re-checking the same 2000 programs forever. A mismatch
+  # prints the exact seed to reproduce locally with `fuzz/run.mjs 1 <seed>`.
+  # FUZZ_MIN_OK is a shrink guard: fail if the generator stopped producing
+  # runnable programs (so the sweep would "pass" while covering nothing).
+  fuzz:
+    needs: gate
+    runs-on: [self-hosted, macOS, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # See the test job: self-hosted shim robustness.
+      - name: Ensure cargo on PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version || {
+            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
+            exit 1
+          }
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The fuzzer loads this artifact and runs the real VM against the
+      # reference, so build it before running.
+      - name: Build VM to wasm32
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      # ~2000 seeds (~7–8 min on this host). The start seed rotates by run so
+      # each push covers a fresh window; the window is large enough that runs
+      # overlap very little. FUZZ_MIN_OK=0.4 fails if under 40% of compared
+      # ticks complete (the slice floor is 0.5; 0.4 leaves headroom for the
+      # larger, more varied sweep while still catching a real generator shrink).
+      - name: Differential fuzz (2000 seeds, rotating window)
+        env:
+          FUZZ_COUNT: "2000"
+          FUZZ_START: "${{ github.run_number }}001"
+          FUZZ_MIN_OK: "0.4"
+        run: node packages/compiler/fuzz/run.mjs
+
   # Real-browser e2e: builds the demo and drives it in headless Chromium,
   # verifying the whole shipped path (plugin-emitted module + VM wasm
   # instantiated in-browser + canvas render loop + input-driven ticks), which

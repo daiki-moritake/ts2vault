@@ -61,6 +61,11 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > **M30 実装済み**（定数の算術分割: seed で選んだ即値 `PUSHI k` を `k1 op k2`（`k=k1^k2 / k1+k2 / k1-k2`）へ
 > 展開。interning 前に行うのでプールにも `k` が現れず、現れるのは意味を持たない `k1`・`k2` だけ。結合演算は
 > M28/M29 置換にも流れて層が重なる。コンパイラのみ・v6 のまま）。
+> **M31 実装済み**（堅牢性・品質保証: これまで手動実行だった差分ファジング（参照解釈器 ⇄ 実 wasm VM を
+> 全 tick 照合）を **CI の常設ジョブ**に（push ごと 2000 seed・seed 窓はラン番号でローテーションして
+> 累積カバレッジを稼ぐ）。あわせて**ビルドの決定性**（同一 source+seed → バイト完全一致）を保証、
+> **ファザーのシュリンク検知**（生成がエラー経路に到達し続けることを下限アサート）、
+> **全 trap 種が実際に発火する網羅テスト**を追加。VM・コンパイラの挙動変更なし・v6 のまま）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -658,6 +663,21 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       `[k]` だけであることを確認。ランタイム e2e で `0x0BADF00D`・INT_MIN/MAX・-1・0 等が多 layout_seed で正しく
       読み戻せることを実 VM で確認。差分ファジング（全即値が分割対象・ref==VM・両コード生成）2000 seed とブラウザ
       E2E も緑。全テスト（Rust 34・compiler 130・plugin 9・runtime e2e 79・browser e2e 9）緑
+- [x] M31: 堅牢性・品質保証（**VM・コンパイラの挙動変更なし**・v6 互換。テスト基盤と CI の強化のみ）— これまで
+      最強の検査だった差分ファジング（参照解釈器 ⇄ 実 wasm VM を tick ごとに state/trap/draw 照合・両コード生成・
+      全 `flattenChunk`）が**手動実行だけ**で、CI に乗っていなかった。push ごとに回らなければリグレッションは
+      私が手で回した時しか捕まらない。M31 で (1) **CI 常設ファジングジョブ**を追加（`test`/`browser` と並列・
+      1 push 2000 seed ≈ 7–8 分。`FUZZ_START` をラン番号由来にして seed 窓を**ローテーション**、毎 push で違う
+      領域を探索し累積カバレッジを稼ぐ。ミスマッチ時は再現 seed を表示＝`fuzz/run.mjs 1 <seed>` でローカル再現）。
+      (2) **ビルドの決定性テスト**（全 seed を固定すれば同一 source → **バイト完全一致**の module が出ることを保証。
+      かつ各 seed を 1 つ動かすと必ずバイトが変わる＝固定出力ではなく入力の関数であることも確認。再現ビルド・
+      キャッシュ・デバッグの土台）。(3) **ファザーのシュリンク検知**（`differential()` が観測した trap を種別集計し、
+      生成が `div-by-zero`/`bad-global` などエラー経路に到達し続けることを下限アサート＋CI では `FUZZ_MIN_OK` で
+      ok tick 比率の下限ゲート。生成が happy path だけに縮んでも「一致」で素通りする事故を防ぐ）。(4) **全 trap 種の
+      発火網羅**（`BadVersion`/`Truncated`/`StackOverflow`/`BadConst`/`BadJump`/`UnknownOpcode`/`BadFrame` は
+      分類テストに名前があるだけで「VM が実際にその trap を返す」テストがゼロだった。各 trap を確実に発火させる
+      最小の不正モジュール／コードを Rust テストで構築）。全テスト（Rust 42・compiler 132・plugin 9・runtime e2e 80・
+      browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
