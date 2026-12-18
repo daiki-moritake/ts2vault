@@ -336,6 +336,74 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
   assert.ok(intact >= 10, `expected many seeds to leave BXOR intact, got ${intact}/40`);
 });
 
+test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", () => {
+  // M32's assembler Pass -1 rewrites a seed-chosen subset of MUL into one of two
+  // i32-exact sign-cancellation identities (both keep one MUL; the negations
+  // cancel):
+  //   v0  a*b == (-a)*(-b)   ->  NEG SWAP NEG MUL
+  //   v1  a*b == -(a*(-b))   ->  NEG MUL NEG
+  // Our test stream's only NEG/SWAP come from this rewrite (two PUSHC + MUL),
+  // so a seed that substitutes shows a NEG and the exact variant window; a seed
+  // that leaves MUL intact shows a bare MUL with no adjacent NEG.
+  const V0 = ["NEG", "SWAP", "NEG", "MUL"];
+  const V1 = ["NEG", "MUL", "NEG"];
+  const names = Object.keys(OP);
+  const slotName = (slot) => names.find((n) => OP[n] === slot);
+  const operandBytes = {
+    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
+    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+  };
+  const decodeOps = (plaintext, layoutSeed) => {
+    const { phys } = deriveLayout(layoutSeed);
+    const byteToSlot = new Map();
+    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
+    const numConsts = plaintext[8] | (plaintext[9] << 8);
+    let pc = 18 + numConsts * 4;
+    const ops = [];
+    while (pc < plaintext.length) {
+      const slot = byteToSlot.get(plaintext[pc]);
+      const name = slotName(slot);
+      ops.push(name);
+      pc += 1 + (operandBytes[name] || 0);
+    }
+    return ops;
+  };
+  const hasWindow = (ops, want) => {
+    for (let k = 0; k + want.length <= ops.length; k++) {
+      if (want.every((w, j) => ops[k + j] === w)) return true;
+    }
+    return false;
+  };
+
+  let substituted = 0;
+  let intact = 0;
+  for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
+    const asm = new Assembler(1, layoutSeed);
+    const plaintext = asm.assemble([
+      { op: "PUSHI", i: 0x1234, noSplit: true },
+      { op: "PUSHI", i: 0x5678, noSplit: true },
+      { op: "MUL" },
+      { op: "STOREG", g: 0 },
+      { op: "HALT" },
+    ]);
+    const ops = decodeOps(plaintext, layoutSeed);
+    const substHere = ops.includes("NEG");
+    if (!substHere) {
+      intact++;
+      // A bare MUL with no negation around it.
+      assert.ok(ops.includes("MUL"), `seed ${layoutSeed}: expected the MUL to survive; got ${ops.join(" ")}`);
+      continue;
+    }
+    substituted++;
+    assert.ok(
+      hasWindow(ops, V0) || hasWindow(ops, V1),
+      `seed ${layoutSeed}: MUL negated but no v0/v1 window; got ${ops.join(" ")}`,
+    );
+  }
+  assert.ok(substituted >= 10, `expected many seeds to substitute MUL, got ${substituted}/40`);
+  assert.ok(intact >= 10, `expected many seeds to leave MUL intact, got ${intact}/40`);
+});
+
 test("M30: a seed-chosen constant is split into two addends + a combining op", async () => {
   const { constMaskSeedFrom, constWord } = await import("../src/crypto.js");
   // M30's assembler Pass -2 rewrites a seed-chosen `PUSHI k` into
