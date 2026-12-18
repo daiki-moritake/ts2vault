@@ -283,6 +283,47 @@ rAF ループと `useVault.tick` の `tick()` を try/catch で包み、VM trap 
 描画バックエンドは `createBackend` が WebGPU→WebGL→2D のフォールバックを
 `onBackendFallback({from,to,error})` で通知する。
 
+## 品質保証と CI（M31）
+
+難読化を層ごとに積み上げるほど、「意味は保ったまま形だけ変える」という不変条件が
+効いているかを機械的に確かめ続けることが実用品質の肝になる。M31 はその検査体制を
+本線に組み込んだ（VM・コンパイラの挙動は変えない）。
+
+**差分ファジングの CI 常設化。** 最強の検査は差分ファジング＝ランダムな in-subset
+プログラムを生成し、コンパイラと一切コードを共有しない参照解釈器（`fuzz/reference.js`）と
+実 wasm VM を tick ごとに state/trap/draw で照合する（両コード生成・全 `flattenChunk`、
+trap 後はホストの `recover` と同じく VM を作り直して継続）。M16/M17/M19 の意味論バグは
+全てこれが見つけた。ところが CI には小さな固定スライス（120 seed）しか乗っておらず、
+本格的な sweep は手動（`fuzz/run.mjs`）だけだった。M31 で push ごとに回る専用ジョブ
+（`test`/`browser` と並列・2000 seed ≈ 7–8 分）を追加。`FUZZ_START` を GitHub の
+ラン番号由来にして **seed 窓をローテーション**し、毎 push で生成空間の別領域を探索＝
+固定 2000 本を再検査し続けるのではなく累積カバレッジを稼ぐ。ミスマッチ時は再現 seed を
+出力するので `node fuzz/run.mjs 1 <seed>` でそのままローカル再現できる。
+
+**ビルドの決定性。** 全ての難読化層は seed 駆動でアンビエントな乱数を使わない。
+同一 source に同一 seed（at-rest `seed`・`layoutSeed`・`flattenSeed`・`flattenChunk`・
+`keyB`・`nonce`）を与えれば `compile()` は**バイト完全一致**の module を返す——これが
+再現ビルドの土台（出力のキャッシュキーが安定し、クラッシュは seed から再生でき、二つの
+ビルドの差分が実際の source/seed 変更だけを反映する）。コンパイラテストは、難読化の全層に
+触れるプログラム（MBA 対象の `^`/`+`/`-`、分割対象の定数、平坦化とデコイを生む分岐、
+ループ）を両コード生成でピン留め seed で 2 回コンパイルしバイト一致を確認し、かつ各 seed を
+1 つ動かすと必ずバイトが変わる＝固定出力ではなく入力の関数であることも確認する。
+
+**シュリンク検知。** ファザーが「一致」で素通りしても、生成が happy path だけに縮んで
+エラー経路を何も踏んでいなければ意味がない。`differential()` は観測した trap を種別集計して
+返すようにし（`trapCounts`）、ランタイム e2e のシュリンクガードが、固定窓で
+`div-by-zero`・`bad-global` が十分な回数発火し続けることを下限アサートする。CI の sweep
+でも `FUZZ_MIN_OK` で「比較 tick の過半が完走」する下限ゲートをかける。
+
+**全 trap 種の発火網羅。** `TRAP`/`classifyTrap` には全 trap 名の分類テストがあったが、
+`BadVersion`・`Truncated`・`StackOverflow`・`BadConst`・`BadJump`・`UnknownOpcode`・
+`BadFrame` は「VM が実際にその trap を返す」テストがゼロで、分類に名前があるだけだった。
+M31 で各 trap を確実に発火させる最小の不正モジュール／コードを Rust テストで構築する
+（例: version だけ書き換えても digest は version を含まないので通過し `BadVersion` に到達、
+空プールへの `PUSHC 0` で `BadConst`、レイアウト未割り当てバイトで `UnknownOpcode`、
+`STACK_CAP` を超える `DUP` ループで `StackOverflow`）。復帰可能な論理 trap（`div-by-zero`・
+`bad-global`・`step-limit`・`call-overflow`・`stack-underflow`）は既存テストが網羅済み。
+
 ## 配布（M24）
 
 `@ts2vault/vite` は plain VM wasm を**パッケージに同梱**して配る。pack 時に

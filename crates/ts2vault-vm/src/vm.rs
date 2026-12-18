@@ -1232,4 +1232,146 @@ mod tests {
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::CallOverflow);
     }
+
+    // --- M31: trap coverage ---
+    //
+    // Every Trap variant must have at least one test that proves the VM
+    // actually produces it. The recoverable logic traps are already covered
+    // elsewhere (div_by_zero_traps, over/swap_on_short_stack_underflows,
+    // runaway_recursion_traps_with_call_overflow, the runtime e2e suite for
+    // bad-global / step-limit / draw-overflow). The structural / corrupt-module
+    // traps below had NO firing test before M31 — only classifyTrap() knew
+    // their names. These construct the exact malformed module that triggers
+    // each one. `module_bytes` always writes a VALID digest, so a module that
+    // is byte-valid but semantically malformed reaches the intended runtime
+    // trap instead of failing the digest first.
+
+    #[test]
+    fn rejects_bad_version() {
+        // The digest covers buf[6..14] + body, NOT the version at buf[4..6], so
+        // bumping the version alone still passes the digest and must be caught
+        // by the explicit version check.
+        let mut buf = damage_module();
+        let bad = op::VERSION.wrapping_add(1).to_le_bytes();
+        buf[4] = bad[0];
+        buf[5] = bad[1];
+        assert_eq!(Module::parse(&buf).unwrap_err(), Trap::BadVersion);
+    }
+
+    #[test]
+    fn rejects_truncated_header() {
+        // Anything shorter than the 18-byte header can't even be read.
+        let buf = damage_module();
+        for short in [0usize, 4, 13, 17] {
+            assert_eq!(
+                Module::parse(&buf[..short]).unwrap_err(),
+                Trap::Truncated,
+                "a {short}-byte buffer is truncated"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_const_pool() {
+        // Header claims 3 consts (12 bytes) but the body is empty: the declared
+        // pool runs past the end of the buffer.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::Halt));
+        // Build a module whose header says num_consts = 3 but ships no const
+        // bytes, keeping the digest valid for that (malformed) shape.
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&1u16.to_le_bytes()); // num_globals
+        meta.extend_from_slice(&3u16.to_le_bytes()); // num_consts (a lie)
+        meta.extend_from_slice(&TEST_SEED.to_le_bytes());
+        let mut integrity = meta.clone();
+        integrity.extend_from_slice(&code);
+        let d = op::digest(TEST_SEED, &integrity);
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&op::MAGIC);
+        buf.extend_from_slice(&op::VERSION.to_le_bytes());
+        buf.extend_from_slice(&meta);
+        buf.extend_from_slice(&d.to_le_bytes());
+        buf.extend_from_slice(&code);
+        assert_eq!(Module::parse(&buf).unwrap_err(), Trap::Truncated);
+    }
+
+    #[test]
+    fn pushc_out_of_range_traps_bad_const() {
+        // PUSHC index 0 with an EMPTY const pool: the index is out of range.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushC));
+        emit_u16(&mut code, 0); // const index 0, but num_consts = 0
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::BadConst);
+    }
+
+    #[test]
+    fn jump_past_code_traps_bad_jump() {
+        // JMP to an address at/after the end of the code: out of range.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::Jmp));
+        emit_u16(&mut code, 0xFFFF); // far past any real code offset
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::BadJump);
+    }
+
+    #[test]
+    fn unassigned_byte_traps_unknown_opcode() {
+        // Find a physical byte that maps to NO logical op under this layout
+        // (256 bytes, only NUM_OPS are assigned), place it in the code stream,
+        // and it must decode to UnknownOpcode rather than run something.
+        let l = OpLayout::derive(TEST_SEED);
+        let unassigned = (0u16..=255)
+            .map(|v| v as u8)
+            .find(|&raw| l.decode(raw).is_none())
+            .expect("some byte is unassigned when NUM_OPS < 256");
+        let mut code = Vec::new();
+        code.push(unassigned);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::UnknownOpcode(unassigned));
+    }
+
+    #[test]
+    fn ret_without_a_frame_traps_bad_frame() {
+        // RET at the top level (tick entry has no call frame) must trap, not
+        // pop a non-existent frame. (This is the corrupt-module analogue of the
+        // M19 fix, which routes a source-level early `return;` to HALT instead.)
+        // RET first pops its return value, so push one — otherwise the empty
+        // stack would surface as StackUnderflow before the missing frame is
+        // even checked. With a value present, the *missing frame* is the fault.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 0); // a return value, so RET gets past its pop
+        code.push(b(&l, Op::Ret));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::BadFrame);
+    }
+
+    #[test]
+    fn deep_push_loop_traps_stack_overflow() {
+        // A tiny loop that DUPs forever pushes past STACK_CAP long before the
+        // step limit, trapping StackOverflow. Layout: PUSHI 1; L: DUP; JMP L.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1);
+        let loop_at = code.len();
+        code.push(b(&l, Op::Dup));
+        code.push(b(&l, Op::Jmp));
+        emit_u16(&mut code, loop_at as u16);
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackOverflow);
+    }
 }

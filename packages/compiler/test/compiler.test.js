@@ -1632,3 +1632,66 @@ test("compile with a nonce encrypts under the rotated key", async () => {
   xorInPlace(keySchedule3(seed, keyB, nonce + 1), wrong);
   assert.notDeepEqual([...wrong.slice(0, 4)], MAGIC, "wrong nonce must not decrypt");
 });
+
+// --- M31: build determinism ------------------------------------------------
+//
+// Every obfuscation layer is seeded, never ambient-random: given the same
+// source and the same seeds (at-rest `seed`, `layoutSeed`, `flattenSeed`,
+// `flattenChunk`, `keyB`, `nonce`), compile() must emit BYTE-FOR-BYTE identical
+// module bytes. This is what makes a build reproducible — a cache key over the
+// output is stable, a crash is replayable from its seeds, and a diff between
+// two builds reflects a real source/seed change, not run-to-run jitter. The
+// pieces were spot-checked before (same plaintext for a fixed layout), but the
+// FULL encrypted output had no determinism guarantee; M31 pins it.
+
+test("M31: identical source + seeds -> byte-identical module (both codegens, obfuscation-heavy)", () => {
+  // Programs that touch every seeded layer: MBA-eligible ops (^, +, -), a
+  // constant worth splitting (M30), branches worth flattening + decoys (M26),
+  // and a loop. Compiled straight-line and flattened.
+  const programs = [
+    DAMAGE,
+    INC,
+    `
+      let a: i32; let b: i32; let c: i32;
+      export function tick(): void {
+        a = (a ^ b) + 1013904223;
+        if (a > 0) { b = a - c; } else { b = c * 2; }
+        for (let i: i32 = 0; i < 8; i++) { c = (c + i) % 97; }
+      }
+    `,
+  ];
+  for (const src of programs) {
+    for (const flatten of [false, true]) {
+      const opts = {
+        seed: 0xabc12345,
+        layoutSeed: 0x0f0f55aa,
+        flattenSeed: 0x99,
+        flattenChunk: 3,
+        flatten,
+      };
+      const a = compile(src, opts);
+      const b = compile(src, opts);
+      assert.equal(a.seed, b.seed, "echoed at-rest seed is stable");
+      assert.equal(a.keyB, b.keyB, "split-key secret is stable");
+      assert.equal(a.layoutSeed, b.layoutSeed, "layout seed is stable");
+      assert.equal(a.flattenSeed, b.flattenSeed, "flatten seed is stable");
+      assert.equal(a.module.length, b.module.length, "module length is stable");
+      assert.deepEqual([...a.module], [...b.module], `byte-identical rebuild (flatten=${flatten})`);
+    }
+  }
+});
+
+test("M31: determinism is from the seeds, not fixed output — changing any one seed changes the bytes", () => {
+  const src = `
+    let a: i32; let b: i32;
+    export function tick(): void { a = (a ^ b) + 424242; if (a > 0) b = a - 1; }
+  `;
+  const base = { seed: 7, layoutSeed: 11, flattenSeed: 13, flattenChunk: 3 };
+  const ref = compile(src, base).module;
+  // Each seed, perturbed alone, must move the output — proof the determinism
+  // above is a function of the inputs, not an accidentally-constant result.
+  for (const key of ["seed", "layoutSeed", "flattenSeed"]) {
+    const other = compile(src, { ...base, [key]: base[key] + 1 }).module;
+    assert.notDeepEqual([...ref], [...other], `changing ${key} must change the module`);
+  }
+});

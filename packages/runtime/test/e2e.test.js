@@ -1653,6 +1653,49 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
   assert.ok(okTicks >= ticks * 0.5, `expected most compared ticks to complete, got ${okTicks}/${ticks} ok`);
 });
 
+// M31 shrink guard: the slice above proves the generator still produces runnable
+// programs (the "ok" floor). This one proves it still produces programs that
+// reach the ERROR paths — if a generator change quietly made every divisor
+// `| 1` and every subscript in-range, the differential check would keep passing
+// while silently covering nothing but the happy path. We require the two trap
+// kinds the differential path actually compares (div-by-zero and bad-global;
+// step-limit is "too long to compare", draw/call/stack overflows are covered by
+// the targeted Rust + e2e trap tests) to each fire across the fixed window.
+test("M31: the fuzz generator still exercises the trap paths (shrink guard)", async () => {
+  const SEEDS = 120;
+  const TICKS = 60;
+  /** @type {Record<string, number>} */
+  const trapTotals = Object.create(null);
+  let ran = 0;
+  for (let s = 1; s <= SEEDS; s++) {
+    const src = genProgram(s);
+    if (tsParseRejects(src)) continue;
+    try {
+      new Reference(src);
+    } catch {
+      continue;
+    }
+    for (const flatten of [true, false]) {
+      const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten, flattenChunk: 1 + (s % 6) });
+      const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
+      const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
+      assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
+      for (const [name, n] of Object.entries(r.trapCounts)) {
+        trapTotals[name] = (trapTotals[name] || 0) + n;
+      }
+      ran++;
+    }
+  }
+  assert.ok(ran >= 2 * 100, `expected most of ${SEEDS} seeds to run, got ${ran / 2}`);
+  // Each required trap kind must be hit a meaningful number of times, not just
+  // once (so a single lucky seed can't mask a shrink). The real counts on this
+  // window are in the thousands; 20 is a comfortable, stable floor.
+  for (const kind of ["div-by-zero", "bad-global"]) {
+    const n = trapTotals[kind] || 0;
+    assert.ok(n >= 20, `generator must keep exercising ${kind} (got ${n}); trap tally: ${JSON.stringify(trapTotals)}`);
+  }
+});
+
 test("M17: an element store's subscript is checked before a trapping value (both codegens)", async () => {
   // Regression for the M17 fix: `g[1][e] = 50 / c` with e out of range and
   // c = 0 must report the SUBSCRIPT's trap (bad-global), because TS evaluates
