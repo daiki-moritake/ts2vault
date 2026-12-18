@@ -132,6 +132,19 @@ export class Assembler {
     //     SUB        -> a (b - 2*(a&b))
     //     ADD        -> (a + b - 2*(a&b))  == a ^ b
     //   Exact for every i32 (BAND is bitwise; the adds/subs wrap like the VM).
+    //
+    // M32 — multiply via sign cancellation. A general `a*b` has no cheap
+    // MUL-free MBA (a mul-free exact rewrite needs bit-level decomposition — a
+    // bounded DFS over {ADD,SUB,NEG,BAND,BOR,BXOR,DUP,OVER,SWAP} finds none at
+    // reasonable depth), so instead we keep one MUL but negate operands so the
+    // opcode and its surroundings no longer read as a plain multiply; an analyst
+    // must prove the signs cancel. Both forms exact for every i32 (imul wraps,
+    // and -INT_MIN == INT_MIN wraps consistently, so (-a)*(-b) == a*b even
+    // there). Variant picked per occurrence from the same seed stream:
+    //     v0  a*b == (-a) * (-b)   ->  NEG SWAP NEG MUL
+    //       a b -> NEG a (-b) -> SWAP (-b) a -> NEG (-b) (-a) -> MUL (-a)*(-b)
+    //     v1  a*b == -( a * (-b) ) ->  NEG MUL NEG
+    //       a b -> NEG a (-b) -> MUL a*(-b) -> NEG -(a*(-b))
     {
       const r = substRng(this.layoutSeed);
       const out = [];
@@ -148,6 +161,19 @@ export class Assembler {
           out.push({ op: "ADD" });
           out.push({ op: "SUB" });
           out.push({ op: "ADD" });
+        } else if (ins.op === "MUL" && !ins.noSubst && (r() & 1) === 0) {
+          if ((r() & 1) === 0) {
+            // v0: (-a)*(-b)
+            out.push({ op: "NEG" });
+            out.push({ op: "SWAP" });
+            out.push({ op: "NEG" });
+            out.push({ op: "MUL" });
+          } else {
+            // v1: -(a*(-b))
+            out.push({ op: "NEG" });
+            out.push({ op: "MUL" });
+            out.push({ op: "NEG" });
+          }
         } else {
           out.push(ins);
         }

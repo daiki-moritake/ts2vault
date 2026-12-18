@@ -66,6 +66,10 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > 累積カバレッジを稼ぐ）。あわせて**ビルドの決定性**（同一 source+seed → バイト完全一致）を保証、
 > **ファザーのシュリンク検知**（生成がエラー経路に到達し続けることを下限アサート）、
 > **全 trap 種が実際に発火する網羅テスト**を追加。VM・コンパイラの挙動変更なし・v6 のまま）。
+> **M32 実装済み**（乗算 MBA: seed で選んだ `*` を符号打ち消しの i32 完全等価な系列へ書き換え。
+> `a*b == (-a)*(-b)`（`NEG SWAP NEG MUL`）または `a*b == -(a*(-b))`（`NEG MUL NEG`）。乗算は MUL なしの
+> 安価な MBA が存在しない（ビット単位分解が必要）ため MUL は 1 個残し、符号で演算の形を隠す。
+> コンパイラのみ・v6 のまま）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -678,6 +682,19 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       分類テストに名前があるだけで「VM が実際にその trap を返す」テストがゼロだった。各 trap を確実に発火させる
       最小の不正モジュール／コードを Rust テストで構築）。全テスト（Rust 42・compiler 132・plugin 9・runtime e2e 80・
       browser e2e 9）緑
+- [x] M32: 乗算の MBA（**コンパイラのみ**・VM/オペコード/VERSION 変更なし・v6 互換）— 命令置換（M28 加減算・
+      M29 XOR）を乗算へ拡張。ただし一般の `a*b` には**安価な MUL なし MBA が存在しない**（厳密に加減算・ビット演算
+      だけで表すとビット単位分解になり命令数が爆発する。`{ADD,SUB,NEG,BAND,BOR,BXOR,DUP,OVER,SWAP}` 上の深さ有界
+      DFS でも厳密な MUL なし列は見つからない）。そこで MUL は 1 個残し、**符号の打ち消し**で演算の形だけを隠す。
+      アセンブル段 Pass -1（M28/M29 と同じパス）で seed（`substRng`・確率 1/2）が選んだ `MUL` を 2 変種のいずれかへ:
+      `v0: a*b == (-a)*(-b)` → `NEG SWAP NEG MUL`、`v1: a*b == -(a*(-b))` → `NEG MUL NEG`。どちらも全 i32 で厳密
+      （`imul` は wrapping、`-INT_MIN==INT_MIN` も一貫して wrap するので `(-a)*(-b)==a*b` は INT_MIN でも成立）。
+      従来同様スタック中立・位置的（オペランドは既にスタック上）なので平坦化・デコイ・M27 interning・M30 分割と
+      層が重なり、`noSubst` で個別除外も可能。**検証**: コンパイラテストで `MUL` のストリームを多 layout_seed で
+      アセンブルし、物理バイトを各 seed のレイアウトで逆引きして、置換した seed では v0/v1 のどちらかの窓が現れ、
+      置換しない seed では素の MUL が残る（確率 1/2）ことを確認。ランタイム e2e で `a*b+b*c-a*c` を多 layout_seed
+      × 境界入力（INT_MIN/MAX・46341²・-1 等）で実 VM == `Math.imul` を確認。差分ファジング（`*`/`*=` を生成・
+      ref==VM・両コード生成）も緑。全テスト（Rust 42・compiler 133・plugin 9・runtime e2e 81・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

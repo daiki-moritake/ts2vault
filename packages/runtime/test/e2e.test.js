@@ -509,6 +509,42 @@ test("M29: XOR MBA substitution preserves i32 results (many layout seeds)", asyn
   }
 });
 
+test("M32: MUL MBA substitution preserves i32 results (many layout seeds)", async () => {
+  // M32 rewrites a seed-chosen subset of MUL into a sign-cancelling identity
+  //   a*b == (-a)*(-b)   or   a*b == -(a*(-b))
+  // (compiler-only, v6 unchanged). It must be exact for every i32 — including
+  // INT_MIN, where -INT_MIN wraps back to INT_MIN but the products still agree
+  // under Math.imul. We exercise several multiplies in one tick so a multi-op
+  // stream gets substituted, and compare the real VM to JS Math.imul.
+  const src = `
+    let a: i32; let b: i32; let c: i32; let w: i32;
+    export function tick(): void {
+      w = a * b + b * c - a * c;
+    }
+  `;
+  const ref = (a, b, c) => (Math.imul(a, b) + Math.imul(b, c) - Math.imul(a, c)) | 0;
+  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const inputs = [
+    [0, 0, 0], [1, 2, 3], [-3, 7, -11], [INT_MAX, 1, -1], [INT_MIN, -1, 1],
+    [INT_MIN, INT_MIN, INT_MIN], [INT_MAX, INT_MAX, 2], [46341, -46341, 46340],
+    [123456, -654321, 42], [65536, 65536, -65536], [-1, -1, -1],
+  ];
+  for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000]) {
+    const built = compile(src, { seed: 1, layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    for (const [a, b, c] of inputs) {
+      m.set("a", a).set("b", b).set("c", c);
+      assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}`);
+      assert.equal(
+        m.get("w") | 0,
+        ref(a, b, c),
+        `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}: MUL MBA must match i32 arithmetic`
+      );
+    }
+  }
+});
+
 test("M30: constant arithmetic-splitting preserves literal values (many layout seeds)", async () => {
   // M30 rewrites a seed-chosen subset of immediates into two addends + a
   // combining op (k == k1^k2 / k1+k2 / k1-k2). Whatever subset a given
