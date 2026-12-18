@@ -32,7 +32,11 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *   `flatten` defaults to true. `flattenChunk` (M21) is the most statements
  *   the flattener merges into one block (an integer >= 1, default 3); smaller
  *   means more, shorter dispatcher arms (1 = one statement per block, the
- *   pre-M21 shape) at a higher step cost per tick.
+ *   pre-M21 shape) at a higher step cost per tick. `weave` (M33) defaults to
+ *   true: it threads inert, net-zero dummy-op snippets through the stream so a
+ *   disassembly no longer reads as all-live code. `weaveRate` (in (0,1), default
+ *   DEFAULT_WEAVE_RATE) tunes how often; higher means more obfuscation at a
+ *   higher per-tick step cost (multiplied inside hot loops).
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, keyB: number, nonce: number, globals: string[],
  *            globalIndex: Map<string,number>, plaintextSize: number }}
@@ -56,7 +60,10 @@ export function compile(source, opts = {}) {
       ? generate(program)
       : flatten(program, flattenSeed, opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {});
 
-  const asm = new Assembler(program.globals.length, layoutSeed);
+  const asmOpts = {};
+  if (opts.weave !== undefined) asmOpts.weave = opts.weave;
+  if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
+  const asm = new Assembler(program.globals.length, layoutSeed, asmOpts);
   const plaintext = asm.assemble(instrs);
   const plaintextSize = plaintext.length;
 
