@@ -2472,3 +2472,97 @@ test("M23: a recoverable trap really recovers — a fresh instance from the same
   assert.equal(good.ticks, 1);
   assert.equal(good.trapCount, 0);
 });
+
+// --- M36: runtime-trap source maps (pc -> {line, col}) --------------------
+//
+// The compiler emits a pc->source table (compile().srcMap). When it is handed
+// to VaultModule.create(), a trap's faulting pc (read from the VM's `j()`
+// export) resolves to the `.ts2` position that was executing. These assert the
+// end-to-end path through the REAL wasm VM, plus the pure resolver semantics.
+
+test("M36: a div-by-zero trap resolves to its .ts2 source line via j() + srcMap", async () => {
+  // Division on line 5 (line 1 is the leading newline of the template).
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      a = a / b;
+    }
+  `;
+  const { module, seed, globalIndex, srcMap } = compile(src, { seed: 0x3131 });
+  assert.ok(srcMap.length > 0, "compile() must emit a srcMap");
+
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex, 0, srcMap);
+
+  // Before any trap: nothing resolved.
+  assert.equal(m.lastTrapPc, -1, "no faulting pc before a trap");
+  assert.equal(m.lastTrapPos, null, "no position before a trap");
+  assert.equal(m.lastTrapLine, -1, "no line before a trap");
+
+  m.set("a", 10).set("b", 0);
+  assert.equal(m.tick(), "div-by-zero", "b=0 traps");
+
+  assert.ok(m.lastTrapPc >= 0, "the faulting pc was captured from j()");
+  assert.ok(m.lastTrapPos, "the pc mapped to a source position");
+  assert.equal(m.lastTrapLine, 5, "the division is on line 5");
+  assert.ok(m.lastTrapPos.col >= 1, "column is 1-based");
+});
+
+test("M36: without a srcMap, a trap still captures the pc but resolves no position", async () => {
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void { a = a / b; }
+  `;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  // No srcMap passed (legacy 5-arg call) — the pc is still read from j().
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  m.set("a", 1).set("b", 0);
+  assert.equal(m.tick(), "div-by-zero");
+  assert.ok(m.lastTrapPc >= 0, "pc captured even with no table");
+  assert.equal(m.lastTrapPos, null, "no table => no position");
+  assert.equal(m.lastTrapLine, -1, "no table => line -1");
+});
+
+test("M36: resolveSrc() is an upper-bound search over the pc table", async () => {
+  // Build a module just to get a VaultModule instance; the resolver is pure and
+  // uses the table handed to create(), not the VM.
+  const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  const table = [
+    { pc: 0, line: 2, col: 1 },
+    { pc: 4, line: 3, col: 5 },
+    { pc: 9, line: 7, col: 2 },
+  ];
+  const m = VaultModule.create(vm, module, seed, globalIndex, 0, table);
+
+  assert.equal(m.resolveSrc(-1), null, "negative pc resolves to nothing");
+  assert.deepEqual(m.resolveSrc(0), { line: 2, col: 1 }, "exact first entry");
+  assert.deepEqual(m.resolveSrc(3), { line: 2, col: 1 }, "between entries takes the lower span");
+  assert.deepEqual(m.resolveSrc(4), { line: 3, col: 5 }, "exact middle entry");
+  assert.deepEqual(m.resolveSrc(8), { line: 3, col: 5 }, "just below the next entry");
+  assert.deepEqual(m.resolveSrc(9), { line: 7, col: 2 }, "exact last entry");
+  assert.deepEqual(m.resolveSrc(999), { line: 7, col: 2 }, "past the end takes the last span");
+});
+
+test("M36: an out-of-range array write (bad-global) maps to its source line", async () => {
+  // A dynamic subscript past the array bounds traps bad-global; it should map to
+  // the assignment's line. The store is on line 5.
+  const src = `
+    let data: i32[4];
+    let idx: i32;
+    export function tick(): void {
+      data[idx] = 7;
+    }
+  `;
+  const { module, seed, globalIndex, srcMap } = compile(src, { seed: 0x42, flatten: false });
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex, 0, srcMap);
+  m.set("idx", 99); // way out of [0,4)
+  assert.equal(m.tick(), "bad-global", "out-of-range subscript traps");
+  assert.ok(m.lastTrapPos, "bad-global resolved a position");
+  assert.equal(m.lastTrapLine, 5, "the store is on line 5");
+});

@@ -66,6 +66,7 @@ export function useVault(logic, extra) {
     module,
     seed,
     globalIndex,
+    srcMap,
     initial,
     nonce = 0,
     onTrap,
@@ -104,13 +105,13 @@ export function useVault(logic, extra) {
   // module was encrypted with (0 by default).
   const instantiate = useCallback(
     (init) => {
-      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce);
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce, srcMap);
       if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
       modRef.current = m;
       setState(readState(m, globalIndex));
       return m;
     },
-    [module, seed, globalIndex, nonce],
+    [module, seed, globalIndex, nonce, srcMap],
   );
 
   useEffect(() => {
@@ -164,7 +165,7 @@ export function useVault(logic, extra) {
       s.ticks++;
     } else {
       s.traps++;
-      s.lastTrap = classifyTrap(result);
+      s.lastTrap = withSrc(classifyTrap(result), m);
       setTrap(result);
       cbRef.current.onTrap?.(s.lastTrap);
     }
@@ -208,6 +209,20 @@ function readState(m, globalIndex) {
   return obj;
 }
 
+// M36: enrich a classified trap with the `.ts2` source position the module
+// resolved for the faulting pc, so onTrap/getStats can show WHERE a tick failed.
+// classifyTrap() returns a frozen record; this returns a new object that adds
+// `pc` (the faulting VM code offset, or -1) and, when the build shipped a
+// pc→source table that mapped it, `line`/`col` (1-based) and `src`
+// (`{line, col}`). Fields are absent — never null — when nothing mapped, so
+// existing `onTrap` consumers that ignore them are unaffected.
+function withSrc(info, m) {
+  const pos = m && m.lastTrapPos;
+  const pc = m ? m.lastTrapPc : -1;
+  if (!pos) return { ...info, pc };
+  return { ...info, pc, line: pos.line, col: pos.col, src: { line: pos.line, col: pos.col } };
+}
+
 /**
  * Canvas-driven variant: React is reduced to a container that mounts one
  * <canvas>. A requestAnimationFrame loop ticks the VM and paints its emitted
@@ -242,6 +257,7 @@ export function useVaultCanvas(logic, extra) {
     module,
     seed,
     globalIndex,
+    srcMap,
     width,
     height,
     initial,
@@ -318,7 +334,7 @@ export function useVaultCanvas(logic, extra) {
       // frame produced (leave the canvas as-is) and wait for recover().
       rafRef.current = 0;
       s.traps++;
-      s.lastTrap = classifyTrap(r);
+      s.lastTrap = withSrc(classifyTrap(r), m);
       setTrap(r);
       cbRef.current.onTrap?.(s.lastTrap);
     }
@@ -326,12 +342,12 @@ export function useVaultCanvas(logic, extra) {
 
   const instantiate = useCallback(
     (init) => {
-      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce);
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce, srcMap);
       if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
       modRef.current = m;
       return m;
     },
-    [module, seed, globalIndex, nonce],
+    [module, seed, globalIndex, nonce, srcMap],
   );
 
   useEffect(() => {

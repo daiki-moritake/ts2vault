@@ -188,6 +188,7 @@ export class VaultModule {
   #statePtr;
   #numGlobals;
   #globalIndex; // Map<string, number> | null
+  #srcMap; // sorted-by-pc Array<{pc, line, col}> | null (M36)
 
   /** Count of successful ("ok") ticks run through this module (M23). */
   ticks = 0;
@@ -195,13 +196,65 @@ export class VaultModule {
   trapCount = 0;
   /** The most recent non-"ok" trap name, or null (M23). */
   lastTrap = null;
+  /**
+   * M36: diagnostics for the most recent trap. `lastTrapPc` is the VM code
+   * offset of the faulting instruction (from the wasm `j()` export), or -1 when
+   * no trap has occurred / the VM reports none. `lastTrapPos` is that pc mapped
+   * back to a `.ts2` source position `{ line, col }` (1-based) via the build's
+   * pc→source table, or null when no table was supplied or the pc can't be
+   * mapped. Both are set on every non-"ok" tick and never throw.
+   */
+  lastTrapPc = -1;
+  /** @type {{ line: number, col: number } | null} */
+  lastTrapPos = null;
 
-  constructor(exports, memory, statePtr, numGlobals, globalIndex) {
+  constructor(exports, memory, statePtr, numGlobals, globalIndex, srcMap) {
     this.#exports = exports;
     this.#memory = memory;
     this.#statePtr = statePtr;
     this.#numGlobals = numGlobals;
     this.#globalIndex = globalIndex || null;
+    // M36: keep the pc→source table sorted by pc so a trap pc resolves with an
+    // upper-bound binary search. compile() already emits it ascending and
+    // deduped, but copy+sort defensively so a hand-built table still works.
+    this.#srcMap =
+      Array.isArray(srcMap) && srcMap.length > 0
+        ? srcMap.slice().sort((a, b) => a.pc - b.pc)
+        : null;
+  }
+
+  /** The 1-based `.ts2` source line of the most recent trap, or -1 (M36). */
+  get lastTrapLine() {
+    return this.lastTrapPos ? this.lastTrapPos.line : -1;
+  }
+
+  /**
+   * M36: map a VM code offset to its `.ts2` source position using the pc→source
+   * table. Returns the entry with the greatest `pc` that is ≤ the queried pc
+   * (an "upper bound" search: an instruction's bytes all belong to the span its
+   * first byte opened), or null when there is no table, the pc is negative, or
+   * it falls before the first entry. Pure — does not touch VM state.
+   * @param {number} pc
+   * @returns {{ line: number, col: number } | null}
+   */
+  resolveSrc(pc) {
+    const sm = this.#srcMap;
+    if (!sm || pc < 0) return null;
+    // Largest index whose entry.pc <= pc.
+    let lo = 0;
+    let hi = sm.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (sm[mid].pc <= pc) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (found < 0) return null;
+    return { line: sm[found].line, col: sm[found].col };
   }
 
   /**
@@ -210,8 +263,12 @@ export class VaultModule {
    * @param {Uint8Array} encryptedModule
    * @param {number} seed  the compiler's per-build seed (unsigned 32-bit)
    * @param {Map<string,number>} [globalIndex]  name->slot map (JS side only)
+   * @param {number} [nonce]  per-session key rotation (M12)
+   * @param {Array<{pc:number,line:number,col:number}>} [srcMap]  M36 pc→source
+   *   table from compile() (JS side only; never crosses into wasm). When given,
+   *   a trap's `lastTrapPc` resolves to `lastTrapPos`/`lastTrapLine`.
    */
-  static create(vm, encryptedModule, seed, globalIndex, nonce = 0) {
+  static create(vm, encryptedModule, seed, globalIndex, nonce = 0, srcMap = null) {
     const { exports, memory } = vm;
     const len = encryptedModule.length;
 
@@ -228,7 +285,7 @@ export class VaultModule {
       throw new Error("ts2vault: module failed to load (bad bytes or seed?)");
     }
     const numGlobals = exports.e();
-    return new VaultModule(exports, memory, statePtr, numGlobals, globalIndex);
+    return new VaultModule(exports, memory, statePtr, numGlobals, globalIndex, srcMap);
   }
 
   get numGlobals() {
@@ -309,6 +366,20 @@ export class VaultModule {
     } else {
       this.trapCount++;
       this.lastTrap = name;
+      // M36: capture the faulting instruction's pc and map it to a .ts2 source
+      // position. `j()` is an additive VM export; guard its presence so this
+      // runtime still works against a VM built before M36 (then pc stays -1 and
+      // no position is resolved). Reading j() is diagnostic — it doesn't change
+      // VM state — and a thrown error here must never mask the trap, so it is
+      // best-effort.
+      let pc = -1;
+      try {
+        if (typeof this.#exports.j === "function") pc = this.#exports.j() | 0;
+      } catch {
+        pc = -1;
+      }
+      this.lastTrapPc = pc;
+      this.lastTrapPos = this.resolveSrc(pc);
     }
     return name;
   }
