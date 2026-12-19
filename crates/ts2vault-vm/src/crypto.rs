@@ -154,12 +154,21 @@ mod tests {
     #[test]
     fn nonce_zero_is_identity_and_nonzero_rotates() {
         // nonce 0 == plain split-key schedule (backward compatible).
-        assert_eq!(key_schedule3(0x1234, 0x5678, 0), key_schedule(0x1234, 0x5678));
+        assert_eq!(
+            key_schedule3(0x1234, 0x5678, 0),
+            key_schedule(0x1234, 0x5678)
+        );
         assert_eq!(mix_nonce(0), 0);
         // A nonzero nonce changes the effective key.
-        assert_ne!(key_schedule3(0x1234, 0x5678, 1), key_schedule(0x1234, 0x5678));
+        assert_ne!(
+            key_schedule3(0x1234, 0x5678, 1),
+            key_schedule(0x1234, 0x5678)
+        );
         // Different nonces give different keys (so a session can't replay).
-        assert_ne!(key_schedule3(0x1234, 0x5678, 1), key_schedule3(0x1234, 0x5678, 2));
+        assert_ne!(
+            key_schedule3(0x1234, 0x5678, 1),
+            key_schedule3(0x1234, 0x5678, 2)
+        );
         // Deterministic.
         assert_eq!(key_schedule3(1, 2, 3), key_schedule3(1, 2, 3));
     }

@@ -34,6 +34,61 @@ jobs:
       - name: Trusted trigger
         run: echo "event=${{ github.event_name }} — trusted, running on self-hosted"
 
+  # Lint gate: ESLint (correctness rules, zero warnings) on the JS packages, and
+  # rustfmt --check + clippy -D warnings on the shipped wasm VM. Style/formatting
+  # of JS is NOT enforced here (a separate Prettier pass owns that); this job is
+  # about catching real defects — bad React hook deps, undeclared/unused vars,
+  # and clippy lints on the untrusted-bytecode VM — not whitespace. clippy is
+  # scoped to the wasm32 target (the artifact that ships) so the hand-rolled
+  # byte-building style in the Rust test module isn't disturbed. Runs in parallel
+  # with test/fuzz/browser; shares the gate so a fork PR never runs here.
+  lint:
+    needs: gate
+    runs-on: [self-hosted, macOS, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+
+      # See the test job: self-hosted shim robustness.
+      - name: Ensure cargo on PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version || {
+            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
+            exit 1
+          }
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      - name: ESLint (JS, zero warnings)
+        run: npm run lint:js
+
+      - name: rustfmt --check
+        run: npm run lint:rs:fmt
+
+      - name: clippy -D warnings (wasm32)
+        run: npm run lint:rs:clippy
+
   test:
     needs: gate
     runs-on: [self-hosted, macOS, ARM64]

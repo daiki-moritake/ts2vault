@@ -78,6 +78,11 @@ pub enum Op {
 pub const NUM_OPS: usize = 40;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
+// rustfmt::skip keeps this as a hand-aligned table (opcodes grouped by role,
+// one row per group) — it mirrors the `canonical` handler table in vm.rs and
+// the JS opcode list; the grouping is the documentation, so don't let rustfmt
+// explode it to one-per-line.
+#[rustfmt::skip]
 pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Halt, Op::PushC, Op::PushI, Op::LoadG, Op::StoreG, Op::Dup, Op::Drop,
     Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Neg, Op::Min, Op::Max,
@@ -197,7 +202,11 @@ impl OpLayout {
             dispatch[slot as usize] = pos as u8;
         }
 
-        OpLayout { phys, logical, dispatch }
+        OpLayout {
+            phys,
+            logical,
+            dispatch,
+        }
     }
 
     /// Physical byte -> logical Op, or None if this byte is not a valid opcode

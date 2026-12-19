@@ -1,0 +1,9 @@
+# rustfmt configuration for the ts2vault VM crate.
+#
+# We use stock rustfmt defaults (edition carried from Cargo.toml) so the style
+# is exactly what `cargo fmt` produces with no surprises. A couple of
+# hand-aligned opcode tables opt out locally with `#[rustfmt::skip]` (see
+# `op::LOGICAL` in opcodes.rs and the `canonical` handler table in vm.rs); those
+# tables are laid out to mirror each other row-for-row and the grouping is the
+# documentation, so rustfmt must not explode them to one entry per line.
+edition = "2021"
