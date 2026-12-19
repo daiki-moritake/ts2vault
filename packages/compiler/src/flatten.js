@@ -25,7 +25,15 @@
 //     short, so recovering the order still means following the state machine;
 //     `chunk: 1` keeps one statement per block (the pre-M21 shape).
 
-import { emitExpr, emitLinearStmt, functionTable, resolveCalls, fnLabel, resolveLoop, peephole } from "./codegen.js";
+import {
+  emitExpr,
+  emitLinearStmt,
+  functionTable,
+  resolveCalls,
+  fnLabel,
+  resolveLoop,
+  peephole,
+} from "./codegen.js";
 
 // Default max statements per merged block (M21); see mergeChains.
 export const DEFAULT_CHUNK = 3;
@@ -45,7 +53,8 @@ export const DEFAULT_CHUNK = 3;
  * @returns {Array} instruction list for the assembler
  */
 export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
-  if (!Number.isInteger(chunk) || chunk < 1) throw new Error(`flattenChunk must be an integer >= 1, got ${chunk}`);
+  if (!Number.isInteger(chunk) || chunk < 1)
+    throw new Error(`flattenChunk must be an integer >= 1, got ${chunk}`);
   const rng = xorshift(seed >>> 0);
   const fnTable = functionTable(program);
   const instrs = [];
@@ -81,7 +90,13 @@ export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
 // Flatten one statement list into `instrs` as a self-contained dispatcher loop.
 // `retOnFallthrough`: when true, an unmatched dispatcher state returns 0 (for a
 // function body); when false, it HALTs (for the tick entry).
-function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocals = 0, chunk = DEFAULT_CHUNK }) {
+function flattenBody(
+  stmts,
+  instrs,
+  rng,
+  fresh,
+  { retOnFallthrough, reserveLocals = 0, chunk = DEFAULT_CHUNK },
+) {
   const blocks = []; // { index, id, code, term }
 
   function newBlock() {
@@ -217,7 +232,7 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
   // Scrambled ids, independent per body.
   const idSpace = shuffle(
     Array.from({ length: live.length }, (_, i) => i),
-    rng
+    rng,
   );
   for (let i = 0; i < live.length; i++) live[i].id = idSpace[i];
 
@@ -383,7 +398,8 @@ function flattenBody(stmts, instrs, rng, fresh, { retOnFallthrough, reserveLocal
 // more than one place stay separate blocks. chunk 1 merges nothing.
 function mergeChains(blocks, entry, chunk, rng) {
   if (chunk <= 1) return;
-  const succ = (t) => (t.kind === "goto" ? [t.target] : t.kind === "branch" ? [t.nonzero, t.zero] : []);
+  const succ = (t) =>
+    t.kind === "goto" ? [t.target] : t.kind === "branch" ? [t.nonzero, t.zero] : [];
   const preds = new Array(blocks.length).fill(0);
   preds[entry]++;
   for (const b of blocks) for (const s of succ(b.term)) preds[s]++;
@@ -452,24 +468,19 @@ function makeDecoys(realCount, realIds, rng) {
   const snippets = [
     // push a, push b, ADD, DROP  -> net 0
     (r) => [
-      { op: "PUSHI", i: (r() | 0) },
-      { op: "PUSHI", i: (r() | 0) },
+      { op: "PUSHI", i: r() | 0 },
+      { op: "PUSHI", i: r() | 0 },
       { op: "ADD" },
       { op: "DROP" },
     ],
     // push a, DUP, MUL, DROP -> net 0
-    (r) => [
-      { op: "PUSHI", i: (r() % 4096 | 0) },
-      { op: "DUP" },
-      { op: "MUL" },
-      { op: "DROP" },
-    ],
+    (r) => [{ op: "PUSHI", i: r() % 4096 | 0 }, { op: "DUP" }, { op: "MUL" }, { op: "DROP" }],
     // push a, push b, XOR, push c, OR, DROP -> net 0
     (r) => [
-      { op: "PUSHI", i: (r() | 0) },
-      { op: "PUSHI", i: (r() | 0) },
+      { op: "PUSHI", i: r() | 0 },
+      { op: "PUSHI", i: r() | 0 },
       { op: "BXOR" },
-      { op: "PUSHI", i: (r() | 0) },
+      { op: "PUSHI", i: r() | 0 },
       { op: "BOR" },
       { op: "DROP" },
     ],

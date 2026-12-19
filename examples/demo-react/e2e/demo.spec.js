@@ -20,7 +20,9 @@ async function canvasStats(page) {
     // Background is the clear() color (dark navy). Count pixels that differ
     // from it enough to be "content" (bricks, paddle, ball, HUD).
     for (let i = 0; i < data.length; i += 4) {
-      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const r = data[i],
+        g = data[i + 1],
+        b = data[i + 2];
       if (r > 40 || g > 60 || b > 90) nonBg++;
     }
     return { url: scratch.toDataURL(), nonBg, total: width * height };
@@ -117,7 +119,10 @@ test("Space bar serves the ball too", async ({ page }) => {
   await page.waitForTimeout(400);
   const before = await canvasStats(page);
 
-  await page.locator("canvas").focus().catch(() => {});
+  await page
+    .locator("canvas")
+    .focus()
+    .catch(() => {});
   await page.keyboard.press("Space");
   await page.waitForTimeout(200);
 
@@ -133,7 +138,9 @@ async function vaultStats(page) {
   return page.evaluate(() => (window.__ts2vaultStats ? window.__ts2vaultStats() : null));
 }
 
-test("M23: the observability stats report ticks and a live fps (no per-frame re-render)", async ({ page }) => {
+test("M23: the observability stats report ticks and a live fps (no per-frame re-render)", async ({
+  page,
+}) => {
   await page.goto("/");
   await page.waitForTimeout(600); // let the rAF loop run
 
@@ -147,7 +154,9 @@ test("M23: the observability stats report ticks and a live fps (no per-frame re-
   expect(s.lastTrap).toBeNull();
 });
 
-test("M23: the renderer fallback is reported when the preferred backend is unavailable", async ({ page }) => {
+test("M23: the renderer fallback is reported when the preferred backend is unavailable", async ({
+  page,
+}) => {
   await page.goto("/"); // auto backend
   await page.waitForTimeout(400);
 

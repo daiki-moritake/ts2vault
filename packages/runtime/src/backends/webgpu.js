@@ -81,11 +81,7 @@ export class WebGPUBackend {
       size: 8 * 4,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     });
-    device.queue.writeBuffer(
-      this.quad,
-      0,
-      new Float32Array([0, 0, 1, 0, 0, 1, 1, 1])
-    );
+    device.queue.writeBuffer(this.quad, 0, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]));
 
     this.uniform = device.createBuffer({
       size: 16, // vec2f + padding
@@ -158,11 +154,7 @@ export class WebGPUBackend {
       format: this.format,
       alphaMode: "premultiplied",
     });
-    this.device.queue.writeBuffer(
-      this.uniform,
-      0,
-      new Float32Array([this.w, this.h])
-    );
+    this.device.queue.writeBuffer(this.uniform, 0, new Float32Array([this.w, this.h]));
   }
 
   _ensureCapacity(count) {
@@ -204,8 +196,14 @@ export class WebGPUBackend {
         const r = rects[i];
         const c = unpackColor(r.color);
         const o = i * 8;
-        s[o] = r.x; s[o + 1] = r.y; s[o + 2] = r.w; s[o + 3] = r.h;
-        s[o + 4] = c.r; s[o + 5] = c.g; s[o + 6] = c.b; s[o + 7] = c.a;
+        s[o] = r.x;
+        s[o + 1] = r.y;
+        s[o + 2] = r.w;
+        s[o + 3] = r.h;
+        s[o + 4] = c.r;
+        s[o + 5] = c.g;
+        s[o + 6] = c.b;
+        s[o + 7] = c.a;
       }
       device.queue.writeBuffer(this.inst, 0, s, 0, n * 8);
 

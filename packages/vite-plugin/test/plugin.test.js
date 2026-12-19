@@ -17,11 +17,10 @@ const SRC = `
 
 // The crate build output the plugin ships by default. These tests need a real
 // wasm file to exist; point every plugin at the committed crate build path.
-const WASM =
-  new URL(
-    "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
-    import.meta.url
-  ).pathname;
+const WASM = new URL(
+  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
+  import.meta.url,
+).pathname;
 
 async function withTmp(fn) {
   const dir = await mkdtemp(join(tmpdir(), "ts2vault-plugin-"));
@@ -35,7 +34,12 @@ async function withTmp(fn) {
 // Drive a plugin through configResolved(build) + load() for one source file.
 async function compileVia(plugin, srcPath) {
   plugin.configResolved({ root: process.cwd(), command: "build" });
-  const ctx = { emitFile: () => "REF", error: (m) => { throw new Error(m); } };
+  const ctx = {
+    emitFile: () => "REF",
+    error: (m) => {
+      throw new Error(m);
+    },
+  };
   await plugin.buildStart.call(ctx);
   return plugin.load.call(ctx, srcPath + "?import&vault");
 }
@@ -63,12 +67,15 @@ test("M35: a .ts2 compile error surfaces as a structured Vite error (id/loc/fram
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     // `atk` is never declared -> "unknown variable 'atk'" at a known line/col.
-    await writeFile(src, `
+    await writeFile(
+      src,
+      `
       let hp: i32;
       export function tick(): void {
         hp = max(hp - atk, 0);
       }
-    `);
+    `,
+    );
     const plugin = ts2vault({ wasmPath: WASM });
     plugin.configResolved({ root: process.cwd(), command: "serve" });
     const ctx = {
@@ -93,7 +100,10 @@ test("M35: a .ts2 compile error surfaces as a structured Vite error (id/loc/fram
     assert.equal(thrown.loc.file, src);
     assert.equal(thrown.loc.line, 4, "line of the `hp = max(hp - atk, 0)` statement");
     assert.ok(thrown.loc.column > 0, "a 1-based column");
-    assert.ok(thrown.frame && thrown.frame.includes("atk"), "frame must show the offending source line");
+    assert.ok(
+      thrown.frame && thrown.frame.includes("atk"),
+      "frame must show the offending source line",
+    );
     assert.ok(thrown.frame.includes("^"), "frame must include the caret");
   });
 });
@@ -110,7 +120,7 @@ test("no plaintext logic leaks into the emitted module", async () => {
       assert.equal(
         out.includes(needle),
         false,
-        `emitted module must not contain source fragment: ${needle}`
+        `emitted module must not contain source fragment: ${needle}`,
       );
     }
   });
@@ -122,7 +132,12 @@ test("vaultTarget matches ?vault and Vite's ?import&vault, ignores others", asyn
     await writeFile(src, SRC);
     const plugin = ts2vault({ wasmPath: WASM });
     plugin.configResolved({ root: process.cwd(), command: "serve" });
-    const ctx = { emitFile: () => "REF", error: (m) => { throw new Error(m); } };
+    const ctx = {
+      emitFile: () => "REF",
+      error: (m) => {
+        throw new Error(m);
+      },
+    };
 
     assert.notEqual(await plugin.load.call(ctx, src + "?vault"), null);
     assert.notEqual(await plugin.load.call(ctx, src + "?import&vault"), null);
@@ -135,7 +150,12 @@ test("buildStart errors clearly when the VM wasm is missing", async () => {
   const plugin = ts2vault({ wasmPath: "/no/such/ts2vault_vm.wasm" });
   plugin.configResolved({ root: process.cwd(), command: "build" });
   let msg = null;
-  const ctx = { error: (m) => { msg = m; throw new Error("stop"); } };
+  const ctx = {
+    error: (m) => {
+      msg = m;
+      throw new Error("stop");
+    },
+  };
   await assert.rejects(() => plugin.buildStart.call(ctx));
   assert.match(msg, /VM wasm not found/);
   assert.match(msg, /no\/such\/ts2vault_vm\.wasm/);
@@ -149,10 +169,7 @@ test("rotateSeed varies seeds per compile and writes a manifest", async () => {
     const plugin = ts2vault({ wasmPath: WASM, rotateSeed: true, manifest });
 
     const a = await compileVia(plugin, src);
-    const b = await plugin.load.call(
-      { emitFile: () => "REF" },
-      src + "?import&vault"
-    );
+    const b = await plugin.load.call({ emitFile: () => "REF" }, src + "?import&vault");
     const seedA = a.match(/seed = (\d+)/)[1];
     const seedB = b.match(/seed = (\d+)/)[1];
     assert.notEqual(seedA, seedB, "two compiles must use different seeds");
@@ -181,7 +198,9 @@ test("build mode emits the wasm as a Rollup asset reference", async () => {
         emitted = opts;
         return "ABC";
       },
-      error: (m) => { throw new Error(m); },
+      error: (m) => {
+        throw new Error(m);
+      },
     };
     await plugin.buildStart.call(ctx);
     const out = await plugin.load.call(ctx, src + "?import&vault");
@@ -212,7 +231,12 @@ test("M24: wasm:'plain' resolves the package-bundled wasm, independent of the ap
     // (resolve(root, DEFAULT_WASM_REL) would be <tmp>/crates/... which is absent).
     const plugin = ts2vault({ wasm: "plain" });
     plugin.configResolved({ root: dir, command: "build" });
-    const ctx = { emitFile: () => "REF", error: (m) => { throw new Error(m); } };
+    const ctx = {
+      emitFile: () => "REF",
+      error: (m) => {
+        throw new Error(m);
+      },
+    };
     await plugin.buildStart.call(ctx); // must not throw
   });
 });
@@ -226,8 +250,17 @@ test("M24: the published package includes the VM wasm (npm pack contents)", asyn
   // `npm pack --dry-run --json` lists exactly what would be published, without
   // writing a tarball. --ignore-scripts keeps stdout pure JSON (the prepack
   // copy already ran in pretest) and keeps the test fast.
-  const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: pkgDir, encoding: "utf8" });
+  const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+    cwd: pkgDir,
+    encoding: "utf8",
+  });
   const files = JSON.parse(out)[0].files.map((f) => f.path.replace(/\\/g, "/"));
-  assert.ok(files.includes("wasm/ts2vault_vm.wasm"), `tarball must ship the wasm; files: ${files.join(", ")}`);
-  assert.ok(files.some((f) => f === "src/index.js"), "tarball ships the plugin source");
+  assert.ok(
+    files.includes("wasm/ts2vault_vm.wasm"),
+    `tarball must ship the wasm; files: ${files.join(", ")}`,
+  );
+  assert.ok(
+    files.some((f) => f === "src/index.js"),
+    "tarball ships the plugin source",
+  );
 });

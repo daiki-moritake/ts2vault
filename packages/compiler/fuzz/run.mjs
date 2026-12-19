@@ -45,7 +45,10 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const WASM = resolve(here, "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm");
+const WASM = resolve(
+  here,
+  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
+);
 
 const COUNT = Number(process.argv[2] ?? process.env.FUZZ_COUNT ?? 400);
 const START = Number(process.argv[3] ?? process.env.FUZZ_START ?? 1);
@@ -94,7 +97,9 @@ for (let s = START; s < START + COUNT; s++) {
       if (e instanceof CompileError) {
         // The reference accepted a program the compiler rejects: a real gap
         // between the two models worth seeing, but not a miscompile.
-        console.error(`\n[seed ${s}] compiler rejected an in-subset program:\n${e.message}\n--- source ---\n${src}\n`);
+        console.error(
+          `\n[seed ${s}] compiler rejected an in-subset program:\n${e.message}\n--- source ---\n${src}\n`,
+        );
         process.exit(2);
       }
       throw e;
@@ -102,11 +107,18 @@ for (let s = START; s < START + COUNT; s++) {
     const { module, seed, globalIndex } = compiled;
     const makeVm = () => {
       const inst = new WebAssembly.Instance(wasmModule, {});
-      return VaultModule.create({ exports: inst.exports, memory: inst.exports.memory }, module, seed, globalIndex);
+      return VaultModule.create(
+        { exports: inst.exports, memory: inst.exports.memory },
+        module,
+        seed,
+        globalIndex,
+      );
     };
     const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
     if (!r.ok) {
-      console.error(`\nMISMATCH seed=${s} flatten=${flatten} tick=${r.tick}\n  ${r.msg}\n--- source ---\n${src}\n`);
+      console.error(
+        `\nMISMATCH seed=${s} flatten=${flatten} tick=${r.tick}\n  ${r.msg}\n--- source ---\n${src}\n`,
+      );
       process.exit(1);
     }
     ran++;

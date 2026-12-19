@@ -77,9 +77,7 @@ const MAX_FN_LOCALS = 255;
  */
 export class CompileError extends Error {
   constructor(msg, pos) {
-    const loc = pos
-      ? ` (line ${pos.line}${pos.column != null ? `:${pos.column}` : ""})`
-      : "";
+    const loc = pos ? ` (line ${pos.line}${pos.column != null ? `:${pos.column}` : ""})` : "";
     const frame = pos && pos.frame ? `\n\n${pos.frame}` : "";
     super(`ts2vault: ${msg}${loc}${frame}`);
     this.name = "CompileError";
@@ -106,7 +104,7 @@ export function compileSource(src) {
     src,
     ts.ScriptTarget.Latest,
     /*setParentNodes*/ true,
-    ts.ScriptKind.TS
+    ts.ScriptKind.TS,
   );
 
   // Surface hard syntax errors (unbalanced braces, etc.) rather than silently
@@ -116,10 +114,7 @@ export function compileSource(src) {
   if (diags && diags.length) {
     const d = diags[0];
     const pos = d.start != null ? positionInfo(sf, d.start) : undefined;
-    throw new CompileError(
-      ts.flattenDiagnosticMessageText(d.messageText, "\n"),
-      pos
-    );
+    throw new CompileError(ts.flattenDiagnosticMessageText(d.messageText, "\n"), pos);
   }
 
   const b = new Builder(sf);
@@ -226,7 +221,7 @@ class Builder {
       if (st.kind === ts.SyntaxKind.EndOfFileToken) continue;
       throw this.err(
         st,
-        "only `let <name>: i32;` state declarations, `const`/`enum` definitions, `function name(...)` definitions, and one `tick()` are allowed at the top level"
+        "only `let <name>: i32;` state declarations, `const`/`enum` definitions, `function name(...)` definitions, and one `tick()` are allowed at the top level",
       );
     }
     if (!this.tickSeen) {
@@ -291,7 +286,10 @@ class Builder {
     // a value." Falling off the end of a function that returns on SOME path
     // yields 0 here (TS allows it without strictNullChecks).
     if (!sig.isVoid && !containsReturn(fn.body)) {
-      throw this.err(fn.name, `function '${name}' is declared to return i32 but never returns a value — add \`return expr;\` (or declare it \`: void\`)`);
+      throw this.err(
+        fn.name,
+        `function '${name}' is declared to return i32 but never returns a value — add \`return expr;\` (or declare it \`: void\`)`,
+      );
     }
     const stmts = fn.body.statements.map((s) => this.stmt(s));
     const nlocals = this.scope.count - sig.nparams; // slots beyond the params
@@ -301,7 +299,7 @@ class Builder {
     if (nlocals > MAX_FN_LOCALS) {
       throw this.err(
         fn.name,
-        `function '${name}' declares ${nlocals} locals (counting every block, plus internal temps); the VM allows at most ${MAX_FN_LOCALS} — split it into smaller functions`
+        `function '${name}' declares ${nlocals} locals (counting every block, plus internal temps); the VM allows at most ${MAX_FN_LOCALS} — split it into smaller functions`,
       );
     }
 
@@ -366,7 +364,10 @@ class Builder {
     if (!this.scope) throw this.err(node, "local declared outside a function");
     const b = this.innermostBlock();
     if (b.names.has(name) || b.dead.has(name)) {
-      throw this.err(node, `duplicate local '${name}' in the same block (TS: cannot redeclare a block-scoped variable)`);
+      throw this.err(
+        node,
+        `duplicate local '${name}' in the same block (TS: cannot redeclare a block-scoped variable)`,
+      );
     }
     b.pending.delete(name);
     const slot = this.scope.count++;
@@ -392,13 +393,13 @@ class Builder {
       if (b.pending.has(name)) {
         throw this.err(
           node,
-          `'${name}' is used before its declaration (it is declared later in this block; TS rejects this — the temporal dead zone)`
+          `'${name}' is used before its declaration (it is declared later in this block; TS rejects this — the temporal dead zone)`,
         );
       }
       if (b.dead.has(name)) {
         throw this.err(
           node,
-          `'${name}' is declared in another \`case\` of this switch; it is never initialized here (a ReferenceError in TS) — wrap each case body in { } and declare it where it is used`
+          `'${name}' is declared in another \`case\` of this switch; it is never initialized here (a ReferenceError in TS) — wrap each case body in { } and declare it where it is used`,
         );
       }
     }
@@ -428,7 +429,10 @@ class Builder {
         throw this.err(decl, `'${name}' is already a state slot`);
       }
       if (!decl.initializer) {
-        throw this.err(decl, `const '${name}' needs a constant initializer, e.g. const ${name}: i32 = 0;`);
+        throw this.err(
+          decl,
+          `const '${name}' needs a constant initializer, e.g. const ${name}: i32 = 0;`,
+        );
       }
       const v = this.evalConst(decl.initializer);
       this.consts.set(name, v | 0);
@@ -487,8 +491,8 @@ class Builder {
     }
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.evalConstInEnum(node.operand, members);
-      if (node.operator === ts.SyntaxKind.MinusToken) return (-v) | 0;
-      if (node.operator === ts.SyntaxKind.TildeToken) return (~v) | 0;
+      if (node.operator === ts.SyntaxKind.MinusToken) return -v | 0;
+      if (node.operator === ts.SyntaxKind.TildeToken) return ~v | 0;
       if (node.operator === ts.SyntaxKind.ExclamationToken) return v === 0 ? 1 : 0;
       throw this.err(node, "unsupported unary operator in an enum initializer");
     }
@@ -526,8 +530,8 @@ class Builder {
     if (ts.isPropertyAccessExpression(node)) return this.enumMember(node);
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.evalConst(node.operand);
-      if (node.operator === ts.SyntaxKind.MinusToken) return (-v) | 0;
-      if (node.operator === ts.SyntaxKind.TildeToken) return (~v) | 0;
+      if (node.operator === ts.SyntaxKind.MinusToken) return -v | 0;
+      if (node.operator === ts.SyntaxKind.TildeToken) return ~v | 0;
       if (node.operator === ts.SyntaxKind.ExclamationToken) return v === 0 ? 1 : 0;
       throw this.err(node, "unsupported unary operator in a constant expression");
     }
@@ -537,7 +541,10 @@ class Builder {
       if (this.consts.has(node.text) && this.localSlot(node.text, node) === undefined) {
         return this.consts.get(node.text);
       }
-      throw this.err(node, `'${node.text}' is not a constant (only literals, char literals, enum members, and earlier consts are allowed here)`);
+      throw this.err(
+        node,
+        `'${node.text}' is not a constant (only literals, char literals, enum members, and earlier consts are allowed here)`,
+      );
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const fn = node.expression.text;
@@ -564,14 +571,20 @@ class Builder {
         const xs = node.arguments.map((a) => this.evalConst(a));
         return (fn === "min3" ? Math.min(...xs) : Math.max(...xs)) | 0;
       }
-      throw this.err(node, "only min()/max()/min3()/max3()/abs()/sign()/clamp() may be called in a constant expression");
+      throw this.err(
+        node,
+        "only min()/max()/min3()/max3()/abs()/sign()/clamp() may be called in a constant expression",
+      );
     }
     if (ts.isBinaryExpression(node)) {
       const a = this.evalConst(node.left);
       const b = this.evalConst(node.right);
       return foldBinary(node.operatorToken.kind, a, b, (m) => this.err(node, m));
     }
-    throw this.err(node, "constant initializer must be a constant expression (literals, char literals, enum members, consts, ~ +-*/% & | ^ << >> >>>, comparisons, min/max)");
+    throw this.err(
+      node,
+      "constant initializer must be a constant expression (literals, char literals, enum members, consts, ~ +-*/% & | ^ << >> >>>, comparisons, min/max)",
+    );
   }
 
   // Try to fold a node as a constant expression; return the i32 value, or
@@ -601,7 +614,7 @@ class Builder {
       if (decl.initializer) {
         throw this.err(
           decl,
-          `state '${name}' may not have an initializer; initial values are provided by the host at runtime`
+          `state '${name}' may not have an initializer; initial values are provided by the host at runtime`,
         );
       }
       if (this.globalIndex.has(name) || this.arrays.has(name)) {
@@ -630,18 +643,12 @@ class Builder {
 
       // Unsized array `i32[]` is not allowed — the layout is static.
       if (decl.type && ts.isArrayTypeNode(decl.type)) {
-        throw this.err(
-          decl,
-          `array '${name}' must have a fixed size, e.g. i32[9] (not i32[])`
-        );
+        throw this.err(decl, `array '${name}' must have a fixed size, e.g. i32[9] (not i32[])`);
       }
 
       // Scalar: `let hp: i32;`
       if (!decl.type || !isI32Type(decl.type)) {
-        throw this.err(
-          decl,
-          `state '${name}' must be typed as i32 or i32[N]`
-        );
+        throw this.err(decl, `state '${name}' must be typed as i32 or i32[N]`);
       }
       this.globalIndex.set(name, this.globals.length);
       this.globals.push(name);
@@ -655,7 +662,10 @@ class Builder {
     const dims = arrType.dims;
     for (const n of dims) {
       if (!Number.isInteger(n) || n <= 0) {
-        throw this.err(decl, "array size must be a positive integer literal, e.g. i32[9] or i32[8][8]");
+        throw this.err(
+          decl,
+          "array size must be a positive integer literal, e.g. i32[9] or i32[8][8]",
+        );
       }
     }
     const total = dims.reduce((a, b) => a * b, 1);
@@ -714,7 +724,7 @@ class Builder {
     }
     throw this.err(
       node,
-      "only assignments, local `let`/`const` decls, draw calls, `if`/`else`, `while`, `do`/`while`, `for`, `for`/`of`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body"
+      "only assignments, local `let`/`const` decls, draw calls, `if`/`else`, `while`, `do`/`while`, `for`, `for`/`of`, `switch`, `break`, `continue`, `return`, and blocks are allowed in a function body",
     );
   }
 
@@ -802,7 +812,11 @@ class Builder {
         const k = blk.statements.findIndex((st) => ts.isBreakStatement(st) && !st.label);
         if (k >= 0) {
           sawBreak = true;
-          body[body.length - 1] = { caseBlock: true, node: blk, statements: blk.statements.slice(0, k) };
+          body[body.length - 1] = {
+            caseBlock: true,
+            node: blk,
+            statements: blk.statements.slice(0, k),
+          };
         }
       }
       const isDefault = ts.isDefaultClause(cl);
@@ -847,7 +861,10 @@ class Builder {
       // A non-empty case must end in `break;` or `return` — silent fall-through
       // out of a case with code is not supported and would surprise.
       if (!sawBreak && !endsWithReturn) {
-        throw this.err(cl, "each non-empty `case` must end with `break;`, `continue;` or `return` (fall-through is only allowed from an empty `case`)");
+        throw this.err(
+          cl,
+          "each non-empty `case` must end with `break;`, `continue;` or `return` (fall-through is only allowed from an empty `case`)",
+        );
       }
       // A case label must be a constant expression. Join any empty cases that
       // fell through into this one.
@@ -873,7 +890,12 @@ class Builder {
       const c = cases[i];
       let cond = null;
       for (const k of c.keys) {
-        const eq = { kind: "binop", op: "EQ", left: { kind: "local-load", slot: discSlot }, right: { kind: "num", v: k } };
+        const eq = {
+          kind: "binop",
+          op: "EQ",
+          left: { kind: "local-load", slot: discSlot },
+          right: { kind: "num", v: k },
+        };
         cond = cond === null ? eq : { kind: "logic", op: "OR", left: cond, right: eq };
       }
       chain = { kind: "if", cond, then: c.body, els: chain };
@@ -910,12 +932,19 @@ class Builder {
     for (let p = node.parent; p && !ts.isFunctionLike(p) && !ts.isSourceFile(p); p = p.parent) {
       if (label !== undefined) {
         if (ts.isLabeledStatement(p) && p.label.text === label) return;
-      } else if (ts.isIterationStatement(p, false) || (kind === "break" && ts.isSwitchStatement(p))) {
+      } else if (
+        ts.isIterationStatement(p, false) ||
+        (kind === "break" && ts.isSwitchStatement(p))
+      ) {
         return;
       }
     }
-    if (label !== undefined) throw this.err(node, `\`${kind} ${label}\` has no enclosing loop labeled '${label}'`);
-    throw this.err(node, kind === "break" ? "`break` outside a loop or switch" : "`continue` outside a loop");
+    if (label !== undefined)
+      throw this.err(node, `\`${kind} ${label}\` has no enclosing loop labeled '${label}'`);
+    throw this.err(
+      node,
+      kind === "break" ? "`break` outside a loop or switch" : "`continue` outside a loop",
+    );
   }
 
   // `let x: i32 = expr;` — a function-local variable. Must be inside a function
@@ -923,7 +952,10 @@ class Builder {
   // is required (locals start defined); it lowers to a store into the new slot.
   localDecl(node) {
     if (!this.scope) {
-      throw this.err(node, "`let` at the top level declares state; only i32 state and functions are allowed there");
+      throw this.err(
+        node,
+        "`let` at the top level declares state; only i32 state and functions are allowed there",
+      );
     }
     const flags = node.declarationList.flags;
     // Locals may be `let` (reassignable) or `const` (assign-once). `var` is not
@@ -943,7 +975,10 @@ class Builder {
       }
       if (!decl.initializer) {
         const kw = isConst ? "const" : "let";
-        throw this.err(decl, `local '${decl.name.text}' needs an initializer, e.g. ${kw} ${decl.name.text}: i32 = 0;`);
+        throw this.err(
+          decl,
+          `local '${decl.name.text}' needs an initializer, e.g. ${kw} ${decl.name.text}: i32 = 0;`,
+        );
       }
       // Evaluate the initializer while the name is still pending, so
       // `let x = x;` is TS's temporal-dead-zone error rather than a silent
@@ -961,14 +996,18 @@ class Builder {
     if (!this.scope) throw this.err(node, "`return` outside a function");
     const ret = this.scope.ret;
     if (ret === "tick") {
-      if (node.expression) throw this.err(node.expression, "`tick()` returns nothing: use `return;`");
+      if (node.expression)
+        throw this.err(node.expression, "`tick()` returns nothing: use `return;`");
       // tick() is the entry, not a CALLed function: it has no frame to RET
       // from. An early `return;` ends the tick normally, exactly as falling off
       // the end does — HALT.
       return { kind: "halt" };
     }
     if (ret === "void" && node.expression) {
-      throw this.err(node.expression, "a `void` function cannot return a value (TS: type 'number' is not assignable to type 'void')");
+      throw this.err(
+        node.expression,
+        "a `void` function cannot return a value (TS: type 'number' is not assignable to type 'void')",
+      );
     }
     if (ret === "i32" && !node.expression) {
       throw this.err(node, "a function returning `i32` must return a value: `return expr;`");
@@ -997,7 +1036,10 @@ class Builder {
           const list = node.initializer;
           const isConst = (list.flags & ts.NodeFlags.Const) !== 0;
           if (!(list.flags & ts.NodeFlags.Let) && !isConst) {
-            throw this.err(list, "a for-init variable must be declared with `let` or `const` (not `var`)");
+            throw this.err(
+              list,
+              "a for-init variable must be declared with `let` or `const` (not `var`)",
+            );
           }
           const b = this.innermostBlock();
           for (const decl of list.declarations) {
@@ -1019,12 +1061,8 @@ class Builder {
           pre.push(this.exprAsStmt(node.initializer, node));
         }
       }
-      const cond = node.condition
-        ? this.expr(node.condition)
-        : { kind: "num", v: 1 }; // `for(;;)` -> for(;1;), bounded by STEP_LIMIT
-      const update = node.incrementor
-        ? this.updateExpr(node.incrementor, node)
-        : null;
+      const cond = node.condition ? this.expr(node.condition) : { kind: "num", v: 1 }; // `for(;;)` -> for(;1;), bounded by STEP_LIMIT
+      const update = node.incrementor ? this.updateExpr(node.incrementor, node) : null;
       const body = this.bodyStmt(node.statement);
       const forNode = { kind: "for", cond, update, body, label };
       return pre.length ? { kind: "block", stmts: [...pre, forNode] } : forNode;
@@ -1059,7 +1097,10 @@ class Builder {
     }
     // The iterable must be a bare array name.
     if (!ts.isIdentifier(node.expression)) {
-      throw this.err(node.expression, "`for..of` may only iterate a fixed-size array by name, e.g. for (const x of board)");
+      throw this.err(
+        node.expression,
+        "`for..of` may only iterate a fixed-size array by name, e.g. for (const x of board)",
+      );
     }
     const arrName = node.expression.text;
     const arr = this.arrays.get(arrName);
@@ -1073,7 +1114,10 @@ class Builder {
     // The loop variable: a single `let`/`const` plain identifier.
     const init = node.initializer;
     if (!ts.isVariableDeclarationList(init) || init.declarations.length !== 1) {
-      throw this.err(node.initializer, "`for..of` needs a single `let`/`const` loop variable, e.g. for (const x of board)");
+      throw this.err(
+        node.initializer,
+        "`for..of` needs a single `let`/`const` loop variable, e.g. for (const x of board)",
+      );
     }
     const flags = init.flags;
     const elemIsConst = (flags & ts.NodeFlags.Const) !== 0;
@@ -1082,7 +1126,10 @@ class Builder {
     }
     const decl = init.declarations[0];
     if (!ts.isIdentifier(decl.name)) {
-      throw this.err(decl.name, "`for..of` loop variable must be a plain identifier (no destructuring)");
+      throw this.err(
+        decl.name,
+        "`for..of` loop variable must be a plain identifier (no destructuring)",
+      );
     }
     if (decl.type && !isI32Type(decl.type)) {
       throw this.err(decl, "`for..of` loop variable must be typed i32 (or untyped)");
@@ -1090,7 +1137,9 @@ class Builder {
     const elemName = decl.name.text;
 
     // The loop is its own scope (M18): the element variable is gone after it.
-    return this.withBlock(null, () => this.forOfLoop(node, label, arr, decl, elemName, elemIsConst));
+    return this.withBlock(null, () =>
+      this.forOfLoop(node, label, arr, decl, elemName, elemIsConst),
+    );
   }
 
   forOfLoop(node, label, arr, decl, elemName, elemIsConst) {
@@ -1107,7 +1156,12 @@ class Builder {
     const update = {
       kind: "local-store",
       slot: idxSlot,
-      expr: { kind: "binop", op: "ADD", left: { kind: "local-load", slot: idxSlot }, right: { kind: "num", v: 1 } },
+      expr: {
+        kind: "binop",
+        op: "ADD",
+        left: { kind: "local-load", slot: idxSlot },
+        right: { kind: "num", v: 1 },
+      },
     };
 
     // Bind the element value at the top of the body: `let/const x = arr[#foN];`.
@@ -1115,7 +1169,12 @@ class Builder {
     const bindElem = {
       kind: "local-store",
       slot: elemSlot,
-      expr: { kind: "index", base: arr.base, len: arr.len, index: { kind: "local-load", slot: idxSlot } },
+      expr: {
+        kind: "index",
+        base: arr.base,
+        len: arr.len,
+        index: { kind: "local-load", slot: idxSlot },
+      },
     };
 
     const userBody = this.bodyStmt(node.statement);
@@ -1144,7 +1203,10 @@ class Builder {
   exprAsStmt(e, errNode) {
     while (ts.isParenthesizedExpression(e)) e = e.expression;
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken) {
-      return { kind: "block", stmts: [this.exprAsStmt(e.left, errNode), this.exprAsStmt(e.right, errNode)] };
+      return {
+        kind: "block",
+        stmts: [this.exprAsStmt(e.left, errNode), this.exprAsStmt(e.right, errNode)],
+      };
     }
     if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
       const fn = e.expression.text;
@@ -1263,7 +1325,10 @@ class Builder {
       throw this.err(left, `cannot assign to const '${name}'`);
     }
     if (this.arrays.has(name)) {
-      throw this.err(left, `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`);
+      throw this.err(
+        left,
+        `cannot assign to whole array '${name}'; assign an element, e.g. ${name}[i] = ...`,
+      );
     }
     const g = this.globalIndex.get(name);
     if (g === undefined) {
@@ -1376,7 +1441,7 @@ class Builder {
     if (idxNodes.length !== rank) {
       throw this.err(
         node,
-        `'${name}' has ${rank} dimension(s); index it with exactly ${rank} subscript(s)`
+        `'${name}' has ${rank} dimension(s); index it with exactly ${rank} subscript(s)`,
       );
     }
 
@@ -1399,7 +1464,7 @@ class Builder {
           const which = rank > 1 ? `subscript ${d + 1} of '${name}'` : `index into '${name}'`;
           throw this.err(
             idxNodes[d],
-            `${which} is ${k}, out of bounds (valid range is 0..${dims[d] - 1})`
+            `${which} is ${k}, out of bounds (valid range is 0..${dims[d] - 1})`,
           );
         }
         term0 = { kind: "num", v: k };
@@ -1407,7 +1472,8 @@ class Builder {
         term0 = { kind: "bounds", expr: sub, n: dims[d] };
       }
       const s = strides[d];
-      const term = s === 1 ? term0 : { kind: "binop", op: "MUL", left: term0, right: { kind: "num", v: s } };
+      const term =
+        s === 1 ? term0 : { kind: "binop", op: "MUL", left: term0, right: { kind: "num", v: s } };
       index = index === null ? term : { kind: "binop", op: "ADD", left: index, right: term };
     }
     return { base: arr.base, len: arr.len, index };
@@ -1449,7 +1515,7 @@ class Builder {
     if (ts.isForOfStatement(inner)) return this.forOfStmt(inner, label);
     throw this.err(
       node,
-      `label '${label}:' may only be placed on a loop (for/for-of/while/do-while); a label on any other statement is not supported`
+      `label '${label}:' may only be placed on a loop (for/for-of/while/do-while); a label on any other statement is not supported`,
     );
   }
 
@@ -1499,10 +1565,7 @@ class Builder {
         return { kind: "num", v: this.consts.get(node.text) };
       }
       if (this.arrays.has(node.text)) {
-        throw this.err(
-          node,
-          `array '${node.text}' must be indexed, e.g. ${node.text}[i]`
-        );
+        throw this.err(node, `array '${node.text}' must be indexed, e.g. ${node.text}[i]`);
       }
       const g = this.globalIndex.get(node.text);
       if (g === undefined) throw this.err(node, `unknown variable '${node.text}'`);
@@ -1542,7 +1605,7 @@ class Builder {
       ) {
         throw this.err(
           node,
-          "`++`/`--` may only be used as a statement (e.g. `i++;`), not inside an expression"
+          "`++`/`--` may only be used as a statement (e.g. `i++;`), not inside an expression",
         );
       }
       throw this.err(node, "unsupported unary operator (only -, +, !, ~)");
@@ -1553,7 +1616,7 @@ class Builder {
     if (ts.isPostfixUnaryExpression(node)) {
       throw this.err(
         node,
-        "`++`/`--` may only be used as a statement (e.g. `i++;`), not inside an expression"
+        "`++`/`--` may only be used as a statement (e.g. `i++;`), not inside an expression",
       );
     }
 
@@ -1573,10 +1636,20 @@ class Builder {
       const k = node.operatorToken.kind;
       // Logical &&/|| with TS short-circuit semantics (see file note).
       if (k === ts.SyntaxKind.AmpersandAmpersandToken) {
-        return { kind: "logic", op: "AND", left: this.expr(node.left), right: this.expr(node.right) };
+        return {
+          kind: "logic",
+          op: "AND",
+          left: this.expr(node.left),
+          right: this.expr(node.right),
+        };
       }
       if (k === ts.SyntaxKind.BarBarToken) {
-        return { kind: "logic", op: "OR", left: this.expr(node.left), right: this.expr(node.right) };
+        return {
+          kind: "logic",
+          op: "OR",
+          left: this.expr(node.left),
+          right: this.expr(node.right),
+        };
       }
       // Exponentiation `**` is supported only in a CONSTANT expression (folded
       // at compile time); there is no runtime `**` op. Fold it iff BOTH sides
@@ -1589,17 +1662,14 @@ class Builder {
         if (a === undefined || b === undefined) {
           throw this.err(
             node,
-            "`**` (exponentiation) is only supported in a constant expression (it folds at compile time); a runtime `**` is not supported — use repeated multiplication or a loop"
+            "`**` (exponentiation) is only supported in a constant expression (it folds at compile time); a runtime `**` is not supported — use repeated multiplication or a loop",
           );
         }
         return { kind: "num", v: foldBinary(k, a, b, (m) => this.err(node, m)) };
       }
       const op = BINOP[k];
       if (!op) {
-        throw this.err(
-          node,
-          `unsupported operator '${node.operatorToken.getText(this.sf)}'`
-        );
+        throw this.err(node, `unsupported operator '${node.operatorToken.getText(this.sf)}'`);
       }
       return {
         kind: "binop",
@@ -1657,7 +1727,7 @@ class Builder {
       if (args.some(containsCall)) {
         throw this.err(
           node,
-          `a function call may not appear in a ${fn}() argument (it is a pure macro and may evaluate its argument more than once); assign it to a local first`
+          `a function call may not appear in a ${fn}() argument (it is a pure macro and may evaluate its argument more than once); assign it to a local first`,
         );
       }
       if (fn === "abs") {
@@ -1687,7 +1757,10 @@ class Builder {
     const sig = this.sigs.get(fn);
     if (!sig) {
       if (DRAW_FNS[fn]) {
-        throw this.err(node, `'${fn}()' is a draw command and may only be used as a statement, not in an expression`);
+        throw this.err(
+          node,
+          `'${fn}()' is a draw command and may only be used as a statement, not in an expression`,
+        );
       }
       throw this.err(node, `unknown function '${fn}'`);
     }
@@ -1699,7 +1772,10 @@ class Builder {
     }
     // A void function has no value, so it may not appear in an expression.
     if (sig.isVoid && !asStatement) {
-      throw this.err(node, `'${fn}()' returns void and can only be called as a statement, not used in an expression`);
+      throw this.err(
+        node,
+        `'${fn}()' returns void and can only be called as a statement, not used in an expression`,
+      );
     }
     return {
       kind: "call",
@@ -1732,8 +1808,8 @@ class Builder {
       throw this.err(
         node,
         `a string literal is only valid as a char literal of exactly one character (got ${JSON.stringify(
-          s
-        )}); multi-character and empty strings are not supported`
+          s,
+        )}); multi-character and empty strings are not supported`,
       );
     }
     return s.charCodeAt(0) | 0;
@@ -1751,7 +1827,7 @@ class Builder {
     if (!members) {
       throw this.err(
         node.expression,
-        `unknown enum '${enumName}' (member access is only allowed on a top-level enum)`
+        `unknown enum '${enumName}' (member access is only allowed on a top-level enum)`,
       );
     }
     const member = node.name.text;
@@ -1866,7 +1942,7 @@ function foldIr(node) {
   if (node.kind === "num") return node.v | 0;
   if (node.kind === "neg") {
     const v = foldIr(node.expr);
-    return v === undefined ? undefined : (-v) | 0;
+    return v === undefined ? undefined : -v | 0;
   }
   if (node.kind !== "binop") return undefined;
   const a = foldIr(node.left);
@@ -1874,20 +1950,34 @@ function foldIr(node) {
   const b = foldIr(node.right);
   if (b === undefined) return undefined;
   switch (node.op) {
-    case "ADD": return (a + b) | 0;
-    case "SUB": return (a - b) | 0;
-    case "MUL": return Math.imul(a, b);
-    case "DIV": return b === 0 ? undefined : (a / b) | 0;
-    case "MOD": return b === 0 ? undefined : (a % b) | 0;
-    case "MIN": return Math.min(a, b);
-    case "MAX": return Math.max(a, b);
-    case "BAND": return a & b;
-    case "BOR": return a | b;
-    case "BXOR": return a ^ b;
-    case "SHL": return a << (b & 31);
-    case "SHR": return a >> (b & 31);
-    case "USHR": return (a >>> (b & 31)) | 0;
-    default: return undefined;
+    case "ADD":
+      return (a + b) | 0;
+    case "SUB":
+      return (a - b) | 0;
+    case "MUL":
+      return Math.imul(a, b);
+    case "DIV":
+      return b === 0 ? undefined : (a / b) | 0;
+    case "MOD":
+      return b === 0 ? undefined : a % b | 0;
+    case "MIN":
+      return Math.min(a, b);
+    case "MAX":
+      return Math.max(a, b);
+    case "BAND":
+      return a & b;
+    case "BOR":
+      return a | b;
+    case "BXOR":
+      return a ^ b;
+    case "SHL":
+      return a << (b & 31);
+    case "SHR":
+      return a >> (b & 31);
+    case "USHR":
+      return (a >>> (b & 31)) | 0;
+    default:
+      return undefined;
   }
 }
 
@@ -1918,11 +2008,7 @@ function arrayI32(typeNode) {
   // Read the size literal on this level.
   const idx = typeNode.indexType;
   let size = NaN;
-  if (
-    idx.kind === ts.SyntaxKind.LiteralType &&
-    idx.literal &&
-    ts.isNumericLiteral(idx.literal)
-  ) {
+  if (idx.kind === ts.SyntaxKind.LiteralType && idx.literal && ts.isNumericLiteral(idx.literal)) {
     const n = Number(idx.literal.text);
     size = Number.isInteger(n) ? n : NaN;
   }
@@ -1993,43 +2079,62 @@ const COMPOUND_ASSIGN = {
 // semantics exactly (wrapping 32-bit, truncating division, masked shifts).
 // `opKind` is a TS SyntaxKind; `mkErr(msg)` builds a CompileError for throws.
 function foldBinary(opKind, a, b, mkErr) {
-  a |= 0; b |= 0;
+  a |= 0;
+  b |= 0;
   switch (opKind) {
-    case ts.SyntaxKind.PlusToken: return (a + b) | 0;
-    case ts.SyntaxKind.MinusToken: return (a - b) | 0;
-    case ts.SyntaxKind.AsteriskToken: return Math.imul(a, b);
+    case ts.SyntaxKind.PlusToken:
+      return (a + b) | 0;
+    case ts.SyntaxKind.MinusToken:
+      return (a - b) | 0;
+    case ts.SyntaxKind.AsteriskToken:
+      return Math.imul(a, b);
     case ts.SyntaxKind.SlashToken:
       if (b === 0) throw mkErr("division by zero in a constant expression");
       return (a / b) | 0;
     case ts.SyntaxKind.PercentToken:
       if (b === 0) throw mkErr("modulo by zero in a constant expression");
-      return (a % b) | 0;
+      return a % b | 0;
     case ts.SyntaxKind.AsteriskAsteriskToken: {
       // Integer exponentiation, CONSTANT expressions only (there is no runtime
       // `**` op — it would need a loop/POW opcode). Negative exponents are not
       // integer-valued; reject them. Fold with wrapping 32-bit multiply so the
       // result matches what repeated `*` would give on the VM.
-      if (b < 0) throw mkErr("a negative exponent is not an integer (** needs a non-negative exponent)");
+      if (b < 0)
+        throw mkErr("a negative exponent is not an integer (** needs a non-negative exponent)");
       let r = 1 | 0;
       for (let i = 0; i < b; i++) r = Math.imul(r, a);
       return r | 0;
     }
-    case ts.SyntaxKind.AmpersandToken: return (a & b) | 0;
-    case ts.SyntaxKind.BarToken: return (a | b) | 0;
-    case ts.SyntaxKind.CaretToken: return (a ^ b) | 0;
-    case ts.SyntaxKind.LessThanLessThanToken: return (a << (b & 31)) | 0;
-    case ts.SyntaxKind.GreaterThanGreaterThanToken: return (a >> (b & 31)) | 0;
-    case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: return (a >>> (b & 31)) | 0;
+    case ts.SyntaxKind.AmpersandToken:
+      return (a & b) | 0;
+    case ts.SyntaxKind.BarToken:
+      return a | b | 0;
+    case ts.SyntaxKind.CaretToken:
+      return (a ^ b) | 0;
+    case ts.SyntaxKind.LessThanLessThanToken:
+      return (a << (b & 31)) | 0;
+    case ts.SyntaxKind.GreaterThanGreaterThanToken:
+      return (a >> (b & 31)) | 0;
+    case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken:
+      return (a >>> (b & 31)) | 0;
     case ts.SyntaxKind.EqualsEqualsToken:
-    case ts.SyntaxKind.EqualsEqualsEqualsToken: return a === b ? 1 : 0;
+    case ts.SyntaxKind.EqualsEqualsEqualsToken:
+      return a === b ? 1 : 0;
     case ts.SyntaxKind.ExclamationEqualsToken:
-    case ts.SyntaxKind.ExclamationEqualsEqualsToken: return a !== b ? 1 : 0;
-    case ts.SyntaxKind.LessThanToken: return a < b ? 1 : 0;
-    case ts.SyntaxKind.LessThanEqualsToken: return a <= b ? 1 : 0;
-    case ts.SyntaxKind.GreaterThanToken: return a > b ? 1 : 0;
-    case ts.SyntaxKind.GreaterThanEqualsToken: return a >= b ? 1 : 0;
-    case ts.SyntaxKind.AmpersandAmpersandToken: return a !== 0 && b !== 0 ? 1 : 0;
-    case ts.SyntaxKind.BarBarToken: return a !== 0 || b !== 0 ? 1 : 0;
+    case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+      return a !== b ? 1 : 0;
+    case ts.SyntaxKind.LessThanToken:
+      return a < b ? 1 : 0;
+    case ts.SyntaxKind.LessThanEqualsToken:
+      return a <= b ? 1 : 0;
+    case ts.SyntaxKind.GreaterThanToken:
+      return a > b ? 1 : 0;
+    case ts.SyntaxKind.GreaterThanEqualsToken:
+      return a >= b ? 1 : 0;
+    case ts.SyntaxKind.AmpersandAmpersandToken:
+      return a !== 0 && b !== 0 ? 1 : 0;
+    case ts.SyntaxKind.BarBarToken:
+      return a !== 0 || b !== 0 ? 1 : 0;
     default:
       throw mkErr("unsupported operator in a constant expression");
   }

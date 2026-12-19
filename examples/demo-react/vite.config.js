@@ -24,17 +24,11 @@ export default defineConfig({
     alias: [
       {
         find: "@ts2vault/runtime/react",
-        replacement: new URL(
-          "../../packages/runtime/src/react.js",
-          import.meta.url
-        ).pathname,
+        replacement: new URL("../../packages/runtime/src/react.js", import.meta.url).pathname,
       },
       {
         find: "@ts2vault/runtime",
-        replacement: new URL(
-          "../../packages/runtime/src/index.js",
-          import.meta.url
-        ).pathname,
+        replacement: new URL("../../packages/runtime/src/index.js", import.meta.url).pathname,
       },
     ],
   },

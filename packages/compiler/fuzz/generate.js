@@ -57,7 +57,18 @@ export function generate(seed) {
     // i32 edges (M20): wraparound in + - * and folding, INT_MIN / -1, shift
     // counts at and past 31, u32 literals that wrap to negative bit patterns.
     if (r < 0.67) {
-      return pick(["2147483647", "-2147483648", "0x7FFFFFFF", "0x80000000", "0xFFFFFFFF", "65536", "-65536", "31", "32", "33"]);
+      return pick([
+        "2147483647",
+        "-2147483648",
+        "0x7FFFFFFF",
+        "0x80000000",
+        "0xFFFFFFFF",
+        "65536",
+        "-65536",
+        "31",
+        "32",
+        "33",
+      ]);
     }
     return String(((rand() * 2000) | 0) - 1000);
   };
@@ -86,7 +97,8 @@ export function generate(seed) {
   //   tdz — names declared later in the current block: must not be referenced
   //   fn  — the enclosing user function's info, or null in tick()
   const binding = (env, name) => {
-    for (let i = env.vars.length - 1; i >= 0; i--) if (env.vars[i].name === name) return env.vars[i];
+    for (let i = env.vars.length - 1; i >= 0; i--)
+      if (env.vars[i].name === name) return env.vars[i];
     return null;
   };
   const readable = (env) => {
@@ -103,8 +115,7 @@ export function generate(seed) {
     });
   // A visible name that holds a runtime value (never a compile-time constant):
   // safe as a dynamic subscript. A const name shadowed by a local qualifies.
-  const runtimeNames = (env) =>
-    readable(env).filter((n) => scalars.includes(n) || binding(env, n));
+  const runtimeNames = (env) => readable(env).filter((n) => scalars.includes(n) || binding(env, n));
 
   let freshSeq = 0;
   const fresh = () => `v${freshSeq++}`;
@@ -123,8 +134,10 @@ export function generate(seed) {
   ];
   const userFns = []; // { name, params: string[], isVoid }
 
-  const callableI32 = (env) => userFns.filter((u) => !u.isVoid && (!env.fn || u.index < env.fn.index));
-  const callableVoid = (env) => userFns.filter((u) => u.isVoid && (!env.fn || u.index < env.fn.index));
+  const callableI32 = (env) =>
+    userFns.filter((u) => !u.isVoid && (!env.fn || u.index < env.fn.index));
+  const callableVoid = (env) =>
+    userFns.filter((u) => u.isVoid && (!env.fn || u.index < env.fn.index));
 
   // About 30% of programs are `risky`: bare divisors and out-of-range
   // subscripts, to exercise trap and recovery. The rest are `safe` — every
@@ -219,20 +232,27 @@ export function generate(seed) {
       // Pure, trap-free right operand / arms: the compiler lowers these
       // branch-free, evaluating parts eagerly — which must still look like TS
       // when the condition calls a function that writes what they read (M19).
-      const pureLeaf = () => (chance(0.5) ? leaf(env) : `(${leaf(env)} ${pick(["+", "-", "^"])} ${leaf(env)})`);
-      if (chance(0.5)) return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${pureLeaf()})`;
+      const pureLeaf = () =>
+        chance(0.5) ? leaf(env) : `(${leaf(env)} ${pick(["+", "-", "^"])} ${leaf(env)})`;
+      if (chance(0.5))
+        return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${pureLeaf()})`;
       return `(${cmp(depth - 1, env, noCall)} ? ${pureLeaf()} : ${pureLeaf()})`;
     }
     if (r < 0.5) {
       // Short-circuit: bias the right side toward something that can trap. In
       // a safe program it cannot, but is still lowered as a real short-circuit
       // (a `(x | 1)` divisor and a masked subscript are still mayTrapOrEffect).
-      const risky = chance(0.35) ? `(100 / ${env.risky ? sub() : `(${sub()} | 1)`})` : arrayRead(env, noCall);
+      const risky = chance(0.35)
+        ? `(100 / ${env.risky ? sub() : `(${sub()} | 1)`})`
+        : arrayRead(env, noCall);
       return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
     }
     if (r < 0.6) {
       // Lazy ?: whose arms can trap or (unless noCall) call.
-      const t = noCall || chance(0.3) ? `(50 / ${env.risky ? sub() : `(${sub()} | 1)`})` : callExpr(depth, env, noCall);
+      const t =
+        noCall || chance(0.3)
+          ? `(50 / ${env.risky ? sub() : `(${sub()} | 1)`})`
+          : callExpr(depth, env, noCall);
       const f = chance(0.5) ? arrayRead(env, noCall) : sub();
       return `(${cmp(depth - 1, env, noCall)} ? ${t} : ${f})`;
     }
@@ -272,7 +292,10 @@ export function generate(seed) {
     if (r < 0.18) return `${target}${pick(["++", "--"])};`;
     if (r < 0.45) {
       const op = pick(["+=", "-=", "*=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "/=", "%="]);
-      const rhs = (op === "/=" || op === "%=") && (!env.risky || chance(0.75)) ? `(${expr(2, env)} | 1)` : expr(2, env);
+      const rhs =
+        (op === "/=" || op === "%=") && (!env.risky || chance(0.75))
+          ? `(${expr(2, env)} | 1)`
+          : expr(2, env);
       return `${target} ${op} ${rhs};`;
     }
     return `${target} = ${expr(3, env)};`;
@@ -315,7 +338,11 @@ export function generate(seed) {
   const loop = (depth, env) => {
     const label = chance(0.3) ? freshLabel() : null;
     const pre = label ? `${label}: ` : "";
-    const inner = { ...env, loopDepth: env.loopDepth + 1, labels: label ? [...env.labels, label] : env.labels };
+    const inner = {
+      ...env,
+      loopDepth: env.loopDepth + 1,
+      labels: label ? [...env.labels, label] : env.labels,
+    };
     const n = 2 + ((rand() * 3) | 0);
     const kind = pick(["for", "for", "while", "do", "forof"]);
     if (kind === "for") {
@@ -347,7 +374,8 @@ export function generate(seed) {
     const iv = fresh();
     const body = block(depth - 1, inner);
     env.vars.push({ name: iv, ro: true });
-    if (kind === "while") return `let ${iv}: i32 = 0; ${pre}while (${iv} < ${n}) { ${iv}++; ${body} }`;
+    if (kind === "while")
+      return `let ${iv}: i32 = 0; ${pre}while (${iv} < ${n}) { ${iv}++; ${body} }`;
     return `let ${iv}: i32 = 0; ${pre}do { ${iv}++; ${body} } while (${iv} < ${n});`;
   };
 
@@ -368,7 +396,9 @@ export function generate(seed) {
         parts.push(`case ${k}: { ${[...decls, s1].join(" ")} break; }`);
       } else if (r < 0.56 && env.labels.length) {
         // A labeled jump out of the switch to an enclosing loop.
-        parts.push(`case ${k}: if (${cmp(1, env)}) { ${pick(["break", "continue"])} ${pick(env.labels)}; } ${line(env)} break;`);
+        parts.push(
+          `case ${k}: if (${cmp(1, env)}) { ${pick(["break", "continue"])} ${pick(env.labels)}; } ${line(env)} break;`,
+        );
       } else if (r < 0.64 && env.loopDepth > 0) {
         parts.push(`case ${k}: ${line(env)} continue;`); // continue ends the case
       } else if (r < 0.75) {
@@ -392,7 +422,9 @@ export function generate(seed) {
     const r = rand();
     if (depth > 0 && r < 0.12) {
       const a = block(depth - 1, env);
-      return chance(0.5) ? `if (${cmp(2, env)}) ${a} else ${block(depth - 1, env)}` : `if (${cmp(2, env)}) ${a}`;
+      return chance(0.5)
+        ? `if (${cmp(2, env)}) ${a} else ${block(depth - 1, env)}`
+        : `if (${cmp(2, env)}) ${a}`;
     }
     if (depth > 0 && r < 0.27) return loop(depth, env);
     if (depth > 0 && r < 0.34) return switchStmt(depth, env);
@@ -446,7 +478,14 @@ export function generate(seed) {
       if (!params.includes(p)) params.push(p);
     }
     const info = { name: `h${k}`, params, isVoid, index: k };
-    const env = { vars: params.map((p) => ({ name: p, ro: false })), tdz: new Set(), fn: info, loopDepth: 0, labels: [], risky: programRisky };
+    const env = {
+      vars: params.map((p) => ({ name: p, ro: false })),
+      tdz: new Set(),
+      fn: info,
+      loopDepth: 0,
+      labels: [],
+      risky: programRisky,
+    };
     // Body top level shares the params' block: its decls must not redeclare a param.
     const decls = blockDecls(env, params);
     const body = [];
@@ -454,11 +493,20 @@ export function generate(seed) {
     for (let s = 0; s < n; s++) body.push(stmt(2, env));
     if (!isVoid) body.push(`return ${expr(2, env)};`);
     const sig = params.map((p) => `${p}: i32`).join(", ");
-    genFns.push(`function ${info.name}(${sig}): ${isVoid ? "void" : "i32"} { ${[...decls, ...body].join(" ")} }`);
+    genFns.push(
+      `function ${info.name}(${sig}): ${isVoid ? "void" : "i32"} { ${[...decls, ...body].join(" ")} }`,
+    );
     userFns.push(info); // callable by later functions and by tick()
   }
 
-  const tickEnv = { vars: [], tdz: new Set(), fn: null, loopDepth: 0, labels: [], risky: programRisky };
+  const tickEnv = {
+    vars: [],
+    tdz: new Set(),
+    fn: null,
+    loopDepth: 0,
+    labels: [],
+    risky: programRisky,
+  };
   const tickDecls = blockDecls(tickEnv);
   const tickBody = [];
   const bn = 4 + ((rand() * 5) | 0);

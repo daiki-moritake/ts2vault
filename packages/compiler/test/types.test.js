@@ -81,11 +81,7 @@ test("M25: the shipped @ts2vault/compiler .d.ts type-checks a consumer", async (
       encoding: "utf8",
     });
   } catch (e) {
-    assert.fail(
-      "compiler .d.ts failed to type-check:\n" +
-        (e.stdout || "") +
-        (e.stderr || "")
-    );
+    assert.fail("compiler .d.ts failed to type-check:\n" + (e.stdout || "") + (e.stderr || ""));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

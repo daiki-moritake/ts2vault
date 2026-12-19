@@ -73,9 +73,7 @@ test("M25: the shipped @ts2vault/vite .d.ts type-checks a vite.config consumer",
       encoding: "utf8",
     });
   } catch (e) {
-    assert.fail(
-      "vite plugin .d.ts failed to type-check:\n" + (e.stdout || "") + (e.stderr || "")
-    );
+    assert.fail("vite plugin .d.ts failed to type-check:\n" + (e.stdout || "") + (e.stderr || ""));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

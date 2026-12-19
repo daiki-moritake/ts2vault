@@ -40,22 +40,78 @@ export const TRAP = {
 // codegen-level invariant break (bad-jump/unknown-opcode/bad-frame/bad-const
 // mean the bytecode itself is wrong, so a rebuild repeats it).
 const TRAP_META = {
-  "ok": { kind: "ok", recoverable: true, message: "no trap" },
-  "bad-magic": { kind: "load", recoverable: false, message: "not a ts2vault module (bad magic); check the seed/keyB/nonce used to decrypt" },
-  "bad-version": { kind: "load", recoverable: false, message: "bytecode version mismatch; rebuild with a matching compiler/VM" },
-  "truncated": { kind: "load", recoverable: false, message: "module bytes are truncated or corrupt" },
-  "bad-const": { kind: "load", recoverable: false, message: "constant pool is malformed (corrupt module)" },
-  "bad-digest": { kind: "load", recoverable: false, message: "integrity digest failed; the bytecode was altered or the key is wrong" },
-  "stack-underflow": { kind: "logic", recoverable: true, message: "operand stack underflow during a tick" },
-  "stack-overflow": { kind: "logic", recoverable: true, message: "operand stack overflow (STACK_CAP); deep expression/recursion" },
-  "bad-global": { kind: "logic", recoverable: true, message: "out-of-range state/array access during a tick" },
-  "bad-jump": { kind: "logic", recoverable: false, message: "jump target out of range (corrupt bytecode)" },
-  "div-by-zero": { kind: "logic", recoverable: true, message: "division or modulo by zero during a tick" },
-  "unknown-opcode": { kind: "logic", recoverable: false, message: "unknown opcode (corrupt bytecode)" },
-  "step-limit": { kind: "logic", recoverable: true, message: "tick exceeded STEP_LIMIT (runaway loop); the tick was rolled back" },
-  "draw-overflow": { kind: "logic", recoverable: true, message: "tick emitted more than DRAW_CAP draw words" },
-  "call-overflow": { kind: "logic", recoverable: true, message: "call depth exceeded CALL_CAP (deep/infinite recursion)" },
-  "bad-frame": { kind: "logic", recoverable: false, message: "call-frame invariant broken (corrupt bytecode)" },
+  ok: { kind: "ok", recoverable: true, message: "no trap" },
+  "bad-magic": {
+    kind: "load",
+    recoverable: false,
+    message: "not a ts2vault module (bad magic); check the seed/keyB/nonce used to decrypt",
+  },
+  "bad-version": {
+    kind: "load",
+    recoverable: false,
+    message: "bytecode version mismatch; rebuild with a matching compiler/VM",
+  },
+  truncated: { kind: "load", recoverable: false, message: "module bytes are truncated or corrupt" },
+  "bad-const": {
+    kind: "load",
+    recoverable: false,
+    message: "constant pool is malformed (corrupt module)",
+  },
+  "bad-digest": {
+    kind: "load",
+    recoverable: false,
+    message: "integrity digest failed; the bytecode was altered or the key is wrong",
+  },
+  "stack-underflow": {
+    kind: "logic",
+    recoverable: true,
+    message: "operand stack underflow during a tick",
+  },
+  "stack-overflow": {
+    kind: "logic",
+    recoverable: true,
+    message: "operand stack overflow (STACK_CAP); deep expression/recursion",
+  },
+  "bad-global": {
+    kind: "logic",
+    recoverable: true,
+    message: "out-of-range state/array access during a tick",
+  },
+  "bad-jump": {
+    kind: "logic",
+    recoverable: false,
+    message: "jump target out of range (corrupt bytecode)",
+  },
+  "div-by-zero": {
+    kind: "logic",
+    recoverable: true,
+    message: "division or modulo by zero during a tick",
+  },
+  "unknown-opcode": {
+    kind: "logic",
+    recoverable: false,
+    message: "unknown opcode (corrupt bytecode)",
+  },
+  "step-limit": {
+    kind: "logic",
+    recoverable: true,
+    message: "tick exceeded STEP_LIMIT (runaway loop); the tick was rolled back",
+  },
+  "draw-overflow": {
+    kind: "logic",
+    recoverable: true,
+    message: "tick emitted more than DRAW_CAP draw words",
+  },
+  "call-overflow": {
+    kind: "logic",
+    recoverable: true,
+    message: "call depth exceeded CALL_CAP (deep/infinite recursion)",
+  },
+  "bad-frame": {
+    kind: "logic",
+    recoverable: false,
+    message: "call-frame invariant broken (corrupt bytecode)",
+  },
   "no-module": { kind: "host", recoverable: false, message: "no module is loaded" },
 };
 
@@ -64,13 +120,15 @@ const TRAP_META = {
  * @type {ReadonlyArray<{ code: number, name: string, kind: string, recoverable: boolean, message: string }>}
  */
 export const TRAP_INFO = Object.freeze(
-  Object.entries(TRAP).map(([code, name]) => Object.freeze({
-    code: Number(code),
-    name,
-    kind: TRAP_META[name].kind,
-    recoverable: TRAP_META[name].recoverable,
-    message: TRAP_META[name].message,
-  }))
+  Object.entries(TRAP).map(([code, name]) =>
+    Object.freeze({
+      code: Number(code),
+      name,
+      kind: TRAP_META[name].kind,
+      recoverable: TRAP_META[name].recoverable,
+      message: TRAP_META[name].message,
+    }),
+  ),
 );
 
 /**
@@ -84,10 +142,22 @@ export const TRAP_INFO = Object.freeze(
 export function classifyTrap(name) {
   const meta = TRAP_META[name];
   if (!meta) {
-    return Object.freeze({ name: String(name), code: null, kind: "unknown", recoverable: false, message: `unknown trap: ${name}` });
+    return Object.freeze({
+      name: String(name),
+      code: null,
+      kind: "unknown",
+      recoverable: false,
+      message: `unknown trap: ${name}`,
+    });
   }
   const code = TRAP_INFO.find((t) => t.name === name)?.code ?? null;
-  return Object.freeze({ name, code, kind: meta.kind, recoverable: meta.recoverable, message: meta.message });
+  return Object.freeze({
+    name,
+    code,
+    kind: meta.kind,
+    recoverable: meta.recoverable,
+    message: meta.message,
+  });
 }
 
 /**
@@ -103,8 +173,7 @@ export async function loadVm(wasmSource) {
   } else if (wasmSource && typeof wasmSource.then === "function") {
     ({ instance } = await WebAssembly.instantiateStreaming(wasmSource, {}));
   } else {
-    const bytes =
-      wasmSource instanceof Uint8Array ? wasmSource : new Uint8Array(wasmSource);
+    const bytes = wasmSource instanceof Uint8Array ? wasmSource : new Uint8Array(wasmSource);
     ({ instance } = await WebAssembly.instantiate(bytes, {}));
   }
   return { exports: instance.exports, memory: instance.exports.memory };

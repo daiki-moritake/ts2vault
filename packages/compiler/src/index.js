@@ -46,10 +46,8 @@ export function compile(source, opts = {}) {
 
   const rand = () => (Math.random() * 0xffffffff) >>> 0;
   const seed = opts.seed !== undefined ? opts.seed >>> 0 : rand();
-  const layoutSeed =
-    opts.layoutSeed !== undefined ? opts.layoutSeed >>> 0 : rand();
-  const flattenSeed =
-    opts.flattenSeed !== undefined ? opts.flattenSeed >>> 0 : rand();
+  const layoutSeed = opts.layoutSeed !== undefined ? opts.layoutSeed >>> 0 : rand();
+  const flattenSeed = opts.flattenSeed !== undefined ? opts.flattenSeed >>> 0 : rand();
   const keyB = opts.keyB !== undefined ? opts.keyB >>> 0 : DEFAULT_KEY_B;
   const nonce = opts.nonce !== undefined ? opts.nonce >>> 0 : 0;
 
@@ -58,7 +56,11 @@ export function compile(source, opts = {}) {
   const instrs =
     opts.flatten === false
       ? generate(program)
-      : flatten(program, flattenSeed, opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {});
+      : flatten(
+          program,
+          flattenSeed,
+          opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {},
+        );
 
   const asmOpts = {};
   if (opts.weave !== undefined) asmOpts.weave = opts.weave;
