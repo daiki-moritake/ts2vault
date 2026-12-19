@@ -257,6 +257,13 @@ pub struct Vm {
     /// call back into a static jump table — a decompiler sees `call_indirect`
     /// through a runtime-built table, not a labelled `br_table`.
     handlers: [Handler; op::NUM_OPS],
+    /// Code offset (into the per-tick unmasked code) of the instruction whose
+    /// execution produced the most recent trap — i.e. the START pc of the
+    /// faulting opcode, not where decoding stopped. `usize::MAX` means no trap
+    /// has been recorded yet. The host maps this pc back to a `.ts2` source
+    /// position via a build-time pc→source table (M36). Purely diagnostic: it
+    /// is not part of the module wire format and does not affect execution.
+    last_trap_pc: usize,
 }
 
 impl Vm {
@@ -292,6 +299,7 @@ impl Vm {
             ticks_since_check: 0,
             code_scratch: Vec::new(),
             handlers,
+            last_trap_pc: usize::MAX,
         }
     }
 
@@ -386,26 +394,47 @@ impl Vm {
         loop {
             steps += 1;
             if steps > STEP_LIMIT {
+                // StepLimit isn't tied to one instruction; point at where
+                // execution stood when the budget ran out.
+                self.last_trap_pc = pc;
                 return Err(Trap::StepLimit);
             }
             let code_len = self.code_scratch.len();
             if pc >= code_len {
+                self.last_trap_pc = pc;
                 return Err(Trap::Truncated);
             }
+            // Start offset of THIS instruction's opcode byte. Captured before pc
+            // advances so a trap maps to the instruction that caused it, not to
+            // where operand decoding stopped.
+            let op_pc = pc;
             let raw = self.code_scratch[pc];
             pc += 1;
             // physical byte -> logical slot -> table index -> handler
             let slot = match self.module.layout.decode(raw) {
                 Some(logical_op) => logical_op as usize,
-                None => return Err(Trap::UnknownOpcode(raw)),
+                None => {
+                    self.last_trap_pc = op_pc;
+                    return Err(Trap::UnknownOpcode(raw));
+                }
             };
             let idx = self.module.layout.dispatch[slot] as usize;
             let handler = self.handlers[idx]; // fn pointer (Copy), borrow ends here
-            match handler(self, &mut pc)? {
-                Cont::Go => {}
-                Cont::Halt => return Ok(()),
+            match handler(self, &mut pc) {
+                Ok(Cont::Go) => {}
+                Ok(Cont::Halt) => return Ok(()),
+                Err(e) => {
+                    self.last_trap_pc = op_pc;
+                    return Err(e);
+                }
             }
         }
+    }
+
+    /// Code offset of the instruction that caused the most recent trap, or
+    /// `usize::MAX` if none has occurred. See the `last_trap_pc` field.
+    pub fn last_trap_pc(&self) -> usize {
+        self.last_trap_pc
     }
 }
 
@@ -1441,6 +1470,63 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::BadFrame);
+    }
+
+    #[test]
+    fn last_trap_pc_is_max_before_any_trap() {
+        // A clean run records no trap pc; the sentinel stays usize::MAX.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick(), Ok(()));
+        assert_eq!(vm.last_trap_pc(), usize::MAX, "no trap => sentinel");
+    }
+
+    #[test]
+    fn last_trap_pc_points_at_the_faulting_instruction() {
+        // PUSHI 1; PUSHI 0; DIV; HALT  -> DIV traps DivByZero. last_trap_pc must
+        // be the START offset of the DIV opcode (not where operand decode ended,
+        // and not the HALT after it).
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 0);
+        let div_at = code.len(); // offset of the DIV opcode byte
+        code.push(b(&l, Op::Div));
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::DivByZero);
+        assert_eq!(
+            vm.last_trap_pc(),
+            div_at,
+            "pc points at the DIV, not past it"
+        );
+    }
+
+    #[test]
+    fn last_trap_pc_records_an_unknown_opcode_position() {
+        // An unassigned physical byte traps UnknownOpcode at its own offset,
+        // captured before pc advances past it. Precede it with a real PUSHI so
+        // the recorded offset is non-zero (not trivially the entry pc).
+        let l = OpLayout::derive(TEST_SEED);
+        let unassigned = (0u16..=255)
+            .map(|v| v as u8)
+            .find(|&raw| l.decode(raw).is_none())
+            .expect("some byte is unassigned when NUM_OPS < 256");
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 0);
+        let bad_at = code.len(); // offset of the unassigned byte
+        code.push(unassigned);
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::UnknownOpcode(unassigned));
+        assert_eq!(vm.last_trap_pc(), bad_at, "pc points at the unknown byte");
     }
 
     #[test]

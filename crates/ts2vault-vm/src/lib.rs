@@ -178,6 +178,29 @@ pub extern "C" fn i() -> usize {
     unsafe { (*core::ptr::addr_of!(DRAW)).len() }
 }
 
+/// `j()` — code offset of the instruction that caused the most recent trap
+/// (the diagnostic pc for `f()`'s last non-zero return), or -1 if no module is
+/// loaded or no trap has occurred. The host maps this pc to a `.ts2` source
+/// position via a build-time pc→source table (M36). Diagnostic only; reading it
+/// does not change VM state. The offset fits in i32 because the assembler caps
+/// code at 0xFFFF bytes (u16 jump targets).
+#[no_mangle]
+pub extern "C" fn j() -> i32 {
+    unsafe {
+        match &*core::ptr::addr_of!(VM) {
+            Some(vm) => {
+                let pc = vm.last_trap_pc();
+                if pc == usize::MAX {
+                    -1
+                } else {
+                    pc as i32
+                }
+            }
+            None => -1,
+        }
+    }
+}
+
 unsafe fn state_ptr() -> *mut i32 {
     let vmref = &*core::ptr::addr_of!(VM);
     if let Some(vm) = vmref {
