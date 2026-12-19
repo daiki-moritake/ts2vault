@@ -73,6 +73,11 @@ export function useVault(logic, extra) {
   // Latest callbacks in a ref so changing them doesn't rebuild tick/loop.
   const cbRef = useRef({ onTrap, onError });
   cbRef.current = { onTrap, onError };
+  // Latest `initial` in a ref so recover() with no argument reseeds from the
+  // CURRENT initial (not the one captured on first render), while still letting
+  // a caller override per call via recover(init).
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
   const getStats = useCallback(
     () => ({ ticks: statsRef.current.ticks, traps: statsRef.current.traps, lastTrap: statsRef.current.lastTrap, fps: 0 }),
     []
@@ -111,9 +116,18 @@ export function useVault(logic, extra) {
     return () => {
       alive = false;
     };
-    // module identity drives reload; seed/globalIndex travel with it
+    // Reload the VM when any input that changes the decrypted/parsed module or
+    // its slot map changes: `module`, `seed`, `nonce` (all three feed the VM's
+    // decrypt+load), and `globalIndex` (the name->slot map). The plugin emits
+    // all four from one virtual module, so in practice they co-vary with
+    // `module`; listing them makes that correct even for a hand-built legacy
+    // options object that mutates one without the others. `wasm`, `initial` and
+    // `instantiate` are intentionally omitted: `wasm`/`instantiate` travel with
+    // `module`, and re-seeding on every `initial` identity change is NOT wanted
+    // (that is recover()'s job) — this is a deliberate omission, not an
+    // oversight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [module, seed]);
+  }, [module, seed, nonce, globalIndex]);
 
   const tick = useCallback(() => {
     const m = modRef.current;
@@ -141,8 +155,9 @@ export function useVault(logic, extra) {
       cbRef.current.onTrap?.(s.lastTrap);
     }
     return result;
-    // deps are complete: globalIndex and trap are the only reactive values read;
-    // everything else (setters, refs, imported helpers) is stable.
+    // Deps are complete: `globalIndex` and `trap` are the only non-stable
+    // values the body reads (setters/refs/imports are stable), so no
+    // eslint-disable is needed here.
   }, [globalIndex, trap]);
 
   const set = useCallback(
@@ -158,13 +173,13 @@ export function useVault(logic, extra) {
   const recover = useCallback(
     (init) => {
       if (!vmRef.current) return "no-module";
-      const m = instantiate(init ?? initial);
+      const m = instantiate(init ?? initialRef.current);
       statsRef.current.lastTrap = null;
       setTrap(null);
       return m ? "ok" : "no-module";
     },
-    // `initial` is captured once; callers can override per-call.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Reseeds from the explicit `init`, else the latest `initial` (read via
+    // initialRef, so no stale capture). `instantiate` is the only dependency.
     [instantiate]
   );
 
@@ -242,6 +257,10 @@ export function useVaultCanvas(logic, extra) {
   const fpsRef = useRef({ last: 0, ema: 0 });
   const cbRef = useRef({ onTrap, onError, onBackendFallback });
   cbRef.current = { onTrap, onError, onBackendFallback };
+  // Latest `initial` in a ref so recover() with no argument reseeds from the
+  // CURRENT initial, while recover(init) can still override per call.
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
   const getStats = useCallback(
     () => ({ ...statsRef.current }),
     []
@@ -343,8 +362,33 @@ export function useVaultCanvas(logic, extra) {
         backendRef.current = null;
       }
     };
+    // Re-init (teardown + rebuild the VM and backend) when any input that
+    // changes the decrypted module (`module`/`seed`/`nonce`), its slot map
+    // (`globalIndex`), or the chosen renderer (`backend`) changes. A backend
+    // switch can ONLY happen through this effect, so it must be a dependency.
+    // `width`/`height`/`dpr` are intentionally omitted: a pure resize must NOT
+    // tear down and reseed the VM, so it is handled by the dedicated resize
+    // effect below. `initial`/`wasm`/`instantiate` are omitted on purpose —
+    // re-seeding or re-loading on their identity change is not wanted here
+    // (recover() handles reseeding; `wasm`/`instantiate` travel with `module`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [module, seed]);
+  }, [module, seed, nonce, globalIndex, backend]);
+
+  // Dedicated resize effect: a width/height/dpr change resizes the existing
+  // backend in place, preserving VM state — it must NOT rebuild the VM (that is
+  // what the load effect above does on module/backend change). Runs after the
+  // backend exists (`ready`); the load effect already does the initial resize.
+  useEffect(() => {
+    const be = backendRef.current;
+    if (!be) return;
+    const dpr =
+      (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+    be.resize(width, height, dpr);
+    // Deps are complete: width/height drive the resize; `ready` gates this on the
+    // backend being created; `backendName` changes in lockstep with a rebuilt
+    // backend so a post-rebuild resize re-applies the current size to the new
+    // backend. `backendRef`/`window` are stable, so no eslint-disable is needed.
+  }, [width, height, ready, backendName]);
 
   const set = useCallback((name, v) => {
     const m = modRef.current;
@@ -354,7 +398,7 @@ export function useVaultCanvas(logic, extra) {
   const recover = useCallback(
     (init) => {
       if (!vmRef.current) return "no-module";
-      instantiate(init ?? initial);
+      instantiate(init ?? initialRef.current);
       statsRef.current.lastTrap = null;
       fpsRef.current = { last: 0, ema: 0 };
       setTrap(null);
@@ -364,7 +408,8 @@ export function useVaultCanvas(logic, extra) {
       }
       return "ok";
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Reseeds from the explicit `init`, else the latest `initial` (via
+    // initialRef — no stale capture). `instantiate` is the only dependency.
     [instantiate]
   );
 

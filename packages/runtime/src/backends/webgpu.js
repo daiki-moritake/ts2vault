@@ -224,6 +224,19 @@ export class WebGPUBackend {
     if (this.inst) this.inst.destroy();
     if (this.quad) this.quad.destroy();
     if (this.uniform) this.uniform.destroy();
-    // The device is left to GC; destroying it would break a shared adapter.
+    // Unconfigure the canvas context so it releases its swap-chain textures and
+    // stops being bound to the (about-to-be-destroyed) device.
+    if (this.ctx && typeof this.ctx.unconfigure === "function") {
+      this.ctx.unconfigure();
+    }
+    // Destroy the device. It is NOT shared: create() requests a fresh adapter
+    // and device per backend instance (there is no module-level cache), so this
+    // instance owns its device outright. Leaving it to GC leaked a whole
+    // GPUDevice on every unmount/HMR cycle. Guarded + nulled so a double
+    // destroy() (e.g. an async init that resolved after unmount) is a no-op.
+    if (this.device && typeof this.device.destroy === "function") {
+      this.device.destroy();
+    }
+    this.device = null;
   }
 }
