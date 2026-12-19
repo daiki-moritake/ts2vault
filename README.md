@@ -76,6 +76,11 @@ React は薄い表示層に徹し、ゲームの頭脳（ダメージ計算・�
 > いることを解析者が証明する必要が生じる。全パスの先頭で行うのでダミーの定数は M27 でマスク・M30 で分割、
 > ダミー演算は M28/M29/M32 で MBA 置換され、テンプレートとして浮かない。挿入頻度は `weaveRate` で調整可
 > （既定は低め＝ホットループのステップ増を抑制）。コンパイラのみ・v6 のまま）。
+> **M34 実装済み**（除算・剰余の MBA: seed で選んだ `/`・`%` を**ゼロ除算 trap を保存**しつつ形を隠す系列へ書き換え。
+> `a/b == a/(-(-b))`（`NEG NEG DIV`）や剰余を介した DIV ラップ、`a%b == a%(-b)`（`NEG MOD`）、
+> `a%b == a-(a/b)*b`（`OVER OVER DIV MUL SUB`＝**MOD オペコードを消す**）。いずれも全 i32（INT_MIN/-1 の wrap 含む）で
+> 厳密、かつ `b==0` の DivByZero trap を同じ地点で維持。命令置換層（M28/M29/M32）を除算・剰余へ拡張。
+> コンパイラのみ・v6 のまま）。
 > 詳細はロードマップ参照。
 
 ## なぜ解析が難しいのか（二重の壁）
@@ -720,6 +725,23 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       ・同一 seed でバイト決定的、を確認。ランタイム e2e で算術/ビット/比較分岐/配列格納/呼び出しを混ぜた tick を
       多 layout_seed × 境界入力で実 VM == JS 参照。差分ファジング（ref==VM・両コード生成）も緑。全テスト
       （Rust 42・compiler 134・plugin 9・runtime e2e 82・browser e2e 9）緑
+- [x] M34: 除算・剰余の MBA（**コンパイラのみ**・VM/オペコード/VERSION 変更なし・v6 互換）— 命令置換（M28 加減算・
+      M29 XOR・M32 乗算）を除算・剰余へ拡張。ただし除算は乗算同様**安価な DIV なし MBA が存在しない**うえ、どの
+      書き換えも**切り捨て除算の厳密な結果**（`INT_MIN/-1` の wrap 含む）**と `b==0` の DivByZero trap を同じ地点で**
+      保存しなければならない。VM の `DIV` は 0 方向切り捨て・`MOD` の剰余は被除数の符号を取り、どちらも除数 0 で trap。
+      アセンブル段 Pass -1（M28/M29/M32 と同じパス）で seed（`substRng`・確率 1/2）が選んだ `DIV`/`MOD` を各 2 変種へ:
+      `DIV v0: a/b == a/(-(-b))` → `NEG NEG DIV`（除数を二重否定。`-(-b)==b` は INT_MIN でも wrap 一貫）、
+      `DIV v1: DUP DUP DUP SWAP MOD MUL SUB DIV`（素の DIV を消し、先に `MOD` で同じ `b==0` trap を起こす。MOD の値は
+      算術的に吸収され結果は `a/b` のまま＝剰余再結合に見える）、`MOD v0: a%b == a%(-b)` → `NEG MOD`（切り捨て剰余は
+      除数の符号に依らない）、`MOD v1: a%b == a-(a/b)*b` → `OVER OVER DIV MUL SUB`（除算の定義。**MOD オペコードを
+      消す**＝ストリームは `DIV;MUL;SUB` で剰余命令が現れない。内側 DIV が `b==0` で元の MOD と同じく trap）。全変種を
+      i32 高密度グリッド（境界値・ゼロ除数含む）で**値・trap タイミングともに厳密**と数値検証済み。従来同様スタック
+      中立・位置的で平坦化・デコイ・M27/M30・M33 と層が重なり、`noSubst` で個別除外も可能。**検証**: コンパイラ
+      テストで `DIV`/`MOD` のストリームを多 layout_seed でアセンブルし、物理バイトを逆引きして変種の窓が現れること・
+      置換しない seed では素の `DIV`/`MOD` が残り NEG/OVER が現れないことを確認。ランタイム e2e で `a/b`・`a%b` を
+      多 layout_seed × 境界入力（INT_MIN/-1・INT_MAX・46341 等）で実 VM == JS 切り捨て除算、かつ `b==0` が依然
+      `div-by-zero` trap することを確認。差分ファジング（`/`・`%`・`/=`・`%=` を生成・ref==VM・両コード生成・
+      div-by-zero trap も照合）も緑。全テスト（Rust 42・compiler 135・plugin 9・runtime e2e 83・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。
