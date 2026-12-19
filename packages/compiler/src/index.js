@@ -42,7 +42,10 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *            globalIndex: Map<string,number>, plaintextSize: number }}
  */
 export function compile(source, opts = {}) {
-  const program = compileSource(source);
+  // M36: source-position tagging is on by default; `srcMap: false` turns it off
+  // (the no-marker path, used by the byte-identical tests). It only affects the
+  // returned `srcMap` table, never the module bytes.
+  const program = compileSource(source, { srcMap: opts.srcMap !== false });
 
   const rand = () => (Math.random() * 0xffffffff) >>> 0;
   const seed = opts.seed !== undefined ? opts.seed >>> 0 : rand();
@@ -86,6 +89,9 @@ export function compile(source, opts = {}) {
     globals: program.globals,
     globalIndex: program.globalIndex,
     plaintextSize,
+    // M36: pc->{line,col} table for runtime trap reporting. JS-side only (never
+    // encrypted into `module`). Empty when srcMap is disabled.
+    srcMap: asm.srcMap || [],
   };
 }
 

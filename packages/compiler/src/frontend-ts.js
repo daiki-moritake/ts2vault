@@ -99,7 +99,7 @@ export class CompileError extends Error {
  *   `stmts` is the tick() body; `tickLocals` the number of local slots it uses
  *   (0 for code that declares none). `functions` are the other user functions.
  */
-export function compileSource(src) {
+export function compileSource(src, opts = {}) {
   const sf = ts.createSourceFile(
     "game.ts2",
     src,
@@ -118,7 +118,7 @@ export function compileSource(src) {
     throw new CompileError(ts.flattenDiagnosticMessageText(d.messageText, "\n"), pos);
   }
 
-  const b = new Builder(sf);
+  const b = new Builder(sf, { srcMap: opts.srcMap !== false });
   b.run();
   return {
     globals: b.globals,
@@ -151,8 +151,14 @@ function positionInfo(sf, pos) {
 }
 
 class Builder {
-  constructor(sf) {
+  constructor(sf, { srcMap = true } = {}) {
     this.sf = sf;
+    // M36: when on (default), tag each IR node with its `.ts2` source position
+    // so the assembler can build a pc->{line,col} table for runtime trap
+    // reporting. Off => no `.src` is attached, so no source markers flow
+    // downstream and the emitted module bytes are provably unchanged (the guard
+    // the byte-identical tests compile both ways against).
+    this.srcMapEnabled = srcMap;
     this.globals = [];
     this.globalIndex = new Map();
     // Fixed-size arrays: name -> { base, len }. An array occupies `len`
@@ -182,6 +188,20 @@ class Builder {
 
   err(node, msg) {
     return new CompileError(msg, positionInfo(this.sf, node.getStart(this.sf)));
+  }
+
+  // M36: stamp a built IR node with the 1-based source position of the TS node
+  // it came from, unless it already carries one (a more precise inner build, or
+  // a child object reused by an outer erasure, keeps its own). No-op when the
+  // feature is off, when `r` isn't a fresh object, or when `node` has no usable
+  // position. The `.src` rides on the IR only; it emits zero bytes (the
+  // assembler skips the source markers codegen derives from it).
+  attachSrc(r, node) {
+    if (!this.srcMapEnabled) return;
+    if (!r || typeof r !== "object" || r.src !== undefined) return;
+    const start = node.getStart(this.sf);
+    const { line, character } = this.sf.getLineAndCharacterOfPosition(start);
+    r.src = { line: line + 1, col: character + 1 };
   }
 
   run() {
@@ -704,7 +724,14 @@ class Builder {
 
   // --- statements ---
 
+  // M36: public entry for every statement; mirrors `expr` (see there).
   stmt(node) {
+    const r = this.stmtInner(node);
+    this.attachSrc(r, node);
+    return r;
+  }
+
+  stmtInner(node) {
     if (ts.isExpressionStatement(node)) return this.exprStmt(node);
     if (ts.isIfStatement(node)) return this.ifStmt(node);
     if (ts.isWhileStatement(node)) return this.whileStmt(node);
@@ -1522,7 +1549,18 @@ class Builder {
 
   // --- expressions ---
 
+  // M36: public entry for every expression. Builds the IR via exprInner, then
+  // stamps the node's source position onto the result (unless already set by a
+  // more precise inner build — e.g. paren/`as` erasure returns the child
+  // unchanged, which keeps its own, tighter src). Recursion goes through this
+  // wrapper (the 30+ internal `this.expr(...)` calls), so every node is tagged.
   expr(node) {
+    const r = this.exprInner(node);
+    this.attachSrc(r, node);
+    return r;
+  }
+
+  exprInner(node) {
     if (ts.isParenthesizedExpression(node)) return this.expr(node.expression);
 
     // Type assertions `e as i32`, `e satisfies i32`, and the legacy `<i32>e`
