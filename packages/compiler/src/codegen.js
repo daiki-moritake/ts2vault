@@ -1,7 +1,8 @@
 // Code generator: walks the parsed program and emits an instruction list for
-// the assembler. Each `if` gets fresh, unique labels. Large integer literals
-// that don't fit the inline PUSHI niche could be interned via PUSHC; for M1 we
-// always use PUSHI (i32 immediate) since it is simplest and the VM supports it.
+// the assembler. Each `if` gets fresh, unique labels. Integer literals are
+// emitted here as PUSHI (i32 immediate), which is simplest for codegen; the
+// assembler's Pass 0 (M27) then interns every surviving PUSHI into the masked
+// constant pool as PUSHC, so no plaintext immediate reaches the shipped module.
 
 const INT_MIN = -2147483648;
 
