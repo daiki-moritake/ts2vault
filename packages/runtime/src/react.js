@@ -9,7 +9,7 @@
 // avoid bundling a second copy.
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { loadVm, VaultModule, classifyTrap } from "./index.js";
+import { loadVm, VaultModule, classifyTrap, formatTrapFrame } from "./index.js";
 import { createBackend } from "./backends/index.js";
 
 // Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
@@ -216,11 +216,33 @@ function readState(m, globalIndex) {
 // pc→source table that mapped it, `line`/`col` (1-based) and `src`
 // (`{line, col}`). Fields are absent — never null — when nothing mapped, so
 // existing `onTrap` consumers that ignore them are unaffected.
+//
+// M37: it also adds `frame`, a ready-to-print diagnostic (header + `at
+// file:line:col` + a code frame WHEN the dev build attached the source line).
+// In DEV — detected by the resolved position carrying `text`, which only a dev
+// build's srcMap does — it ALSO logs that frame via console.error, so a trap is
+// visible in the console without any app wiring (the runtime analogue of the
+// M35 compile-error overlay). A production build resolves no `text`, so nothing
+// is logged and `frame` is header + `at …` only (never any source text).
 function withSrc(info, m) {
   const pos = m && m.lastTrapPos;
   const pc = m ? m.lastTrapPc : -1;
   if (!pos) return { ...info, pc };
-  return { ...info, pc, line: pos.line, col: pos.col, src: { line: pos.line, col: pos.col } };
+  const frame = formatTrapFrame(info.name, pos);
+  // Dev-only console surfacing: `text` is present iff the plugin ran in dev.
+  if (typeof pos.text === "string" && typeof console !== "undefined" && console.error) {
+    console.error(frame);
+  }
+  const out = {
+    ...info,
+    pc,
+    line: pos.line,
+    col: pos.col,
+    src: { line: pos.line, col: pos.col },
+    frame,
+  };
+  if (typeof pos.text === "string") out.srcText = pos.text;
+  return out;
 }
 
 /**

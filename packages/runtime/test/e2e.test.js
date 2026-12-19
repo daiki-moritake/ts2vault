@@ -9,7 +9,14 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { compile } from "../../compiler/src/index.js";
 import { xorInPlace, keySchedule } from "../../compiler/src/crypto.js";
-import { loadVm, VaultModule, TRAP, TRAP_INFO, classifyTrap } from "../src/index.js";
+import {
+  loadVm,
+  VaultModule,
+  TRAP,
+  TRAP_INFO,
+  classifyTrap,
+  formatTrapFrame,
+} from "../src/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = resolve(
@@ -2565,4 +2572,102 @@ test("M36: an out-of-range array write (bad-global) maps to its source line", as
   assert.equal(m.tick(), "bad-global", "out-of-range subscript traps");
   assert.ok(m.lastTrapPos, "bad-global resolved a position");
   assert.equal(m.lastTrapLine, 5, "the store is on line 5");
+});
+
+// --- M37: trap source frames (dev-only source text + formatTrapFrame) -------
+//
+// M36 resolves a trap to {line, col}. M37 lets the DEV build attach the source
+// LINE TEXT (the Vite plugin does this; the runtime never fabricates it), and
+// adds formatTrapFrame() to render a header + `at file:line:col` + a code frame
+// (line + caret), the runtime analogue of the M35 compile-error overlay. A
+// production position has no `text`, so no frame and no source is ever shown.
+
+test("M37: formatTrapFrame renders a header, an at-line, and a code frame when text is present", () => {
+  // No position: header only.
+  assert.equal(formatTrapFrame("div-by-zero", null), "[ts2vault] runtime trap: div-by-zero");
+
+  // Position with no text (a production position): header + at-line, no frame.
+  assert.equal(
+    formatTrapFrame("div-by-zero", { line: 5, col: 14 }, { file: "game.ts2" }),
+    "[ts2vault] runtime trap: div-by-zero\n  at game.ts2:5:14",
+  );
+
+  // Position WITH text (a dev position): full frame with a caret under col 14.
+  const frame = formatTrapFrame(
+    "div-by-zero",
+    { line: 5, col: 14, text: "  return speed / divisor;" },
+    { file: "game.ts2" },
+  );
+  const expected = [
+    "[ts2vault] runtime trap: div-by-zero",
+    "  at game.ts2:5:14",
+    "",
+    "  5 |   return speed / divisor;",
+    "    |              ^",
+  ].join("\n");
+  assert.equal(frame, expected);
+  // The caret sits col-1 spaces into the source area (under the 14th column).
+  const caretRow = frame.split("\n")[4];
+  assert.equal(caretRow.indexOf("^"), "  5 | ".length + (14 - 1), "caret aligns to column 14");
+
+  // Default file placeholder when none is given.
+  assert.match(formatTrapFrame("step-limit", { line: 1, col: 1 }), /at <ts2>:1:1/);
+});
+
+test("M37: resolveSrc passes through the dev source text; create() handles a table with text", async () => {
+  const src = `let x: i32;\nexport function tick(): void { x = x + 1; }`;
+  const { module, seed, globalIndex } = compile(src);
+  const vm = await freshVm();
+  // A dev-style table: entries carry `text` (as the plugin attaches in dev).
+  const table = [
+    { pc: 0, line: 2, col: 1, text: "line two source" },
+    { pc: 4, line: 3, col: 5, text: "    line three source" },
+  ];
+  const m = VaultModule.create(vm, module, seed, globalIndex, 0, table);
+  assert.deepEqual(
+    m.resolveSrc(0),
+    { line: 2, col: 1, text: "line two source" },
+    "resolveSrc includes text when the entry has it",
+  );
+  assert.deepEqual(
+    m.resolveSrc(7),
+    { line: 3, col: 5, text: "    line three source" },
+    "upper-bound search still works and carries text",
+  );
+  // An entry without text resolves to {line, col} only (no text key).
+  const table2 = [{ pc: 0, line: 9, col: 2 }];
+  const m2 = VaultModule.create(await freshVm(), module, seed, globalIndex, 0, table2);
+  assert.deepEqual(m2.resolveSrc(5), { line: 9, col: 2 }, "no text key when the entry lacks text");
+});
+
+test("M37: a real div-by-zero trap frames to its .ts2 source line when the dev table carries text", async () => {
+  // Division on line 5. Compile, then simulate the dev plugin by attaching each
+  // srcMap entry's source line — exactly what @ts2vault/vite does in serve mode.
+  const src = `
+    let a: i32;
+    let b: i32;
+    export function tick(): void {
+      a = a / b;
+    }
+  `;
+  const { module, seed, globalIndex, srcMap } = compile(src, { seed: 0x3131 });
+  const lines = src.split("\n");
+  const devSrcMap = srcMap.map((e) => ({ ...e, text: lines[e.line - 1] }));
+
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex, 0, devSrcMap);
+  m.set("a", 10).set("b", 0);
+  assert.equal(m.tick(), "div-by-zero");
+
+  const pos = m.lastTrapPos;
+  assert.ok(pos, "a position resolved");
+  assert.equal(pos.line, 5, "division is on line 5");
+  assert.equal(typeof pos.text, "string", "the dev table's text came through resolveSrc");
+  assert.match(pos.text, /a \/ b/, "the framed line is the division statement");
+
+  const frame = formatTrapFrame(m.lastTrap, pos, { file: "game.ts2" });
+  assert.match(frame, /^\[ts2vault\] runtime trap: div-by-zero/, "frame header");
+  assert.match(frame, /at game\.ts2:5:\d+/, "frame at-line");
+  assert.ok(frame.includes(pos.text), "frame includes the source line");
+  assert.ok(frame.includes("^"), "frame has a caret");
 });

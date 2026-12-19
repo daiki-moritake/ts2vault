@@ -36,6 +36,12 @@ export interface TrapClassification {
 export interface SrcPos {
   line: number;
   col: number;
+  /**
+   * M37: the source line's text, present only for a DEV build (the plugin
+   * attaches it so a trap can render a code frame); absent in a production
+   * build, which never ships source text.
+   */
+  text?: string;
 }
 
 /** One entry of a build's pc→source table (M36), as emitted by `compile()`. */
@@ -44,6 +50,12 @@ export interface SrcMapEntry {
   pc: number;
   line: number;
   col: number;
+  /**
+   * M37: the source line's text. The compiler/`compile()` never sets this; the
+   * Vite plugin attaches it in DEV only (a production build omits it). The
+   * runtime passes it through {@link SrcPos.text} for code-frame rendering.
+   */
+  text?: string;
 }
 
 /** One row of {@link TRAP_INFO}. */
@@ -71,6 +83,20 @@ export const TRAP_INFO: ReadonlyArray<Readonly<TrapInfo>>;
  * host callback is always safe.
  */
 export function classifyTrap(name: string): Readonly<TrapClassification>;
+
+/**
+ * M37: format a trap into a developer-facing diagnostic string — a header
+ * (`[ts2vault] runtime trap: <name>`), an `at <file>:line:col` line when a
+ * position resolved, and a code frame (source line + caret) WHEN `pos.text` is
+ * present (a dev build attaches it; a production build never does, so the frame
+ * is omitted and no source text is shown). Mirrors the M35 compile-error frame
+ * for runtime traps. Pure; never throws.
+ */
+export function formatTrapFrame(
+  name: string,
+  pos?: SrcPos | null,
+  opts?: { file?: string }
+): string;
 
 /** A loaded wasm instance, as returned by {@link loadVm}. */
 export interface Vm {

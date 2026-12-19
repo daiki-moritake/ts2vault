@@ -31,9 +31,11 @@ async function withTmp(fn) {
   }
 }
 
-// Drive a plugin through configResolved(build) + load() for one source file.
-async function compileVia(plugin, srcPath) {
-  plugin.configResolved({ root: process.cwd(), command: "build" });
+// Drive a plugin through configResolved + load() for one source file. `command`
+// defaults to "build"; pass "serve" to exercise the dev path (M37 attaches
+// source text to the srcMap only in dev).
+async function compileVia(plugin, srcPath, command = "build") {
+  plugin.configResolved({ root: process.cwd(), command });
   const ctx = {
     emitFile: () => "REF",
     error: (m) => {
@@ -42,6 +44,13 @@ async function compileVia(plugin, srcPath) {
   };
   await plugin.buildStart.call(ctx);
   return plugin.load.call(ctx, srcPath + "?import&vault");
+}
+
+// Pull the `export const srcMap = [...]` array out of emitted module source.
+function parseEmittedSrcMap(out) {
+  const m = out.match(/export const srcMap = (\[.*?\]);/s);
+  assert.ok(m, "srcMap export must be present");
+  return JSON.parse(m[1]);
 }
 
 test("load() compiles a ?vault import to encrypted bytes + wasm handle", async () => {
@@ -76,11 +85,8 @@ export function tick(): void {
     await writeFile(srcPath, src);
     const out = await compileVia(ts2vault({ wasmPath: WASM }), srcPath);
 
-    // Pull the literal array out of the `export const srcMap = [...]` line and
-    // parse it (it's JSON by construction).
-    const m = out.match(/export const srcMap = (\[.*?\]);/s);
-    assert.ok(m, "srcMap export must be present");
-    const srcMap = JSON.parse(m[1]);
+    // Pull the literal array out of the `export const srcMap = [...]` line.
+    const srcMap = parseEmittedSrcMap(out);
     assert.ok(Array.isArray(srcMap) && srcMap.length > 0, "srcMap is a non-empty array");
 
     // Every entry is {pc, line, col}, monotonic by pc, 1-based line/col.
@@ -106,6 +112,48 @@ export function tick(): void {
     // independence is proven on the compiler side by the byte-identical
     // srcMap-on-vs-off tests; here we just confirm the table is emitted as a
     // separate JS export, not baked into the module string.)
+  });
+});
+
+test("M37: a DEV build attaches the source line to each srcMap entry; a production build does not", async () => {
+  await withTmp(async (dir) => {
+    // A division on a known line (line 4) gives a span whose source text we know.
+    const src = `let a: i32;
+let b: i32;
+export function tick(): void {
+  a = a / b;
+}`;
+    const srcPath = join(dir, "game.ts2");
+    await writeFile(srcPath, src);
+
+    // DEV (command: "serve"): each entry carries `text`, the raw source line.
+    const dev = parseEmittedSrcMap(
+      await compileVia(ts2vault({ wasmPath: WASM }), srcPath, "serve"),
+    );
+    assert.ok(dev.length > 0, "dev srcMap is non-empty");
+    for (const e of dev) {
+      assert.equal(typeof e.text, "string", "every dev entry carries source text");
+      // The attached text is exactly the source's physical line (1-based).
+      assert.equal(e.text, src.split("\n")[e.line - 1], `entry line ${e.line} text matches source`);
+    }
+    // The division's entry (line 4) frames the real statement.
+    const divEntry = dev.find((e) => e.line === 4);
+    assert.ok(divEntry, "the division maps to line 4");
+    assert.equal(divEntry.text, "  a = a / b;");
+
+    // PRODUCTION (command: "build"): NO entry carries any source text — the
+    // shipped table stays {pc, line, col} exactly as M36 decided.
+    const prod = parseEmittedSrcMap(
+      await compileVia(ts2vault({ wasmPath: WASM }), srcPath, "build"),
+    );
+    assert.ok(prod.length > 0, "prod srcMap is non-empty");
+    for (const e of prod) {
+      assert.equal(e.text, undefined, "a production entry never carries source text");
+      assert.deepEqual(Object.keys(e).sort(), ["col", "line", "pc"], "prod entry is {pc,line,col}");
+    }
+    // And the production module source never contains the source line as text.
+    const prodOut = await compileVia(ts2vault({ wasmPath: WASM }), srcPath, "build");
+    assert.ok(!prodOut.includes("a = a / b"), "no .ts2 source text leaks into a production build");
   });
 });
 
