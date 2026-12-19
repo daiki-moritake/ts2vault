@@ -141,7 +141,8 @@ export function useVault(logic, extra) {
       cbRef.current.onTrap?.(s.lastTrap);
     }
     return result;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // deps are complete: globalIndex and trap are the only reactive values read;
+    // everything else (setters, refs, imported helpers) is stable.
   }, [globalIndex, trap]);
 
   const set = useCallback(

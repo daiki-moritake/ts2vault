@@ -15,3 +15,15 @@ lto = true
 panic = "abort"
 codegen-units = 1
 strip = true
+
+# Lint gating is enforced in CI rather than via a `[lints]` table here, on
+# purpose. The gate runs `cargo clippy --target wasm32-unknown-unknown --
+# -D warnings` — i.e. default clippy, promoted to errors, scoped to the shipped
+# wasm library. A `[lints]` table would apply to ALL targets including the test
+# module, whose hand-rolled byte-building fixtures intentionally use styles
+# clippy dislikes (e.g. `vec_init_then_push`); keeping the gate in CI lets a
+# local `cargo test` on the native target stay quiet while the shipped code is
+# held to default clippy with zero warnings. Stricter, VM-specific lints
+# (`arithmetic_side_effects`, `indexing_slicing`) were evaluated and deferred:
+# they fire ~64× on the intentional wrapping/avalanche arithmetic in crypto and
+# the digest, which is already panic-safe, so they are noise today.

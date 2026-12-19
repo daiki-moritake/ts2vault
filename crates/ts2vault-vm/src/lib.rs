@@ -14,7 +14,15 @@
 //!   4. JS reads/writes i32 state slots at the returned pointer.
 //!   5. JS calls `f()` to run one tick. Returns 0 on success, nonzero trap code.
 
+// The wasm ABI is a set of `extern "C"` entry points that JS calls with raw
+// pointers into this module's linear memory (see the module doc above). They
+// intentionally take `*const u8`/`*mut i32` and dereference them, which clippy
+// flags as `not_unsafe_ptr_arg_deref` / wants `missing_safety_doc`. Marking the
+// exports `unsafe` is not an option (they are the C ABI surface JS imports), so
+// these two lints are allowed crate-wide; each raw-pointer deref is guarded by
+// an explicit null/len check inside its own `unsafe` block.
 #![allow(clippy::missing_safety_doc)]
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 mod crypto;
 mod opcodes;
@@ -176,8 +184,8 @@ unsafe fn state_ptr() -> *mut i32 {
         let st = &mut *core::ptr::addr_of_mut!(STATE);
         st.clear();
         st.resize(vm.num_globals(), 0);
-        for i in 0..vm.num_globals() {
-            st[i] = vm.get_global(i);
+        for (i, slot) in st.iter_mut().enumerate() {
+            *slot = vm.get_global(i);
         }
         st.as_mut_ptr()
     } else {
@@ -196,8 +204,8 @@ unsafe fn sync_state_in(vm: &mut Vm) {
 /// Copy the VM globals back out into the JS-visible STATE window after a tick.
 unsafe fn sync_state_out(vm: &Vm) {
     let st = &mut *core::ptr::addr_of_mut!(STATE);
-    for i in 0..st.len() {
-        st[i] = vm.get_global(i);
+    for (i, slot) in st.iter_mut().enumerate() {
+        *slot = vm.get_global(i);
     }
 }
 

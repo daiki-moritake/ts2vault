@@ -119,9 +119,7 @@ impl Module {
         }
 
         let consts_start: usize = HEADER;
-        let consts_bytes = num_consts
-            .checked_mul(4)
-            .ok_or(Trap::Truncated)?;
+        let consts_bytes = num_consts.checked_mul(4).ok_or(Trap::Truncated)?;
         let code_start = consts_start
             .checked_add(consts_bytes)
             .ok_or(Trap::Truncated)?;
@@ -132,7 +130,12 @@ impl Module {
         let mut consts = Vec::with_capacity(num_consts);
         for i in 0..num_consts {
             let o = consts_start + i * 4;
-            consts.push(i32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]));
+            consts.push(i32::from_le_bytes([
+                buf[o],
+                buf[o + 1],
+                buf[o + 2],
+                buf[o + 3],
+            ]));
         }
 
         let mut header_integrity = [0u8; 8];
@@ -178,8 +181,7 @@ impl Module {
     /// parse-time check hashed: the header integrity bytes [6..14] followed by
     /// the consts-and-code body [18..].
     fn verify_integrity(&self, code: &[u8]) -> Result<(), Trap> {
-        let mut integrity: Vec<u8> =
-            Vec::with_capacity(8 + self.consts.len() * 4 + code.len());
+        let mut integrity: Vec<u8> = Vec::with_capacity(8 + self.consts.len() * 4 + code.len());
         integrity.extend_from_slice(&self.header_integrity);
         for c in &self.consts {
             integrity.extend_from_slice(&c.to_le_bytes());
@@ -263,6 +265,9 @@ impl Vm {
 
         // Handlers in canonical (logical slot) order, then scattered into the
         // table at their per-build positions.
+        // rustfmt::skip: hand-aligned to mirror `op::LOGICAL` row-for-row so the
+        // slot↔handler correspondence is visually checkable; keep the grouping.
+        #[rustfmt::skip]
         let canonical: [Handler; op::NUM_OPS] = [
             h_halt, h_pushc, h_pushi, h_loadg, h_storeg, h_dup, h_drop,
             h_add, h_sub, h_mul, h_div, h_mod, h_neg, h_min, h_max,
@@ -546,7 +551,10 @@ fn h_call(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     for _ in 0..nlocals {
         vm.stack.push(0);
     }
-    vm.call_stack.push(Frame { ret_pc: *pc, ret_fp: vm.fp });
+    vm.call_stack.push(Frame {
+        ret_pc: *pc,
+        ret_fp: vm.fp,
+    });
     vm.fp = new_fp;
     *pc = addr;
     Ok(Cont::Go)
@@ -646,7 +654,8 @@ binop!(h_bor, |a, b| a | b);
 binop!(h_bxor, |a, b| a ^ b);
 binop!(h_shl, |a, b| a.wrapping_shl((b & 31) as u32));
 binop!(h_shr, |a, b| a.wrapping_shr((b & 31) as u32)); // arithmetic (i32)
-binop!(h_ushr, |a, b| ((a as u32).wrapping_shr((b & 31) as u32)) as i32); // logical
+binop!(h_ushr, |a, b| ((a as u32).wrapping_shr((b & 31) as u32))
+    as i32); // logical
 
 fn h_div(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let b = vm.pop()?;
@@ -750,12 +759,16 @@ mod tests {
     fn damage_module() -> Vec<u8> {
         let l = OpLayout::derive(TEST_SEED);
         let mut code = Vec::new();
-        code.push(b(&l, Op::LoadG)); code.extend_from_slice(&0u16.to_le_bytes());
-        code.push(b(&l, Op::PushI)); code.extend_from_slice(&20i32.to_le_bytes());
+        code.push(b(&l, Op::LoadG));
+        code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&20i32.to_le_bytes());
         code.push(b(&l, Op::Sub));
-        code.push(b(&l, Op::PushI)); code.extend_from_slice(&0i32.to_le_bytes());
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&0i32.to_le_bytes());
         code.push(b(&l, Op::Max));
-        code.push(b(&l, Op::StoreG)); code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::StoreG));
+        code.extend_from_slice(&0u16.to_le_bytes());
         code.push(b(&l, Op::Halt));
         module_bytes(1, code)
     }
@@ -784,8 +797,10 @@ mod tests {
     fn div_by_zero_traps() {
         let l = OpLayout::derive(TEST_SEED);
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); code.extend_from_slice(&10i32.to_le_bytes());
-        code.push(b(&l, Op::PushI)); code.extend_from_slice(&0i32.to_le_bytes());
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&10i32.to_le_bytes());
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&0i32.to_le_bytes());
         code.push(b(&l, Op::Div));
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(0, code)).unwrap();
@@ -810,10 +825,13 @@ mod tests {
         ];
         for &(bop, rhs, want) in cases {
             let mut code = Vec::new();
-            code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
-            code.push(b(&l, Op::PushI)); emit_i32(&mut code, rhs);
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, a);
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, rhs);
             code.push(b(&l, bop));
-            code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+            code.push(b(&l, Op::StoreG));
+            emit_u16(&mut code, 0);
             code.push(b(&l, Op::Halt));
             let m = Module::parse(&module_bytes(1, code)).unwrap();
             let mut vm = Vm::new(m);
@@ -828,12 +846,17 @@ mod tests {
         let l = OpLayout::derive(TEST_SEED);
         let (a, bb): (i32, i32) = (7, 11);
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, bb);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, a);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, bb);
         code.push(b(&l, Op::Over)); // stack: a b a
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0); // g0 = a (top)
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 1); // g1 = b
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 2); // g2 = a
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0); // g0 = a (top)
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 1); // g1 = b
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 2); // g2 = a
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(3, code)).unwrap();
         let mut vm = Vm::new(m);
@@ -847,7 +870,8 @@ mod tests {
     fn over_on_short_stack_underflows() {
         let l = OpLayout::derive(TEST_SEED);
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 1); // only one value
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1); // only one value
         code.push(b(&l, Op::Over));
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(0, code)).unwrap();
@@ -861,11 +885,15 @@ mod tests {
         let l = OpLayout::derive(TEST_SEED);
         let (a, bb): (i32, i32) = (7, 11);
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, bb); // a b
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, a);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, bb); // a b
         code.push(b(&l, Op::Swap)); // b a
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0); // g0 = a (top)
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 1); // g1 = b
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0); // g0 = a (top)
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 1); // g1 = b
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(2, code)).unwrap();
         let mut vm = Vm::new(m);
@@ -878,7 +906,8 @@ mod tests {
     fn swap_on_short_stack_underflows() {
         let l = OpLayout::derive(TEST_SEED);
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 1);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1);
         code.push(b(&l, Op::Swap));
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(0, code)).unwrap();
@@ -903,14 +932,21 @@ mod tests {
         // assembler's emitted shape). Verify across edge pairs.
         let l = OpLayout::derive(TEST_SEED);
         let pairs: &[(i32, i32)] = &[
-            (0, 0), (-1, -1), (i32::MIN, i32::MAX), (123456, -654321),
-            (i32::MIN, i32::MIN), (-1, i32::MIN), (i32::MAX, i32::MAX),
+            (0, 0),
+            (-1, -1),
+            (i32::MIN, i32::MAX),
+            (123456, -654321),
+            (i32::MIN, i32::MIN),
+            (-1, i32::MIN),
+            (i32::MAX, i32::MAX),
             (0x5555_5555u32 as i32, 0x3333_3333),
         ];
         for &(a, c) in pairs {
             let mut code = Vec::new();
-            code.push(b(&l, Op::PushI)); emit_i32(&mut code, a);
-            code.push(b(&l, Op::PushI)); emit_i32(&mut code, c); // a c
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, a);
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, c); // a c
             code.push(b(&l, Op::Over)); // a c a
             code.push(b(&l, Op::Over)); // a c a c
             code.push(b(&l, Op::Swap)); // a c c a
@@ -919,7 +955,8 @@ mod tests {
             code.push(b(&l, Op::Add)); //  a c (2*(a&c))
             code.push(b(&l, Op::Sub)); //  a (c - 2*(a&c))
             code.push(b(&l, Op::Add)); //  (a + c - 2*(a&c))
-            code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+            code.push(b(&l, Op::StoreG));
+            emit_u16(&mut code, 0);
             code.push(b(&l, Op::Halt));
             let m = Module::parse(&module_bytes(1, code)).unwrap();
             let mut vm = Vm::new(m);
@@ -933,10 +970,13 @@ mod tests {
         // A shift count >= 32 must not panic (Rust would) — the VM masks & 31.
         let l = OpLayout::derive(TEST_SEED);
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 1);
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 33); // 33 & 31 == 1
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 33); // 33 & 31 == 1
         code.push(b(&l, Op::Shl));
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(1, code)).unwrap();
         let mut vm = Vm::new(m);
@@ -1025,7 +1065,11 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(hit, Err(Trap::BadDigest), "runtime re-check must catch the patch");
+        assert_eq!(
+            hit,
+            Err(Trap::BadDigest),
+            "runtime re-check must catch the patch"
+        );
     }
 
     #[test]
@@ -1074,21 +1118,26 @@ mod tests {
 
         // --- add(a, b): a is local 0, b is local 1, no extra locals. ---
         let mut addf = Vec::new();
-        addf.push(b(&l, Op::LoadL)); emit_u16(&mut addf, 0); // a
-        addf.push(b(&l, Op::LoadL)); emit_u16(&mut addf, 1); // b
+        addf.push(b(&l, Op::LoadL));
+        emit_u16(&mut addf, 0); // a
+        addf.push(b(&l, Op::LoadL));
+        emit_u16(&mut addf, 1); // b
         addf.push(b(&l, Op::Add));
         addf.push(b(&l, Op::Ret));
 
         // --- tick body: push 30, 12; CALL add; STOREG 0; HALT. ---
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 30);
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 12);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 30);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 12);
         code.push(b(&l, Op::Call)); // addr filled below
         let call_addr_at = code.len();
         emit_u16(&mut code, 0); // placeholder
         code.push(2u8); // nargs
         code.push(0u8); // nlocals
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
         code.push(b(&l, Op::Halt));
 
         let add_off = code.len() as u16;
@@ -1110,23 +1159,30 @@ mod tests {
 
         // f: param x = local 0; local t = local 1 (one extra local).
         let mut f = Vec::new();
-        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // x
-        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // x
+        f.push(b(&l, Op::LoadL));
+        emit_u16(&mut f, 0); // x
+        f.push(b(&l, Op::LoadL));
+        emit_u16(&mut f, 0); // x
         f.push(b(&l, Op::Mul));
-        f.push(b(&l, Op::StoreL)); emit_u16(&mut f, 1); // t = x*x
-        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 1); // t
-        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::StoreL));
+        emit_u16(&mut f, 1); // t = x*x
+        f.push(b(&l, Op::LoadL));
+        emit_u16(&mut f, 1); // t
+        f.push(b(&l, Op::PushI));
+        emit_i32(&mut f, 1);
         f.push(b(&l, Op::Add));
         f.push(b(&l, Op::Ret));
 
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 6);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 6);
         code.push(b(&l, Op::Call));
         let at = code.len();
         emit_u16(&mut code, 0);
         code.push(1u8); // nargs
         code.push(1u8); // nlocals (t)
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
         code.push(b(&l, Op::Halt));
         let off = code.len() as u16;
         code[at] = (off & 0xff) as u8;
@@ -1151,13 +1207,15 @@ mod tests {
         // tick body size is fixed, so lay it out, then build fact referencing
         // its known start.
         let mut code = Vec::new();
-        code.push(b(&l, Op::PushI)); emit_i32(&mut code, 5);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 5);
         code.push(b(&l, Op::Call));
         let call_at = code.len();
         emit_u16(&mut code, 0);
         code.push(1u8); // nargs
         code.push(0u8); // nlocals
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
         code.push(b(&l, Op::Halt));
 
         let fact_off = code.len();
@@ -1167,20 +1225,26 @@ mod tests {
         // fact body. n = local 0. Use JZ/JMP with absolute addrs we patch.
         // if (n <= 1) return 1; else return n * fact(n-1);
         let mut f = Vec::new();
-        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // n
-        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::LoadL));
+        emit_u16(&mut f, 0); // n
+        f.push(b(&l, Op::PushI));
+        emit_i32(&mut f, 1);
         f.push(b(&l, Op::Le)); // n <= 1
         f.push(b(&l, Op::Jz)); // if false, jump to recursive branch
         let jz_at = f.len();
         emit_u16(&mut f, 0); // patched to else-branch absolute addr
-        // then: return 1
-        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+                             // then: return 1
+        f.push(b(&l, Op::PushI));
+        emit_i32(&mut f, 1);
         f.push(b(&l, Op::Ret));
         // else: return n * fact(n-1)
         let else_off = (fact_off + f.len()) as u16;
-        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // n
-        f.push(b(&l, Op::LoadL)); emit_u16(&mut f, 0); // n
-        f.push(b(&l, Op::PushI)); emit_i32(&mut f, 1);
+        f.push(b(&l, Op::LoadL));
+        emit_u16(&mut f, 0); // n
+        f.push(b(&l, Op::LoadL));
+        emit_u16(&mut f, 0); // n
+        f.push(b(&l, Op::PushI));
+        emit_i32(&mut f, 1);
         f.push(b(&l, Op::Sub)); // n-1
         f.push(b(&l, Op::Call));
         let rec_at = f.len();
@@ -1214,7 +1278,8 @@ mod tests {
         emit_u16(&mut code, 0);
         code.push(0u8); // nargs
         code.push(0u8); // nlocals
-        code.push(b(&l, Op::StoreG)); emit_u16(&mut code, 0);
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
         code.push(b(&l, Op::Halt));
         let off = code.len();
         code[at] = (off as u16 & 0xff) as u8;
@@ -1222,7 +1287,8 @@ mod tests {
 
         // loop: CALL loop (nargs 0, nlocals 0); RET
         let mut f = Vec::new();
-        f.push(b(&l, Op::Call)); emit_u16(&mut f, off as u16);
+        f.push(b(&l, Op::Call));
+        emit_u16(&mut f, off as u16);
         f.push(0u8);
         f.push(0u8);
         f.push(b(&l, Op::Ret));

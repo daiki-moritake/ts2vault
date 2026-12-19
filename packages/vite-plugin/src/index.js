@@ -64,7 +64,7 @@ function vaultTarget(id) {
 // `ctx.error(obj)` throws, so callers `throw errorFromCompile(...)` for control
 // flow even though the throw happens inside; if `ctx.error` is somehow absent we
 // return a decorated Error for the caller to throw.
-function errorFromCompile(ctx, e, file, source) {
+function errorFromCompile(ctx, e, file) {
   const isCompile = e && e.name === "CompileError";
   const message = isCompile ? `[ts2vault] ${e.reason || e.message}` : `[ts2vault] ${e && e.message ? e.message : String(e)}`;
   const err = { message, id: file, plugin: "ts2vault", cause: e };
@@ -259,7 +259,7 @@ export default function ts2vault(opts = {}) {
         // code frame (clickable), instead of a bare message string. The compiler
         // already computes line/column/frame (CompileError); we just map them to
         // the fields Vite reads: `id`, `loc`, `frame`. `this.error` throws.
-        throw errorFromCompile(this, e, file, source);
+        throw errorFromCompile(this, e, file);
       }
       const { module, seed, layoutSeed, flattenSeed, keyB: usedKeyB, nonce: usedNonce, globals, globalIndex } =
         compiled;
