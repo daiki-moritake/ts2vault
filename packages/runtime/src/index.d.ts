@@ -32,6 +32,20 @@ export interface TrapClassification {
   message: string;
 }
 
+/** A 1-based `.ts2` source position (M36). */
+export interface SrcPos {
+  line: number;
+  col: number;
+}
+
+/** One entry of a build's pc→source table (M36), as emitted by `compile()`. */
+export interface SrcMapEntry {
+  /** VM code offset the span starts at. */
+  pc: number;
+  line: number;
+  col: number;
+}
+
 /** One row of {@link TRAP_INFO}. */
 export interface TrapInfo {
   code: number;
@@ -89,6 +103,9 @@ export class VaultModule {
    *                        {@link get}/{@link set} by name.
    * @param nonce           per-session key rotation (M12); must match the nonce
    *                        the module was encrypted with (`0` by default).
+   * @param srcMap          optional M36 pc→source table from `compile()` (JS
+   *                        side only; never crosses into wasm). When given, a
+   *                        trap resolves {@link lastTrapPos}/{@link lastTrapLine}.
    * @throws if the module fails to load (bad bytes or seed/keyB/nonce).
    */
   static create(
@@ -96,7 +113,8 @@ export class VaultModule {
     encryptedModule: Uint8Array,
     seed: number,
     globalIndex?: Map<string, number>,
-    nonce?: number
+    nonce?: number,
+    srcMap?: ReadonlyArray<SrcMapEntry> | null
   ): VaultModule;
 
   /** Count of successful (`"ok"`) ticks run through this module (M23). */
@@ -105,6 +123,19 @@ export class VaultModule {
   trapCount: number;
   /** The most recent non-`"ok"` trap name, or `null` (M23). */
   lastTrap: string | null;
+  /**
+   * M36: VM code offset of the most recent trap's faulting instruction (from
+   * the wasm `j()` export), or `-1` if no trap has occurred or the VM reports
+   * none. Set on every non-`"ok"` {@link tick}.
+   */
+  lastTrapPc: number;
+  /**
+   * M36: the most recent trap's `.ts2` source position (1-based), or `null`
+   * when no pc→source table was supplied or the pc could not be mapped.
+   */
+  lastTrapPos: SrcPos | null;
+  /** M36: the 1-based `.ts2` source line of the most recent trap, or `-1`. */
+  readonly lastTrapLine: number;
 
   /** Number of state slots in the module. */
   readonly numGlobals: number;
@@ -119,6 +150,14 @@ export class VaultModule {
   set(name: string, v: number): this;
   /** Snapshot all slots as a plain array (for rendering). */
   snapshot(): number[];
+
+  /**
+   * M36: map a VM code offset to its `.ts2` source position using the supplied
+   * pc→source table. Returns the entry with the greatest `pc` that is ≤ the
+   * queried `pc`, or `null` when there is no table or the pc maps to nothing.
+   * Pure — does not touch VM state.
+   */
+  resolveSrc(pc: number): SrcPos | null;
 
   /**
    * The draw-command buffer produced by the most recent {@link tick}, as an

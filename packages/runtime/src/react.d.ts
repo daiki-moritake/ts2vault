@@ -8,6 +8,21 @@ import type { RefObject } from "react";
 import type { TrapClassification } from "./index.js";
 
 /**
+ * A trap classification enriched with M36 source diagnostics: the faulting VM
+ * code offset and, when the build shipped a pc→source table that mapped it, the
+ * 1-based `.ts2` position. `line`/`col`/`src` are absent (never `null`) when
+ * nothing mapped, so consumers that read only {@link TrapClassification} fields
+ * are unaffected.
+ */
+export interface TrapEvent extends TrapClassification {
+  /** Faulting VM code offset, or `-1` when the VM reports none. */
+  pc: number;
+  line?: number;
+  col?: number;
+  src?: { line: number; col: number };
+}
+
+/**
  * The single `logic` object the @ts2vault/vite plugin emits for a `?vault`
  * import. Carries everything the runtime needs: encrypted bytecode, the build
  * seed/nonce, the state-slot name map, and a fetch of the VM wasm.
@@ -26,7 +41,7 @@ export interface VaultLogic {
 export interface VaultStats {
   ticks: number;
   traps: number;
-  lastTrap: TrapClassification | null;
+  lastTrap: TrapEvent | null;
   fps: number;
 }
 
@@ -37,7 +52,7 @@ export interface UseVaultOptions {
   /** Per-session key rotation (M12); must match the module's nonce. */
   nonce?: number;
   /** Called once when a tick traps, with the structured classification. */
-  onTrap?: (info: TrapClassification) => void;
+  onTrap?: (info: TrapEvent) => void;
   /**
    * Called if a tick throws a JS error (not a VM trap); the hook then stops and
    * sets `error` instead of letting the exception escape.

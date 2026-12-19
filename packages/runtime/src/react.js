@@ -164,7 +164,7 @@ export function useVault(logic, extra) {
       s.ticks++;
     } else {
       s.traps++;
-      s.lastTrap = classifyTrap(result);
+      s.lastTrap = withSrc(classifyTrap(result), m);
       setTrap(result);
       cbRef.current.onTrap?.(s.lastTrap);
     }
@@ -206,6 +206,20 @@ function readState(m, globalIndex) {
   const obj = {};
   for (const [name, idx] of globalIndex) obj[name] = snap[idx];
   return obj;
+}
+
+// M36: enrich a classified trap with the `.ts2` source position the module
+// resolved for the faulting pc, so onTrap/getStats can show WHERE a tick failed.
+// classifyTrap() returns a frozen record; this returns a new object that adds
+// `pc` (the faulting VM code offset, or -1) and, when the build shipped a
+// pc→source table that mapped it, `line`/`col` (1-based) and `src`
+// (`{line, col}`). Fields are absent — never null — when nothing mapped, so
+// existing `onTrap` consumers that ignore them are unaffected.
+function withSrc(info, m) {
+  const pos = m && m.lastTrapPos;
+  const pc = m ? m.lastTrapPc : -1;
+  if (!pos) return { ...info, pc };
+  return { ...info, pc, line: pos.line, col: pos.col, src: { line: pos.line, col: pos.col } };
 }
 
 /**
@@ -318,7 +332,7 @@ export function useVaultCanvas(logic, extra) {
       // frame produced (leave the canvas as-is) and wait for recover().
       rafRef.current = 0;
       s.traps++;
-      s.lastTrap = classifyTrap(r);
+      s.lastTrap = withSrc(classifyTrap(r), m);
       setTrap(r);
       cbRef.current.onTrap?.(s.lastTrap);
     }
