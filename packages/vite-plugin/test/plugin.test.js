@@ -55,6 +55,49 @@ test("load() compiles a ?vault import to encrypted bytes + wasm handle", async (
   });
 });
 
+test("M35: a .ts2 compile error surfaces as a structured Vite error (id/loc/frame)", async () => {
+  // DX: when the logic has a compile error, load() must raise it in Vite/Rollup's
+  // structured shape so the dev overlay and terminal show file:line:column plus a
+  // code frame, not a bare message. We drive load() with a Vite-like `this.error`
+  // that attaches the error object's fields and throws (as Rollup's does).
+  await withTmp(async (dir) => {
+    const src = join(dir, "game.ts2");
+    // `atk` is never declared -> "unknown variable 'atk'" at a known line/col.
+    await writeFile(src, `
+      let hp: i32;
+      export function tick(): void {
+        hp = max(hp - atk, 0);
+      }
+    `);
+    const plugin = ts2vault({ wasmPath: WASM });
+    plugin.configResolved({ root: process.cwd(), command: "serve" });
+    const ctx = {
+      emitFile: () => "REF",
+      // Mimic Rollup's this.error(obj): attach fields, throw.
+      error: (e) => {
+        const err = typeof e === "string" ? new Error(e) : Object.assign(new Error(e.message), e);
+        throw err;
+      },
+    };
+    let thrown;
+    try {
+      await plugin.load.call(ctx, src + "?import&vault");
+    } catch (e) {
+      thrown = e;
+    }
+    assert.ok(thrown, "load() must throw on a compile error");
+    assert.match(thrown.message, /ts2vault/);
+    assert.match(thrown.message, /unknown variable 'atk'/);
+    assert.equal(thrown.id, src, "error id must point at the .ts2 file");
+    assert.ok(thrown.loc, "error must carry a loc");
+    assert.equal(thrown.loc.file, src);
+    assert.equal(thrown.loc.line, 4, "line of the `hp = max(hp - atk, 0)` statement");
+    assert.ok(thrown.loc.column > 0, "a 1-based column");
+    assert.ok(thrown.frame && thrown.frame.includes("atk"), "frame must show the offending source line");
+    assert.ok(thrown.frame.includes("^"), "frame must include the caret");
+  });
+});
+
 test("no plaintext logic leaks into the emitted module", async () => {
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");

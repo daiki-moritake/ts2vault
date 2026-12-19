@@ -54,6 +54,40 @@ function vaultTarget(id) {
   return params.has("vault") ? file : null;
 }
 
+// Turn a thrown compile error into Vite/Rollup's structured error and raise it
+// via the plugin context's `this.error`, so the dev overlay and the terminal
+// render file:line:column plus a code frame (and the overlay link is clickable).
+// The compiler's CompileError carries `reason` (message without decoration),
+// `line`, `column`, and a `frame` (source line + caret); we map those onto the
+// `message`/`id`/`loc`/`frame` fields Vite reads. A non-CompileError (unexpected)
+// is surfaced with its own message and the file id, with no fabricated location.
+// `ctx.error(obj)` throws, so callers `throw errorFromCompile(...)` for control
+// flow even though the throw happens inside; if `ctx.error` is somehow absent we
+// return a decorated Error for the caller to throw.
+function errorFromCompile(ctx, e, file, source) {
+  const isCompile = e && e.name === "CompileError";
+  const message = isCompile ? `[ts2vault] ${e.reason || e.message}` : `[ts2vault] ${e && e.message ? e.message : String(e)}`;
+  const err = { message, id: file, plugin: "ts2vault", cause: e };
+  if (isCompile && e.line != null) {
+    // Vite reads loc.{file,line,column}; column is 1-based in our CompileError,
+    // matching Rollup's `column` convention for code frames.
+    err.loc = { file, line: e.line, column: e.column != null ? e.column : 1 };
+    if (e.frame) err.frame = e.frame;
+  }
+  if (ctx && typeof ctx.error === "function") {
+    // Rollup/Vite: this.error(obj) attaches the fields and throws.
+    ctx.error(err);
+    // not reached
+  }
+  // Defensive fallback (e.g. called with no plugin context): a decorated Error.
+  const out = new Error(message);
+  out.id = err.id;
+  out.loc = err.loc;
+  out.frame = err.frame;
+  out.cause = e;
+  return out;
+}
+
 // Where the crate build writes the VM wasm. The obfuscated Docker build writes
 // back to the SAME path, so "obfuscated" and the monorepo-dev fallback share
 // this location; `wasmPath` or a string `wasm` lets you point elsewhere.
@@ -216,8 +250,19 @@ export default function ts2vault(opts = {}) {
       const compileOpts = { ...seeds, flatten };
       if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
       if (resolvedNonce) compileOpts.nonce = resolvedNonce;
+      let compiled;
+      try {
+        compiled = compile(source, compileOpts);
+      } catch (e) {
+        // Surface a .ts2 compile error in Vite/Rollup's structured shape so the
+        // browser overlay and terminal show the exact file:line:column and a
+        // code frame (clickable), instead of a bare message string. The compiler
+        // already computes line/column/frame (CompileError); we just map them to
+        // the fields Vite reads: `id`, `loc`, `frame`. `this.error` throws.
+        throw errorFromCompile(this, e, file, source);
+      }
       const { module, seed, layoutSeed, flattenSeed, keyB: usedKeyB, nonce: usedNonce, globals, globalIndex } =
-        compile(source, compileOpts);
+        compiled;
 
       if (rotateSeed) {
         ledger.push({
