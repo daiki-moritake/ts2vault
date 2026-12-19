@@ -66,6 +66,7 @@ export function useVault(logic, extra) {
     module,
     seed,
     globalIndex,
+    srcMap,
     initial,
     nonce = 0,
     onTrap,
@@ -104,13 +105,13 @@ export function useVault(logic, extra) {
   // module was encrypted with (0 by default).
   const instantiate = useCallback(
     (init) => {
-      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce);
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce, srcMap);
       if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
       modRef.current = m;
       setState(readState(m, globalIndex));
       return m;
     },
-    [module, seed, globalIndex, nonce],
+    [module, seed, globalIndex, nonce, srcMap],
   );
 
   useEffect(() => {
@@ -256,6 +257,7 @@ export function useVaultCanvas(logic, extra) {
     module,
     seed,
     globalIndex,
+    srcMap,
     width,
     height,
     initial,
@@ -340,12 +342,12 @@ export function useVaultCanvas(logic, extra) {
 
   const instantiate = useCallback(
     (init) => {
-      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce);
+      const m = VaultModule.create(vmRef.current, module, seed, globalIndex, nonce, srcMap);
       if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
       modRef.current = m;
       return m;
     },
-    [module, seed, globalIndex, nonce],
+    [module, seed, globalIndex, nonce, srcMap],
   );
 
   useEffect(() => {

@@ -5,7 +5,7 @@
 // peer dependency). Keep in sync with src/react.js.
 
 import type { RefObject } from "react";
-import type { TrapClassification } from "./index.js";
+import type { TrapClassification, SrcMapEntry } from "./index.js";
 
 /**
  * A trap classification enriched with M36 source diagnostics: the faulting VM
@@ -33,6 +33,12 @@ export interface VaultLogic {
   nonce?: number;
   globals: string[];
   globalIndex: Map<string, number>;
+  /**
+   * M36 pc→source table for runtime trap reporting (line+col only; JS side,
+   * never in wasm). When present, the hooks pass it to `VaultModule.create()`
+   * so a trap's `onTrap` info carries the faulting `.ts2` position.
+   */
+  srcMap?: ReadonlyArray<SrcMapEntry>;
   /** A fetch of the VM wasm (what {@link loadVm} accepts). */
   wasm: BufferSource | Response | Promise<Response>;
 }
