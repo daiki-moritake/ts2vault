@@ -356,8 +356,14 @@ export class Assembler {
 
       switch (ins.op) {
         case "PUSHI": {
-          pushI32(code, ins.i | 0);
-          break;
+          // Unreachable: Pass 0 rewrites every PUSHI into a PUSHC (interned into
+          // the masked constant pool) with no opt-out, so no PUSHI survives to
+          // emission. Assert rather than silently emit a plaintext immediate —
+          // a PUSHI here would mean a new pass started emitting immediates after
+          // Pass 0 and bypassed the data-obfuscation layer (M27).
+          throw new Error(
+            "assembler invariant violated: a PUSHI reached byte emission; Pass 0 must intern every immediate into the constant pool"
+          );
         }
         case "PUSHC": {
           const idx = this.internConst(ins.c);
@@ -491,13 +497,20 @@ function pushI32(arr, v) {
   arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
 }
 
-// Seeded PRNG for instruction substitution (M28). Distinct avalanche of the
-// layout seed so the substitution pattern isn't simply the opcode permutation,
-// and local to the assembler (not the VM crypto stream). xorshift32.
-function substRng(layoutSeed) {
-  let s = ((layoutSeed >>> 0) ^ 0x1b873593) >>> 0;
-  s = (s ^ (s >>> 15)) >>> 0;
-  s = (Math.imul(s, 0x2c1b3c6d) >>> 0);
+// The obfuscation passes each need their own seeded PRNG stream, derived from
+// the layout seed but INDEPENDENT of one another and of the VM crypto stream, so
+// one pass's decisions don't correlate with another's (or with the opcode
+// permutation). They are all the same xorshift32 generator; they differ only in
+// how the layout seed is avalanched into the initial state — a distinct XOR
+// constant, right-shift amount, and odd multiplier per stream. That per-stream
+// avalanche is load-bearing: the constants must stay distinct for the streams to
+// stay independent, so this factory takes them as parameters rather than sharing
+// one stream. Changing a constant changes that stream's output (and thus the
+// build), so they are pinned here.
+function makeRng(layoutSeed, xorConst, shift, mulConst) {
+  let s = ((layoutSeed >>> 0) ^ xorConst) >>> 0;
+  s = (s ^ (s >>> shift)) >>> 0;
+  s = Math.imul(s, mulConst) >>> 0;
   s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
   return () => {
     s = (s ^ (s << 13)) >>> 0;
@@ -507,37 +520,12 @@ function substRng(layoutSeed) {
   };
 }
 
-// Seeded PRNG for constant arithmetic-splitting (M30). A different avalanche of
-// the layout seed than substRng so the split decisions/addends are independent
-// of the op-substitution pattern. xorshift32, local to the assembler.
-function splitRng(layoutSeed) {
-  let s = ((layoutSeed >>> 0) ^ 0x6b43a9b5) >>> 0;
-  s = (s ^ (s >>> 13)) >>> 0;
-  s = (Math.imul(s, 0x85ebca6b) >>> 0);
-  s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
-  return () => {
-    s = (s ^ (s << 13)) >>> 0;
-    s = (s ^ (s >>> 17)) >>> 0;
-    s = (s ^ (s << 5)) >>> 0;
-    return s >>> 0;
-  };
-}
-
-// Seeded PRNG for dummy-op weaving (M33). A distinct avalanche of the layout
-// seed again, so weave placement/operands are independent of the split and
-// op-substitution streams. xorshift32, local to the assembler.
-function weaveRng(layoutSeed) {
-  let s = ((layoutSeed >>> 0) ^ 0x27d4eb2f) >>> 0;
-  s = (s ^ (s >>> 16)) >>> 0;
-  s = (Math.imul(s, 0xc2b2ae35) >>> 0);
-  s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
-  return () => {
-    s = (s ^ (s << 13)) >>> 0;
-    s = (s ^ (s >>> 17)) >>> 0;
-    s = (s ^ (s << 5)) >>> 0;
-    return s >>> 0;
-  };
-}
+// Instruction substitution (M28/M29/M32/M34).
+const substRng = (layoutSeed) => makeRng(layoutSeed, 0x1b873593, 15, 0x2c1b3c6d);
+// Constant arithmetic-splitting (M30).
+const splitRng = (layoutSeed) => makeRng(layoutSeed, 0x6b43a9b5, 13, 0x85ebca6b);
+// Dummy-op weaving (M33).
+const weaveRng = (layoutSeed) => makeRng(layoutSeed, 0x27d4eb2f, 16, 0xc2b2ae35);
 
 // One self-contained, net-zero, trap-free dummy snippet (M33). Each pushes only
 // values it creates, mangles them with non-trapping ops, and DROPs the result,

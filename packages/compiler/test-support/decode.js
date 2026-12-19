@@ -1,0 +1,103 @@
+// Shared test helper: decode a plaintext ts2vault module (header + masked const
+// pool + code) back into logical ops and the unmasked constant pool, under a
+// given layout seed. Several obfuscation tests (M29/M30/M32/M33/M34) assert on
+// the physical byte stream; this consolidates the decode scaffold they used to
+// copy-paste. Test-only — the shipped runtime never decodes like this.
+
+import { OP, deriveLayout } from "../src/opcodes.js";
+import { constMaskSeedFrom, constWord } from "../src/crypto.js";
+
+const NAME_BY_SLOT = (() => {
+  const names = Object.keys(OP);
+  return (slot) => names.find((n) => OP[n] === slot);
+})();
+
+// Bytes of operand each opcode carries (0 for operand-less ops). Mirrors the
+// assembler's instrSize minus the 1-byte opcode. PUSHI appears for completeness
+// though the assembler interns every PUSHI into PUSHC (M27) before emission.
+const OPERAND_BYTES = {
+  PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
+  JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+};
+
+/**
+ * Decode a plaintext module into its op stream and unmasked constant pool.
+ * @param {Uint8Array|number[]} plaintext  the assembled (pre-encryption) bytes
+ * @param {number} layoutSeed  the build's layout seed (for the opcode layout +
+ *   the M27 const-pool mask)
+ * @returns {{ ops: string[], stream: Array<{name:string, operand:number|null}>,
+ *            pool: number[] }}
+ *   `ops` is the op-name sequence; `stream` pairs each op with its decoded
+ *   operand (u16 or i32, else null); `pool` is the unmasked i32 constant pool.
+ */
+export function decodeModule(plaintext, layoutSeed) {
+  const { phys } = deriveLayout(layoutSeed);
+  const byteToSlot = new Map();
+  for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
+
+  const numConsts = plaintext[8] | (plaintext[9] << 8);
+  const maskSeed = constMaskSeedFrom(layoutSeed);
+  const pool = [];
+  for (let i = 0; i < numConsts; i++) {
+    const off = 18 + i * 4;
+    const stored = (plaintext[off] | (plaintext[off + 1] << 8) |
+      (plaintext[off + 2] << 16) | (plaintext[off + 3] << 24)) >>> 0;
+    pool.push((stored ^ constWord(maskSeed, i)) | 0);
+  }
+
+  let pc = 18 + numConsts * 4;
+  const stream = [];
+  while (pc < plaintext.length) {
+    const name = NAME_BY_SLOT(byteToSlot.get(plaintext[pc]));
+    const sz = OPERAND_BYTES[name] || 0;
+    let operand = null;
+    if (sz === 2) operand = plaintext[pc + 1] | (plaintext[pc + 2] << 8);
+    else if (sz === 4) operand = (plaintext[pc + 1] | (plaintext[pc + 2] << 8) |
+      (plaintext[pc + 3] << 16) | (plaintext[pc + 4] << 24)) | 0;
+    stream.push({ name, operand });
+    pc += 1 + sz;
+  }
+  return { ops: stream.map((s) => s.name), stream, pool };
+}
+
+/**
+ * Evaluate a decoded `stream` on a tiny i32 stack, enough to reconstruct the
+ * value a simple test program stores to g0. Covers every op the obfuscation
+ * passes can emit (PUSHC/PUSHI/ADD/SUB/MUL/BXOR/BAND/BOR/NEG/DUP/DROP/OVER/SWAP)
+ * plus STOREG (returns the stored value) and HALT. i32-wrapping, MUL via imul.
+ * @returns the value stored by the first STOREG, else top-of-stack, else undefined.
+ */
+export function evalStream(stream, pool) {
+  const st = [];
+  for (const { name, operand } of stream) {
+    switch (name) {
+      case "PUSHC": st.push(pool[operand] | 0); break;
+      case "PUSHI": st.push(operand | 0); break;
+      case "ADD": { const b = st.pop(), a = st.pop(); st.push((a + b) | 0); break; }
+      case "SUB": { const b = st.pop(), a = st.pop(); st.push((a - b) | 0); break; }
+      case "MUL": { const b = st.pop(), a = st.pop(); st.push(Math.imul(a, b)); break; }
+      case "BXOR": { const b = st.pop(), a = st.pop(); st.push((a ^ b) | 0); break; }
+      case "BAND": { const b = st.pop(), a = st.pop(); st.push((a & b) | 0); break; }
+      case "BOR": { const b = st.pop(), a = st.pop(); st.push((a | b) | 0); break; }
+      case "NEG": { const a = st.pop(); st.push((-a) | 0); break; }
+      case "DUP": st.push(st[st.length - 1] | 0); break;
+      case "DROP": st.pop(); break;
+      case "OVER": st.push(st[st.length - 2] | 0); break;
+      case "SWAP": { const n = st.length; const t = st[n - 1]; st[n - 1] = st[n - 2]; st[n - 2] = t; break; }
+      case "STOREG": return st.pop() | 0;
+      case "HALT": break;
+      default: break;
+    }
+  }
+  return st.length ? st[st.length - 1] | 0 : undefined;
+}
+
+/**
+ * True if `want` (a sequence of op names) appears as a contiguous window in `ops`.
+ */
+export function hasWindow(ops, want) {
+  for (let k = 0; k + want.length <= ops.length; k++) {
+    if (want.every((w, j) => ops[k + j] === w)) return true;
+  }
+  return false;
+}

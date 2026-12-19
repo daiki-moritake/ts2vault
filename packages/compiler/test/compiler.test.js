@@ -2,10 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
 import { xorInPlace, keySchedule } from "../src/crypto.js";
-import { MAGIC, VERSION, OP, deriveLayout } from "../src/opcodes.js";
+import { MAGIC, VERSION } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
 import { Assembler } from "../src/assembler.js";
+import { decodeModule, evalStream, hasWindow } from "../test-support/decode.js";
 
 const DAMAGE = `
   let hp: i32;
@@ -275,32 +276,6 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
   // whenever the BXOR is gone the exact 8-op sequence appears in its place, and
   // that at least some seeds leave BXOR intact (probability 1/2).
   const EXPECT = ["OVER", "OVER", "SWAP", "BAND", "DUP", "ADD", "SUB", "ADD"];
-  // invert OP: physical byte -> logical name, per layout
-  const names = Object.keys(OP);
-  const slotName = (slot) => names.find((n) => OP[n] === slot);
-
-  // Decode the code region of a plaintext module into a logical-op name list,
-  // skipping each op's operand bytes.
-  const operandBytes = {
-    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
-    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
-  };
-  const decodeOps = (plaintext, layoutSeed) => {
-    const { phys } = deriveLayout(layoutSeed);
-    const byteToSlot = new Map();
-    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
-    // header is 18 bytes; body = consts (num_consts * 4) + code
-    const numConsts = plaintext[8] | (plaintext[9] << 8);
-    let pc = 18 + numConsts * 4;
-    const ops = [];
-    while (pc < plaintext.length) {
-      const slot = byteToSlot.get(plaintext[pc]);
-      const name = slotName(slot);
-      ops.push(name);
-      pc += 1 + (operandBytes[name] || 0);
-    }
-    return ops;
-  };
 
   let substituted = 0;
   let intact = 0;
@@ -317,22 +292,15 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
       { op: "STOREG", g: 0 },
       { op: "HALT" },
     ]);
-    const ops = decodeOps(plaintext, layoutSeed);
+    const { ops } = decodeModule(plaintext, layoutSeed);
     const hasBxor = ops.includes("BXOR");
     if (hasBxor) {
       intact++;
       continue;
     }
     substituted++;
-    // find the 8-op MBA window and confirm it matches exactly
-    let found = false;
-    for (let k = 0; k + EXPECT.length <= ops.length; k++) {
-      if (EXPECT.every((want, j) => ops[k + j] === want)) {
-        found = true;
-        break;
-      }
-    }
-    assert.ok(found, `seed ${layoutSeed}: BXOR removed but MBA sequence not found; got ${ops.join(" ")}`);
+    // the exact 8-op MBA window must appear in place of the BXOR
+    assert.ok(hasWindow(ops, EXPECT), `seed ${layoutSeed}: BXOR removed but MBA sequence not found; got ${ops.join(" ")}`);
   }
   assert.ok(substituted >= 10, `expected many seeds to substitute, got ${substituted}/40`);
   assert.ok(intact >= 10, `expected many seeds to leave BXOR intact, got ${intact}/40`);
@@ -349,33 +317,6 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
   // that leaves MUL intact shows a bare MUL with no adjacent NEG.
   const V0 = ["NEG", "SWAP", "NEG", "MUL"];
   const V1 = ["NEG", "MUL", "NEG"];
-  const names = Object.keys(OP);
-  const slotName = (slot) => names.find((n) => OP[n] === slot);
-  const operandBytes = {
-    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
-    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
-  };
-  const decodeOps = (plaintext, layoutSeed) => {
-    const { phys } = deriveLayout(layoutSeed);
-    const byteToSlot = new Map();
-    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
-    const numConsts = plaintext[8] | (plaintext[9] << 8);
-    let pc = 18 + numConsts * 4;
-    const ops = [];
-    while (pc < plaintext.length) {
-      const slot = byteToSlot.get(plaintext[pc]);
-      const name = slotName(slot);
-      ops.push(name);
-      pc += 1 + (operandBytes[name] || 0);
-    }
-    return ops;
-  };
-  const hasWindow = (ops, want) => {
-    for (let k = 0; k + want.length <= ops.length; k++) {
-      if (want.every((w, j) => ops[k + j] === w)) return true;
-    }
-    return false;
-  };
 
   let substituted = 0;
   let intact = 0;
@@ -391,7 +332,7 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
       { op: "STOREG", g: 0 },
       { op: "HALT" },
     ]);
-    const ops = decodeOps(plaintext, layoutSeed);
+    const { ops } = decodeModule(plaintext, layoutSeed);
     const substHere = ops.includes("NEG");
     if (!substHere) {
       intact++;
@@ -419,32 +360,6 @@ test("M34: a seed-chosen DIV/MOD is rewritten to a trap-preserving hiding sequen
   // Our test stream's only DIV/MOD and NEG/OVER come from this rewrite, so we can
   // detect a substitution by the presence of the hiding ops and confirm the
   // rewrite window. weave:false + noSplit isolate M34 from M33/M30.
-  const names = Object.keys(OP);
-  const slotName = (slot) => names.find((n) => OP[n] === slot);
-  const operandBytes = {
-    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
-    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
-  };
-  const decodeOps = (plaintext, layoutSeed) => {
-    const { phys } = deriveLayout(layoutSeed);
-    const byteToSlot = new Map();
-    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
-    const numConsts = plaintext[8] | (plaintext[9] << 8);
-    let pc = 18 + numConsts * 4;
-    const ops = [];
-    while (pc < plaintext.length) {
-      const name = slotName(byteToSlot.get(plaintext[pc]));
-      ops.push(name);
-      pc += 1 + (operandBytes[name] || 0);
-    }
-    return ops;
-  };
-  const hasWindow = (ops, want) => {
-    for (let k = 0; k + want.length <= ops.length; k++) {
-      if (want.every((w, j) => ops[k + j] === w)) return true;
-    }
-    return false;
-  };
   const DIV_V0 = ["NEG", "NEG", "DIV"];
   const DIV_V1 = ["DUP", "DUP", "DUP", "SWAP", "MOD", "MUL", "SUB", "DIV"];
   const MOD_V0 = ["NEG", "MOD"];
@@ -461,7 +376,7 @@ test("M34: a seed-chosen DIV/MOD is rewritten to a trap-preserving hiding sequen
         { op: "STOREG", g: 0 },
         { op: "HALT" },
       ]);
-      const ops = decodeOps(plaintext, layoutSeed);
+      const { ops } = decodeModule(plaintext, layoutSeed);
       // A DIV-elimination (MOD v1) leaves NO MOD; a MOD-elimination leaves no bare
       // MOD either. Detect substitution by matching one of the two windows.
       if (hasWindow(ops, v1) || hasWindow(ops, v0)) {
@@ -488,67 +403,6 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
   //   (b) weave:true (default) on most seeds grows the stream (snippets added);
   //   (c) the value stored to g0 is STILL K on every seed (weave is net-zero);
   //   (d) weaving is seed-deterministic (same seed -> identical module).
-  const { constMaskSeedFrom, constWord } = await import("../src/crypto.js");
-  const names = Object.keys(OP);
-  const slotName = (slot) => names.find((n) => OP[n] === slot);
-  const operandSize = {
-    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
-    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
-  };
-  const decode = (plaintext, layoutSeed) => {
-    const { phys } = deriveLayout(layoutSeed);
-    const byteToSlot = new Map();
-    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
-    const numConsts = plaintext[8] | (plaintext[9] << 8);
-    const maskSeed = constMaskSeedFrom(layoutSeed);
-    const pool = [];
-    for (let i = 0; i < numConsts; i++) {
-      const off = 18 + i * 4;
-      const stored = (plaintext[off] | (plaintext[off + 1] << 8) |
-        (plaintext[off + 2] << 16) | (plaintext[off + 3] << 24)) >>> 0;
-      pool.push(((stored ^ constWord(maskSeed, i)) | 0));
-    }
-    let pc = 18 + numConsts * 4;
-    const stream = [];
-    while (pc < plaintext.length) {
-      const name = slotName(byteToSlot.get(plaintext[pc]));
-      const sz = operandSize[name] || 0;
-      let operand = null;
-      if (sz === 2) operand = plaintext[pc + 1] | (plaintext[pc + 2] << 8);
-      else if (sz === 4) operand = (plaintext[pc + 1] | (plaintext[pc + 2] << 8) |
-        (plaintext[pc + 3] << 16) | (plaintext[pc + 4] << 24)) | 0;
-      stream.push({ name, operand });
-      pc += 1 + sz;
-    }
-    return { stream, pool };
-  };
-  // A tiny i32 evaluator covering every op the weave snippets + split/subst can
-  // emit; returns the value stored to g0.
-  const evalStored = (stream, pool) => {
-    const st = [];
-    for (const { name, operand } of stream) {
-      switch (name) {
-        case "PUSHC": st.push(pool[operand] | 0); break;
-        case "PUSHI": st.push(operand | 0); break;
-        case "ADD": { const b = st.pop(), a = st.pop(); st.push((a + b) | 0); break; }
-        case "SUB": { const b = st.pop(), a = st.pop(); st.push((a - b) | 0); break; }
-        case "MUL": { const b = st.pop(), a = st.pop(); st.push(Math.imul(a, b)); break; }
-        case "BXOR": { const b = st.pop(), a = st.pop(); st.push((a ^ b) | 0); break; }
-        case "BAND": { const b = st.pop(), a = st.pop(); st.push((a & b) | 0); break; }
-        case "BOR": { const b = st.pop(), a = st.pop(); st.push((a | b) | 0); break; }
-        case "NEG": { const a = st.pop(); st.push((-a) | 0); break; }
-        case "DUP": st.push(st[st.length - 1] | 0); break;
-        case "DROP": st.pop(); break;
-        case "OVER": st.push(st[st.length - 2] | 0); break;
-        case "SWAP": { const n = st.length; const t = st[n - 1]; st[n - 1] = st[n - 2]; st[n - 2] = t; break; }
-        case "STOREG": return st.pop() | 0;
-        case "HALT": break;
-        default: break;
-      }
-    }
-    return undefined;
-  };
-
   const K = 0x51514242 | 0;
   const realStream = () => [
     { op: "PUSHI", i: K, noSplit: true },
@@ -561,8 +415,8 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
     const bare = new Assembler(1, layoutSeed, { weave: false }).assemble(realStream());
     const woven = new Assembler(1, layoutSeed).assemble(realStream()); // weave default on
 
-    const { stream: bareStream } = decode(bare, layoutSeed);
-    const { stream: wStream, pool: wPool } = decode(woven, layoutSeed);
+    const { stream: bareStream } = decodeModule(bare, layoutSeed);
+    const { stream: wStream, pool: wPool } = decodeModule(woven, layoutSeed);
 
     // (a) bare stream is exactly the three real instructions (PUSHI noSplit ->
     //     interned to a single PUSHC, STOREG, HALT).
@@ -573,7 +427,7 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
     );
 
     // (c) the woven stream still stores exactly K (every snippet is net-zero).
-    assert.equal(evalStored(wStream, wPool), K, `seed ${layoutSeed}: weaving changed the stored value`);
+    assert.equal(evalStream(wStream, wPool), K, `seed ${layoutSeed}: weaving changed the stored value`);
 
     // Each woven snippet ends by DROPping its result, so a woven stream has at
     // least one DROP that the bare stream never has.
@@ -595,8 +449,7 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
   assert.ok(grew >= 3, `expected some seeds to weave in a snippet, got ${grew}/60`);
 });
 
-test("M30: a seed-chosen constant is split into two addends + a combining op", async () => {
-  const { constMaskSeedFrom, constWord } = await import("../src/crypto.js");
+test("M30: a seed-chosen constant is split into two addends + a combining op", () => {
   // M30's assembler Pass -2 rewrites a seed-chosen `PUSHI k` into
   //   PUSHI k1 ; PUSHI k2 ; (BXOR | ADD | SUB)
   // with k == k1^k2 / k1+k2 / k1-k2. After Pass 0 the two pushes are interned,
@@ -607,65 +460,6 @@ test("M30: a seed-chosen constant is split into two addends + a combining op", a
   // some seeds leave K unsplit (a single pool entry == K). We also recompute the
   // value from the decoded stream to prove the split is exact.
   const K = 0x0badf00d | 0;
-  const names = Object.keys(OP);
-  const slotName = (slot) => names.find((n) => OP[n] === slot);
-  const operandSize = {
-    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
-    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
-  };
-
-  // Decode (op, operand) pairs and the unmasked constant pool.
-  const decode = (plaintext, layoutSeed) => {
-    const { phys } = deriveLayout(layoutSeed);
-    const byteToSlot = new Map();
-    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
-    const numConsts = plaintext[8] | (plaintext[9] << 8);
-    // unmask the pool (M27): stored value ^ constWord(constMaskSeed, i)
-    const maskSeed = constMaskSeedFrom(layoutSeed);
-    const pool = [];
-    for (let i = 0; i < numConsts; i++) {
-      const off = 18 + i * 4;
-      const stored = (plaintext[off] | (plaintext[off + 1] << 8) |
-        (plaintext[off + 2] << 16) | (plaintext[off + 3] << 24)) >>> 0;
-      pool.push(((stored ^ constWord(maskSeed, i)) | 0));
-    }
-    let pc = 18 + numConsts * 4;
-    const stream = [];
-    while (pc < plaintext.length) {
-      const name = slotName(byteToSlot.get(plaintext[pc]));
-      const sz = operandSize[name] || 0;
-      let operand = null;
-      if (sz === 2) operand = plaintext[pc + 1] | (plaintext[pc + 2] << 8);
-      else if (sz === 4) operand = (plaintext[pc + 1] | (plaintext[pc + 2] << 8) |
-        (plaintext[pc + 3] << 16) | (plaintext[pc + 4] << 24)) | 0;
-      stream.push({ name, operand });
-      pc += 1 + sz;
-    }
-    return { stream, pool };
-  };
-
-  // Evaluate the decoded stream on a tiny i32 stack (enough ops for this test).
-  const evalStream = (stream, pool) => {
-    const st = [];
-    for (const { name, operand } of stream) {
-      switch (name) {
-        case "PUSHC": st.push(pool[operand] | 0); break;
-        case "PUSHI": st.push(operand | 0); break;
-        case "ADD": { const b = st.pop(), a = st.pop(); st.push((a + b) | 0); break; }
-        case "SUB": { const b = st.pop(), a = st.pop(); st.push((a - b) | 0); break; }
-        case "BXOR": { const b = st.pop(), a = st.pop(); st.push((a ^ b) | 0); break; }
-        case "BAND": { const b = st.pop(), a = st.pop(); st.push((a & b) | 0); break; }
-        case "NEG": { const a = st.pop(); st.push((-a) | 0); break; }
-        case "OVER": st.push(st[st.length - 2] | 0); break;
-        case "SWAP": { const n = st.length; const t = st[n - 1]; st[n - 1] = st[n - 2]; st[n - 2] = t; break; }
-        case "DUP": st.push(st[st.length - 1] | 0); break;
-        case "STOREG": return st.pop() | 0; // the value being stored
-        case "HALT": break;
-        default: break;
-      }
-    }
-    return st.length ? st[st.length - 1] | 0 : undefined;
-  };
 
   let split = 0;
   let unsplit = 0;
@@ -679,7 +473,7 @@ test("M30: a seed-chosen constant is split into two addends + a combining op", a
       { op: "STOREG", g: 0 },
       { op: "HALT" },
     ]);
-    const { stream, pool } = decode(plaintext, layoutSeed);
+    const { stream, pool } = decodeModule(plaintext, layoutSeed);
     // the value stored to g0 must always equal K (split is exact)
     assert.equal(evalStream(stream, pool), K, `seed ${layoutSeed}: split changed the value`);
 
