@@ -267,6 +267,7 @@ export default function ts2vault(opts = {}) {
         nonce: usedNonce,
         globals,
         globalIndex,
+        srcMap,
       } = compiled;
 
       if (rotateSeed) {
@@ -315,10 +316,16 @@ export const seed = ${seed >>> 0};
 export const nonce = ${usedNonce >>> 0};
 export const globals = ${JSON.stringify(globals)};
 export const globalIndex = new Map(${JSON.stringify(indexEntries)});
+// M36: the pc→source table for runtime trap reporting (line+col only; the VM
+// code offset of each span and the 1-based .ts2 position it came from). This is
+// a plain JS array — it is NEVER encrypted into \`module\` and never crosses into
+// wasm. The runtime hooks pass it to VaultModule.create() so a trap's onTrap
+// info carries the faulting source position. Empty when the build disabled it.
+export const srcMap = ${JSON.stringify(srcMap || [])};
 // A fetch of the VM wasm the runtime should instantiate. Passing the whole
 // logic object to useVault/useVaultCanvas wires this automatically.
 export const wasm = fetch(${wasmRef});
-export default { module, seed, nonce, globals, globalIndex, wasm };
+export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
 `;
     },
 

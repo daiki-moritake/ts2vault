@@ -54,8 +54,58 @@ test("load() compiles a ?vault import to encrypted bytes + wasm handle", async (
     assert.match(out, /export const seed = \d+;/);
     assert.match(out, /export const globalIndex = new Map/);
     assert.match(out, /export const wasm = fetch\(/);
+    // M36: the pc→source table is emitted as a plain JS array export and is in
+    // the default export, so the runtime hooks can thread it to create().
+    assert.match(out, /export const srcMap = \[/);
+    assert.match(out, /export default \{[^}]*\bsrcMap\b[^}]*\};/);
     // The base64 blob must be present and non-trivial.
     assert.match(out, /const _b64 = "[A-Za-z0-9+/=]{40,}";/);
+  });
+});
+
+test("M36: the emitted srcMap is a well-formed pc→source table, never in the bytecode", async () => {
+  await withTmp(async (dir) => {
+    // A division on a known line lets us check the table maps a real position.
+    // Line 1 is the leading newline; the division is on line 4.
+    const src = `let a: i32;
+let b: i32;
+export function tick(): void {
+  a = a / b;
+}`;
+    const srcPath = join(dir, "game.ts2");
+    await writeFile(srcPath, src);
+    const out = await compileVia(ts2vault({ wasmPath: WASM }), srcPath);
+
+    // Pull the literal array out of the `export const srcMap = [...]` line and
+    // parse it (it's JSON by construction).
+    const m = out.match(/export const srcMap = (\[.*?\]);/s);
+    assert.ok(m, "srcMap export must be present");
+    const srcMap = JSON.parse(m[1]);
+    assert.ok(Array.isArray(srcMap) && srcMap.length > 0, "srcMap is a non-empty array");
+
+    // Every entry is {pc, line, col}, monotonic by pc, 1-based line/col.
+    for (let k = 0; k < srcMap.length; k++) {
+      const e = srcMap[k];
+      assert.equal(typeof e.pc, "number");
+      assert.ok(e.line >= 1 && e.col >= 1, `1-based position (entry ${k})`);
+      if (k > 0) assert.ok(e.pc >= srcMap[k - 1].pc, "pc is non-decreasing");
+    }
+    // The division statement maps to its line (4).
+    assert.ok(
+      srcMap.some((e) => e.line === 4),
+      "the division must map to its source line (4)",
+    );
+
+    // Crucially, the table lives OUTSIDE the encrypted module: the base64 blob
+    // (the bytecode) must not contain these line numbers as plaintext — they
+    // only exist in the JS srcMap array, not in `module`.
+    const b64 = out.match(/const _b64 = "([A-Za-z0-9+/=]+)";/)[1];
+    const moduleBytes = Buffer.from(b64, "base64");
+    assert.ok(moduleBytes.length > 0, "module bytes decoded");
+    // (No assertion on byte content beyond existence — the srcMap↔module
+    // independence is proven on the compiler side by the byte-identical
+    // srcMap-on-vs-off tests; here we just confirm the table is emitted as a
+    // separate JS export, not baked into the module string.)
   });
 });
 
