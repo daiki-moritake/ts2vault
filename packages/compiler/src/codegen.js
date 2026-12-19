@@ -42,7 +42,46 @@ export function mayTrapOrEffect(node) {
 
 // Emit an expression's instructions (leaves one value on the stack). Shared by
 // the straight-line generator and the control-flow-flattening generator.
+// M36: emit a source marker for `node` at the CURRENT position in `instrs`, if
+// the node carries a `.src` (frontend attaches one unless srcMap is off). A
+// marker is a no-op entry `{ src: {line, col} }` — no `op`, no `label` — that
+// the assembler binds to the NEXT real emitted byte and then drops (zero bytes).
+// Pushed at expression/statement ENTRY, before any operands, so it never lands
+// inside a `PUSHI; PUSHI; OP` peephole fold window. Harmless when `.src` is
+// absent (nothing pushed), which keeps the no-srcMap path byte-identical.
+function emitSrcMarker(instrs, node) {
+  if (node && node.src !== undefined) instrs.push({ src: node.src });
+}
+
+// M36: fold the `{src}` marker entries into a `.src` field on the next REAL
+// instruction, returning a marker-free stream. Run BEFORE peephole so peephole
+// (and flatten, and the assembler passes) see the exact instruction sequence
+// they would without srcMap — the markers can't sit inside a `PUSHI; PUSHI; OP`
+// fold window or shift any offset, so emitted bytes are provably unchanged.
+// Each real instruction inherits the MOST RECENT marker's src (an expression's
+// operands all map to that expression's position); the first real instruction
+// after a marker wins, and a run with no marker keeps whatever it had. `{label}`
+// markers pass through untouched (they are real jump targets). Mutating `.src`
+// onto the shared instruction objects is fine: they are freshly built per emit.
+export function bindSrcMarkers(instrs) {
+  const out = [];
+  let pending;
+  for (const ins of instrs) {
+    const isSrcMarker = ins.op === undefined && ins.label === undefined && ins.src !== undefined;
+    if (isSrcMarker) {
+      pending = ins.src;
+      continue; // drop the marker entry; its position rides on the next real op
+    }
+    if (pending !== undefined && ins.op !== undefined && ins.src === undefined) {
+      ins.src = pending;
+    }
+    out.push(ins);
+  }
+  return out;
+}
+
 export function emitExpr(instrs, node) {
+  emitSrcMarker(instrs, node);
   switch (node.kind) {
     case "num":
       instrs.push({ op: "PUSHI", i: node.v | 0 });
@@ -189,6 +228,7 @@ function emitBool(instrs, node) {
 // Emit a single straight-line (non-control-flow) statement's instructions.
 // Shared helper; `assign` and `emit` only. Used by both generators.
 export function emitLinearStmt(instrs, node) {
+  emitSrcMarker(instrs, node);
   switch (node.kind) {
     case "assign":
       emitExpr(instrs, node.expr);
@@ -241,6 +281,10 @@ export function generate(program) {
   const loops = [];
 
   function emitStmt(node) {
+    // Tag control-flow statements (if/while/return/…) with their source here;
+    // the leaf kinds below delegate to emitLinearStmt, which tags them itself —
+    // a duplicate consecutive marker, collapsed by the assembler's dedup.
+    emitSrcMarker(instrs, node);
     switch (node.kind) {
       case "assign":
       case "local-store":
@@ -371,9 +415,13 @@ export function generate(program) {
   }
 
   resolveCalls(instrs, fnTable);
+  // Bind M36 source markers onto their instructions BEFORE peephole, so peephole
+  // sees a marker-free stream and its folds/offsets are byte-identical to the
+  // no-srcMap build.
+  const bound = bindSrcMarkers(instrs);
   // Peephole the whole straight-line stream (no decoys here): fold constant
   // sub-sequences left by lowering and drop redundant 0/1 normalization (M22).
-  return peephole(instrs);
+  return peephole(bound);
 }
 
 // --- peephole optimizer (M22) ---------------------------------------------

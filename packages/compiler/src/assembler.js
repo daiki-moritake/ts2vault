@@ -97,7 +97,9 @@ export class Assembler {
     // (which pattern-matches PUSHI) is unaffected — by now a surviving PUSHI is
     // a real value, not a foldable pair. Jump/CALL targets, global/local
     // indices and EMIT counts are NOT immediates and are untouched.
-    instrs = instrs.map((ins) => (ins.op === "PUSHI" ? { op: "PUSHC", c: ins.i | 0 } : ins));
+    instrs = instrs.map((ins) =>
+      ins.op === "PUSHI" ? { op: "PUSHC", c: ins.i | 0, src: ins.src } : ins,
+    );
 
     // --- Pass 1: compute code-relative offset of every label ---
     const labelOffset = new Map();
@@ -118,9 +120,23 @@ export class Assembler {
     }
 
     // --- Pass 2: emit bytes (opcodes as physical bytes) ---
+    // M36: as each real op is emitted, record a pc->source entry from its `.src`
+    // (set by the compiler for instructions lowered from `.ts2` nodes). Consecutive
+    // ops sharing a source position collapse to one entry (keyed by the first pc);
+    // the runtime upper-bound-searches pc against this table. Instructions injected
+    // by the obfuscation passes carry no `.src`, so they add no entries and simply
+    // inherit the preceding span — fine, since those bytes are net-zero/trap-free.
+    // The table is returned alongside the module and NEVER written into it.
+    const srcMap = [];
     const code = [];
     for (const ins of instrs) {
       if (ins.label !== undefined && ins.op === undefined) continue;
+      if (ins.src !== undefined) {
+        const last = srcMap[srcMap.length - 1];
+        if (!last || last.line !== ins.src.line || last.col !== ins.src.col) {
+          srcMap.push({ pc: code.length, line: ins.src.line, col: ins.src.col });
+        }
+      }
       code.push(this.physByte(ins.op));
 
       switch (ins.op) {
@@ -227,6 +243,11 @@ export class Assembler {
     pushU32(out, d); // tamper-detection digest
     out.push(...body);
 
+    // M36: expose the pc->source table to the caller (index.js) without putting
+    // it into the module bytes. Stays JS-side; the plugin ships it beside the
+    // encrypted module. assemble() still returns ONLY the module bytes so every
+    // existing caller/test is unaffected.
+    this.srcMap = srcMap;
     return new Uint8Array(out);
   }
 

@@ -33,6 +33,7 @@ import {
   fnLabel,
   resolveLoop,
   peephole,
+  bindSrcMarkers,
 } from "./codegen.js";
 
 // Default max statements per merged block (M21); see mergeChains.
@@ -227,7 +228,11 @@ function flattenBody(
   // emitted below — so the control-flow obfuscation is preserved. A block body
   // is self-contained and stack-balanced above fp, and the pass is stack-neutral
   // and label-safe, so the balance the dispatcher relies on is unchanged.
-  for (const b of live) b.code = peephole(b.code);
+  // Bind M36 source markers per real block BEFORE peephole (same reason as the
+  // straight-line path: peephole then sees a marker-free, byte-identical stream).
+  // Only REAL blocks carry markers — decoys/dispatcher are emitted without
+  // program nodes — so the pc->src table never references obfuscation bytes.
+  for (const b of live) b.code = peephole(bindSrcMarkers(b.code));
 
   // Scrambled ids, independent per body.
   const idSpace = shuffle(

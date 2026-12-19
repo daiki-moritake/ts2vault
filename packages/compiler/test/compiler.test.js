@@ -1900,3 +1900,85 @@ test("M31: determinism is from the seeds, not fixed output — changing any one 
     assert.notDeepEqual([...ref], [...other], `changing ${key} must change the module`);
   }
 });
+
+// --- M36: runtime-trap source maps (pc -> {line,col}) ---------------------
+//
+// The whole design rests on one invariant: source tagging must be a pure
+// side-channel. The pc->src table rides alongside the module on the JS build
+// side only; it is NEVER encrypted into `module`, and turning it on must not
+// move a single module byte. If a src marker ever leaked a byte into the
+// stream it would desync label offsets, so this guard is load-bearing.
+
+const SRCMAP_PROGRAMS = {
+  scoring: `
+let answer: i32; let guess: i32; let score: i32;
+function grade(a: i32, g: i32): i32 { return a === g ? 100 : max(100 - abs(a - g), 0); }
+export function tick(): void { score = grade(answer, guess); }`,
+  control: `
+let n: i32; let acc: i32; let i: i32;
+export function tick(): void {
+  acc = 0;
+  for (i = 0; i < n; i = i + 1) { if (i % 2 === 0) { acc = acc + i; } else { acc = acc - i; } if (acc > 1000) { break; } }
+}`,
+  divmod: `
+let p: i32; let q: i32; let d: i32;
+export function tick(): void { p = 100 / d; q = 100 % d; }`,
+  arrays: `
+let data: i32[8]; let total: i32; let j: i32;
+export function tick(): void { total = 0; for (j = 0; j < 8; j = j + 1) { total = total + data[j]; } }`,
+};
+const SRCMAP_SEEDS = { seed: 0x11111111, layoutSeed: 0x22222222, flattenSeed: 0x33333333 };
+
+test("M36: srcMap on vs off is byte-identical (source tagging emits zero bytes)", () => {
+  for (const [name, src] of Object.entries(SRCMAP_PROGRAMS)) {
+    for (const flatten of [true, false]) {
+      for (const weave of [true, false]) {
+        const opts = { ...SRCMAP_SEEDS, flatten, weave };
+        const on = compile(src, { ...opts, srcMap: true });
+        const off = compile(src, { ...opts, srcMap: false });
+        const label = `${name} flatten=${flatten} weave=${weave}`;
+        assert.deepEqual(
+          [...on.module],
+          [...off.module],
+          `${label}: srcMap must not change module bytes`,
+        );
+        assert.equal(off.srcMap.length, 0, `${label}: srcMap:false must leave an empty table`);
+        assert.ok(on.srcMap.length > 0, `${label}: srcMap:true must populate a table`);
+      }
+    }
+  }
+});
+
+test("M36: srcMap entries are monotonic by pc, in-bounds, and 1-based", () => {
+  for (const [name, src] of Object.entries(SRCMAP_PROGRAMS)) {
+    const { srcMap, plaintextSize } = compile(src, { ...SRCMAP_SEEDS, srcMap: true });
+    for (let k = 0; k < srcMap.length; k++) {
+      const e = srcMap[k];
+      if (k > 0) {
+        assert.ok(e.pc >= srcMap[k - 1].pc, `${name}: pc must not go backwards (entry ${k})`);
+      }
+      assert.ok(e.pc >= 0 && e.pc < plaintextSize, `${name}: pc ${e.pc} out of module bounds`);
+      assert.ok(e.line >= 1, `${name}: line must be 1-based (got ${e.line})`);
+      assert.ok(e.col >= 1, `${name}: col must be 1-based (got ${e.col})`);
+    }
+  }
+});
+
+test("M36: a division maps to its source line", () => {
+  // Line 1 is the leading newline of the template literal, so the division
+  // lives on the 5th physical line below.
+  const src = `
+let p: i32;
+let d: i32;
+export function tick(): void {
+  p = 100 / d;
+}`;
+  const { srcMap } = compile(src, { ...SRCMAP_SEEDS, flatten: false, srcMap: true });
+  assert.ok(srcMap.length > 0, "srcMap must be populated");
+  const onLine5 = srcMap.filter((e) => e.line === 5);
+  assert.ok(onLine5.length > 0, "the division statement must map to its line (5)");
+  // Every recorded position must be a real line of the 6-line source.
+  for (const e of srcMap) {
+    assert.ok(e.line >= 1 && e.line <= 6, `line ${e.line} is outside the source`);
+  }
+});
