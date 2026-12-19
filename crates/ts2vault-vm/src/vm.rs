@@ -416,7 +416,11 @@ impl Vm {
 #[inline]
 fn read_u16(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
     let code = &vm.code_scratch;
-    if *pc + 2 > code.len() {
+    // `code.len() - *pc` is the bytes remaining; too few (or `*pc` somehow past
+    // the end, giving `None`, which sorts below `Some`) traps. `checked_sub`
+    // makes the no-overflow guarantee explicit rather than relying on
+    // `*pc <= code.len()` to keep `*pc + 2` from wrapping on 32-bit usize.
+    if code.len().checked_sub(*pc) < Some(2) {
         return Err(Trap::Truncated);
     }
     let v = u16::from_le_bytes([code[*pc], code[*pc + 1]]);
@@ -427,7 +431,8 @@ fn read_u16(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
 #[inline]
 fn read_i32(vm: &Vm, pc: &mut usize) -> Result<i32, Trap> {
     let code = &vm.code_scratch;
-    if *pc + 4 > code.len() {
+    // See `read_u16`: panic-free remaining-bytes check, no `*pc + 4` wrap.
+    if code.len().checked_sub(*pc) < Some(4) {
         return Err(Trap::Truncated);
     }
     let v = i32::from_le_bytes([code[*pc], code[*pc + 1], code[*pc + 2], code[*pc + 3]]);
@@ -438,7 +443,8 @@ fn read_i32(vm: &Vm, pc: &mut usize) -> Result<i32, Trap> {
 #[inline]
 fn read_u8(vm: &Vm, pc: &mut usize) -> Result<usize, Trap> {
     let code = &vm.code_scratch;
-    if *pc + 1 > code.len() {
+    // See `read_u16`: panic-free remaining-bytes check, no `*pc + 1` wrap.
+    if code.len().checked_sub(*pc) < Some(1) {
         return Err(Trap::Truncated);
     }
     let v = code[*pc];
@@ -545,7 +551,14 @@ fn h_call(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     // The nargs actual arguments are already on top of the stack. The new frame
     // is based just below them; locals are reserved (zeroed) above the args.
     let new_fp = vm.stack.len().checked_sub(nargs).ok_or(Trap::BadFrame)?;
-    if vm.stack.len() + nlocals > STACK_CAP {
+    // `len + nlocals` can't actually wrap (len <= STACK_CAP, nlocals <= 255),
+    // but mirror the sibling `checked_sub` above: a `None` (overflow) also traps.
+    if vm
+        .stack
+        .len()
+        .checked_add(nlocals)
+        .is_none_or(|n| n > STACK_CAP)
+    {
         return Err(Trap::StackOverflow);
     }
     for _ in 0..nlocals {
@@ -610,11 +623,14 @@ fn h_swap(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
 
 fn h_emit(vm: &mut Vm, pc: &mut usize) -> Result<Cont, Trap> {
     let argc = read_u8(vm, pc)?;
-    if vm.draw.len() + argc > DRAW_CAP {
-        return Err(Trap::DrawOverflow);
-    }
     let base = vm.draw.len();
-    vm.draw.resize(base + argc, 0);
+    // `base + argc` can't actually wrap (base <= DRAW_CAP, argc <= 255), but use
+    // checked_add so the bound and the resize share one panic-free sum.
+    let end = match base.checked_add(argc) {
+        Some(end) if end <= DRAW_CAP => end,
+        _ => return Err(Trap::DrawOverflow),
+    };
+    vm.draw.resize(end, 0);
     for k in (0..argc).rev() {
         let v = vm.pop()?;
         vm.draw[base + k] = v;
@@ -657,6 +673,9 @@ binop!(h_shr, |a, b| a.wrapping_shr((b & 31) as u32)); // arithmetic (i32)
 binop!(h_ushr, |a, b| ((a as u32).wrapping_shr((b & 31) as u32))
     as i32); // logical
 
+// `wrapping_div`/`wrapping_rem` (not `/` and `%`): `i32::MIN / -1` and
+// `i32::MIN % -1` overflow i32 and would panic — on this panic=abort crate that
+// is a DoS on untrusted input. Wrapping yields i32::MIN and 0 respectively.
 fn h_div(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let b = vm.pop()?;
     let a = vm.pop()?;
@@ -1439,5 +1458,67 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::StackOverflow);
+    }
+
+    // --- arithmetic overflow edge cases ---
+    //
+    // `i32::MIN / -1`, `i32::MIN % -1`, and `-i32::MIN` all overflow i32 and
+    // would panic under `/`, `%`, and unary `-`. On this panic=abort crate a
+    // panic is a DoS, so the handlers use wrapping variants. These pin that the
+    // VM returns the wrapped result and does NOT trap (b != 0, so not DivByZero).
+
+    #[test]
+    fn div_i32_min_by_neg_one_wraps_and_does_not_trap() {
+        // i32::MIN / -1 == i32::MIN (wrapping), success (not DivByZero, no panic).
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, i32::MIN);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, -1);
+        code.push(b(&l, Op::Div));
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick(), Ok(()));
+        assert_eq!(vm.get_global(0), i32::MIN);
+    }
+
+    #[test]
+    fn mod_i32_min_by_neg_one_is_zero_and_does_not_trap() {
+        // i32::MIN % -1 == 0 (wrapping), success.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, i32::MIN);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, -1);
+        code.push(b(&l, Op::Mod));
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick(), Ok(()));
+        assert_eq!(vm.get_global(0), 0);
+    }
+
+    #[test]
+    fn neg_i32_min_wraps_to_i32_min() {
+        // -i32::MIN overflows; the Neg op wraps back to i32::MIN, no panic/trap.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, i32::MIN);
+        code.push(b(&l, Op::Neg));
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick(), Ok(()));
+        assert_eq!(vm.get_global(0), i32::MIN);
     }
 }
