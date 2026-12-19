@@ -93,11 +93,7 @@ export class WebGLBackend {
     // Unit quad (two triangles) as a triangle strip: (0,0)(1,0)(0,1)(1,1).
     this.quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
-      gl.STATIC_DRAW
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
@@ -161,8 +157,14 @@ export class WebGLBackend {
       const r = rects[i];
       const c = unpackColor(r.color);
       const o = i * 8;
-      s[o] = r.x; s[o + 1] = r.y; s[o + 2] = r.w; s[o + 3] = r.h;
-      s[o + 4] = c.r; s[o + 5] = c.g; s[o + 6] = c.b; s[o + 7] = c.a;
+      s[o] = r.x;
+      s[o + 1] = r.y;
+      s[o + 2] = r.w;
+      s[o + 3] = r.h;
+      s[o + 4] = c.r;
+      s[o + 5] = c.g;
+      s[o + 6] = c.b;
+      s[o + 7] = c.a;
     }
 
     gl.useProgram(this.prog);

@@ -61,7 +61,16 @@ function normalize(logicOrOpts, extra) {
  *   returns cumulative observability counters without triggering a re-render.
  */
 export function useVault(logic, extra) {
-  const { wasm, module, seed, globalIndex, initial, nonce = 0, onTrap, onError } = normalize(logic, extra);
+  const {
+    wasm,
+    module,
+    seed,
+    globalIndex,
+    initial,
+    nonce = 0,
+    onTrap,
+    onError,
+  } = normalize(logic, extra);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(null);
   const [trap, setTrap] = useState(null);
@@ -79,8 +88,13 @@ export function useVault(logic, extra) {
   const initialRef = useRef(initial);
   initialRef.current = initial;
   const getStats = useCallback(
-    () => ({ ticks: statsRef.current.ticks, traps: statsRef.current.traps, lastTrap: statsRef.current.lastTrap, fps: 0 }),
-    []
+    () => ({
+      ticks: statsRef.current.ticks,
+      traps: statsRef.current.traps,
+      lastTrap: statsRef.current.lastTrap,
+      fps: 0,
+    }),
+    [],
   );
 
   // (Re)create the VaultModule from the already-loaded wasm, applying initial
@@ -96,7 +110,7 @@ export function useVault(logic, extra) {
       setState(readState(m, globalIndex));
       return m;
     },
-    [module, seed, globalIndex, nonce]
+    [module, seed, globalIndex, nonce],
   );
 
   useEffect(() => {
@@ -167,7 +181,7 @@ export function useVault(logic, extra) {
       m.set(name, v);
       setState(readState(m, globalIndex));
     },
-    [globalIndex]
+    [globalIndex],
   );
 
   const recover = useCallback(
@@ -180,7 +194,7 @@ export function useVault(logic, extra) {
     },
     // Reseeds from the explicit `init`, else the latest `initial` (read via
     // initialRef, so no stale capture). `instantiate` is the only dependency.
-    [instantiate]
+    [instantiate],
   );
 
   return { ready, error, trap, state, tick, set, recover, getStats };
@@ -261,10 +275,7 @@ export function useVaultCanvas(logic, extra) {
   // CURRENT initial, while recover(init) can still override per call.
   const initialRef = useRef(initial);
   initialRef.current = initial;
-  const getStats = useCallback(
-    () => ({ ...statsRef.current }),
-    []
-  );
+  const getStats = useCallback(() => ({ ...statsRef.current }), []);
 
   // The rAF frame. Stored in a ref so recover() can restart it without the
   // effect re-running. Stops (and records) on the first trap.
@@ -290,7 +301,7 @@ export function useVaultCanvas(logic, extra) {
     if (r === "ok") {
       s.ticks++;
       // fps: exponential moving average of 1000/Δt between painted frames.
-      const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       const f = fpsRef.current;
       if (f.last) {
         const dt = now - f.last;
@@ -320,7 +331,7 @@ export function useVaultCanvas(logic, extra) {
       modRef.current = m;
       return m;
     },
-    [module, seed, globalIndex, nonce]
+    [module, seed, globalIndex, nonce],
   );
 
   useEffect(() => {
@@ -340,8 +351,7 @@ export function useVaultCanvas(logic, extra) {
           be.destroy();
           return;
         }
-        const dpr =
-          (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+        const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
         be.resize(width, height, dpr);
         backendRef.current = be;
         setBackendName(be.name);
@@ -381,8 +391,7 @@ export function useVaultCanvas(logic, extra) {
   useEffect(() => {
     const be = backendRef.current;
     if (!be) return;
-    const dpr =
-      (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+    const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
     be.resize(width, height, dpr);
     // Deps are complete: width/height drive the resize; `ready` gates this on the
     // backend being created; `backendName` changes in lockstep with a rebuilt
@@ -410,7 +419,7 @@ export function useVaultCanvas(logic, extra) {
     },
     // Reseeds from the explicit `init`, else the latest `initial` (via
     // initialRef — no stale capture). `instantiate` is the only dependency.
-    [instantiate]
+    [instantiate],
   );
 
   return { ready, error, trap, backendName, canvasRef, set, recover, module: modRef, getStats };

@@ -66,7 +66,9 @@ function vaultTarget(id) {
 // return a decorated Error for the caller to throw.
 function errorFromCompile(ctx, e, file) {
   const isCompile = e && e.name === "CompileError";
-  const message = isCompile ? `[ts2vault] ${e.reason || e.message}` : `[ts2vault] ${e && e.message ? e.message : String(e)}`;
+  const message = isCompile
+    ? `[ts2vault] ${e.reason || e.message}`
+    : `[ts2vault] ${e && e.message ? e.message : String(e)}`;
   const err = { message, id: file, plugin: "ts2vault", cause: e };
   if (isCompile && e.line != null) {
     // Vite reads loc.{file,line,column}; column is 1-based in our CompileError,
@@ -148,10 +150,7 @@ export default function ts2vault(opts = {}) {
 
   // Resolve keyB once: explicit option > env > compiler default (undefined lets
   // compile() apply DEFAULT_KEY_B). Must equal the wasm's embedded keyB.
-  const resolvedKeyB =
-    keyB !== undefined
-      ? keyB >>> 0
-      : parseKeyB(process.env.TS2VAULT_KEY_B);
+  const resolvedKeyB = keyB !== undefined ? keyB >>> 0 : parseKeyB(process.env.TS2VAULT_KEY_B);
 
   // Resolve nonce: explicit option > env > 0 (no rotation). If TS2VAULT_NONCE is
   // set but unparseable, warn loudly rather than silently shipping an unrotated
@@ -167,11 +166,11 @@ export default function ts2vault(opts = {}) {
   ) {
     console.warn(
       `[ts2vault] TS2VAULT_NONCE is set but not a valid u32 (decimal or 0x-hex): ${JSON.stringify(
-        envNonceRaw
-      )}. Ignoring it — the build will use nonce=0 (NO key rotation). Fix the value to enable per-session/per-build key rotation.`
+        envNonceRaw,
+      )}. Ignoring it — the build will use nonce=0 (NO key rotation). Fix the value to enable per-session/per-build key rotation.`,
     );
   }
-  const resolvedNonce = nonce !== undefined ? nonce >>> 0 : envNonce ?? 0;
+  const resolvedNonce = nonce !== undefined ? nonce >>> 0 : (envNonce ?? 0);
 
   let root = process.cwd();
   let isBuild = false;
@@ -226,11 +225,11 @@ export default function ts2vault(opts = {}) {
             ? "Run the obfuscated build first (see tools/README.md: docker run ... build-obfuscated.sh)."
             : wasm === "plain"
               ? "An installed @ts2vault/vite ships this wasm; if you see this in the monorepo, build the VM (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown) or run `npm run -w @ts2vault/vite copy:wasm`."
-              : "Point { wasmPath } / { wasm: \"<path>\" } at an existing .wasm.";
+              : 'Point { wasmPath } / { wasm: "<path>" } at an existing .wasm.';
         this.error(
           `[ts2vault] VM wasm not found at:\n    ${p}\n` +
             `  (wasm mode: "${wasm}"). ${how}\n` +
-            `  Or set { wasmPath } / { wasm: "<path>" } to point at an existing .wasm.`
+            `  Or set { wasmPath } / { wasm: "<path>" } to point at an existing .wasm.`,
         );
       }
     },
@@ -243,9 +242,7 @@ export default function ts2vault(opts = {}) {
       // Per-build seed selection. When rotateSeed is on we choose the seeds here
       // (and record them) so the whole build uses a known, logged set; otherwise
       // we let the compiler randomize (still different every build).
-      const seeds = rotateSeed
-        ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd() }
-        : {};
+      const seeds = rotateSeed ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd() } : {};
 
       const compileOpts = { ...seeds, flatten };
       if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
@@ -261,8 +258,16 @@ export default function ts2vault(opts = {}) {
         // the fields Vite reads: `id`, `loc`, `frame`. `this.error` throws.
         throw errorFromCompile(this, e, file);
       }
-      const { module, seed, layoutSeed, flattenSeed, keyB: usedKeyB, nonce: usedNonce, globals, globalIndex } =
-        compiled;
+      const {
+        module,
+        seed,
+        layoutSeed,
+        flattenSeed,
+        keyB: usedKeyB,
+        nonce: usedNonce,
+        globals,
+        globalIndex,
+      } = compiled;
 
       if (rotateSeed) {
         ledger.push({
@@ -332,11 +337,7 @@ export default { module, seed, nonce, globals, globalIndex, wasm };
         const out = isAbsolute(manifest) ? manifest : resolve(root, manifest);
         await writeFile(
           out,
-          JSON.stringify(
-            { generatedAt: new Date().toISOString(), modules: ledger },
-            null,
-            2
-          )
+          JSON.stringify({ generatedAt: new Date().toISOString(), modules: ledger }, null, 2),
         );
       }
     },
@@ -348,7 +349,7 @@ export default { module, seed, nonce, globals, globalIndex, wasm };
         .then((b) => (devWasmBytes = b))
         .catch((e) => {
           server.config.logger.error(
-            `[ts2vault] could not read VM wasm at ${wasmLocation()}: ${e.message}`
+            `[ts2vault] could not read VM wasm at ${wasmLocation()}: ${e.message}`,
           );
         });
       server.middlewares.use(async (req, res, next) => {

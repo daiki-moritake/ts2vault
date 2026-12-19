@@ -41,7 +41,12 @@ export async function differential(src, makeVm, { ticks, seed }) {
   const ref = new Reference(src);
   let vm = await makeVm();
   if (ref.numGlobals !== vm.numGlobals) {
-    return { ok: false, tick: -1, msg: `slot count: ref ${ref.numGlobals} vs vm ${vm.numGlobals}`, trapCounts };
+    return {
+      ok: false,
+      tick: -1,
+      msg: `slot count: ref ${ref.numGlobals} vs vm ${vm.numGlobals}`,
+      trapCounts,
+    };
   }
   const rand = mulberry(seed ^ 0x9e3779b9);
   // Mostly small values; sometimes an i32 edge, so state holds extremes
@@ -74,14 +79,21 @@ export async function differential(src, makeVm, { ticks, seed }) {
     // statements, so the two cannot agree on exactly where a long tick runs
     // out. A tick the VM gives up on is too long to compare — not a bug.
     if (vt === "step-limit" && rt !== vt) return { ok: true, ticks: t, traps, trapCounts };
-    if (rt !== vt) return { ok: false, tick: t, msg: `trap: ref "${rt}" vs vm "${vt}"`, trapCounts };
+    if (rt !== vt)
+      return { ok: false, tick: t, msg: `trap: ref "${rt}" vs vm "${vt}"`, trapCounts };
 
     // State is compared on every tick, a trapped one included: after a trap
     // both must show the slots exactly as they were at tick entry.
     const rs = ref.snapshot();
     const vs = vm.snapshot();
     for (let i = 0; i < rs.length; i++) {
-      if (rs[i] !== vs[i]) return { ok: false, tick: t, msg: `state slot ${i}: ref ${rs[i]} vs vm ${vs[i]}`, trapCounts };
+      if (rs[i] !== vs[i])
+        return {
+          ok: false,
+          tick: t,
+          msg: `state slot ${i}: ref ${rs[i]} vs vm ${vs[i]}`,
+          trapCounts,
+        };
     }
 
     if (rt === "ok") {
@@ -92,7 +104,13 @@ export async function differential(src, makeVm, { ticks, seed }) {
       const vd = vm.drawCommands();
       let same = rd.length === vd.length;
       for (let i = 0; same && i < rd.length; i++) same = rd[i] === vd[i];
-      if (!same) return { ok: false, tick: t, msg: `draw: ref [${rd}] vs vm [${Array.from(vd)}]`, trapCounts };
+      if (!same)
+        return {
+          ok: false,
+          tick: t,
+          msg: `draw: ref [${rd}] vs vm [${Array.from(vd)}]`,
+          trapCounts,
+        };
     } else {
       // Recover as the host does: a fresh VM, reseeded with the agreed state,
       // then nudged (the same state would just trap the same way again).

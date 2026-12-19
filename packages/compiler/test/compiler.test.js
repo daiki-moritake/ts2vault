@@ -56,8 +56,10 @@ test("random crypto seed differs, same plaintext for a fixed layout", () => {
   // Pin layout + flatten seeds so only the at-rest encryption seed varies.
   const a = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
   const b = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
-  const da = a.module.slice(); xorInPlace(keySchedule(a.seed, a.keyB), da);
-  const db = b.module.slice(); xorInPlace(keySchedule(b.seed, b.keyB), db);
+  const da = a.module.slice();
+  xorInPlace(keySchedule(a.seed, a.keyB), da);
+  const db = b.module.slice();
+  xorInPlace(keySchedule(b.seed, b.keyB), db);
   assert.deepEqual([...da], [...db], "same source + seeds -> same plaintext");
 });
 
@@ -89,7 +91,7 @@ test("flattening injects decoy blocks (bytecode grows vs. straight-line)", () =>
   const flat = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5 });
   assert.ok(
     flat.plaintextSize > straight.plaintextSize,
-    `flattened+decoys (${flat.plaintextSize}) should exceed straight-line (${straight.plaintextSize})`
+    `flattened+decoys (${flat.plaintextSize}) should exceed straight-line (${straight.plaintextSize})`,
   );
 });
 
@@ -111,10 +113,14 @@ test("M21: flattening still obfuscates at every chunk setting (bytecode > straig
     const flat = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk });
     assert.ok(
       flat.plaintextSize > straight.plaintextSize,
-      `chunk ${flattenChunk}: flattened (${flat.plaintextSize}) should exceed straight-line (${straight.plaintextSize})`
+      `chunk ${flattenChunk}: flattened (${flat.plaintextSize}) should exceed straight-line (${straight.plaintextSize})`,
     );
     const other = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 6, flattenChunk });
-    assert.notDeepEqual([...flat.module], [...other.module], `chunk ${flattenChunk}: layout must still vary by seed`);
+    assert.notDeepEqual(
+      [...flat.module],
+      [...other.module],
+      `chunk ${flattenChunk}: layout must still vary by seed`,
+    );
   }
 });
 
@@ -129,12 +135,19 @@ test("M21: a larger chunk makes a smaller dispatcher (fewer, longer arms)", () =
   `;
   const c1 = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk: 1 });
   const c8 = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk: 8 });
-  assert.ok(c8.plaintextSize < c1.plaintextSize, `chunk 8 (${c8.plaintextSize}) should be smaller than chunk 1 (${c1.plaintextSize})`);
+  assert.ok(
+    c8.plaintextSize < c1.plaintextSize,
+    `chunk 8 (${c8.plaintextSize}) should be smaller than chunk 1 (${c1.plaintextSize})`,
+  );
 });
 
 test("M21: flattenChunk must be an integer >= 1", () => {
   for (const bad of [0, -1, 2.5]) {
-    assert.throws(() => compile(DAMAGE, { flattenChunk: bad }), /flattenChunk must be an integer >= 1/, `chunk ${bad}`);
+    assert.throws(
+      () => compile(DAMAGE, { flattenChunk: bad }),
+      /flattenChunk must be an integer >= 1/,
+      `chunk ${bad}`,
+    );
   }
 });
 
@@ -144,43 +157,59 @@ test("M22: the peephole folds constants, drops redundant normalization, and pres
   const real = (xs) => xs.filter((x) => x.op !== undefined);
 
   // PUSHI a; PUSHI b; OP  -> one PUSHI with the VM's exact i32 result.
-  assert.deepEqual(
-    real(peephole([{ op: "PUSHI", i: 5 }, { op: "PUSHI", i: 3 }, { op: "ADD" }])),
-    [{ op: "PUSHI", i: 8 }]
-  );
+  assert.deepEqual(real(peephole([{ op: "PUSHI", i: 5 }, { op: "PUSHI", i: 3 }, { op: "ADD" }])), [
+    { op: "PUSHI", i: 8 },
+  ]);
   // MUL wraps 32-bit (Math.imul), not JS float multiply.
   assert.deepEqual(
     real(peephole([{ op: "PUSHI", i: 0x10000 }, { op: "PUSHI", i: 0x10000 }, { op: "MUL" }])),
-    [{ op: "PUSHI", i: 0 }]
+    [{ op: "PUSHI", i: 0 }],
   );
   // `~x` lowering on a constant: PUSHI 5; NEG; PUSHI 1; SUB  ->  PUSHI -6.
   assert.deepEqual(
     real(peephole([{ op: "PUSHI", i: 5 }, { op: "NEG" }, { op: "PUSHI", i: 1 }, { op: "SUB" }])),
-    [{ op: "PUSHI", i: -6 }]
+    [{ op: "PUSHI", i: -6 }],
   );
   // A comparison already yields 0/1, so emitBool's NOT;NOT after it is redundant.
   assert.deepEqual(
-    real(peephole([{ op: "LOADG", g: 0 }, { op: "LOADG", g: 1 }, { op: "LT" }, { op: "NOT" }, { op: "NOT" }])),
-    [{ op: "LOADG", g: 0 }, { op: "LOADG", g: 1 }, { op: "LT" }]
+    real(
+      peephole([
+        { op: "LOADG", g: 0 },
+        { op: "LOADG", g: 1 },
+        { op: "LT" },
+        { op: "NOT" },
+        { op: "NOT" },
+      ]),
+    ),
+    [{ op: "LOADG", g: 0 }, { op: "LOADG", g: 1 }, { op: "LT" }],
   );
   // But NOT;NOT after a plain load is a real normalization and must stay.
-  assert.deepEqual(
-    real(peephole([{ op: "LOADG", g: 0 }, { op: "NOT" }, { op: "NOT" }])),
-    [{ op: "LOADG", g: 0 }, { op: "NOT" }, { op: "NOT" }]
-  );
+  assert.deepEqual(real(peephole([{ op: "LOADG", g: 0 }, { op: "NOT" }, { op: "NOT" }])), [
+    { op: "LOADG", g: 0 },
+    { op: "NOT" },
+    { op: "NOT" },
+  ]);
   // Right-operand identities collapse:  v + 0 -> v,  v * 1 -> v,  v & -1 -> v.
-  assert.deepEqual(
-    real(peephole([{ op: "LOADG", g: 0 }, { op: "PUSHI", i: 0 }, { op: "ADD" }])),
-    [{ op: "LOADG", g: 0 }]
-  );
+  assert.deepEqual(real(peephole([{ op: "LOADG", g: 0 }, { op: "PUSHI", i: 0 }, { op: "ADD" }])), [
+    { op: "LOADG", g: 0 },
+  ]);
   // A constant /0 is NOT folded away — it must still trap at run time.
-  assert.deepEqual(
-    real(peephole([{ op: "PUSHI", i: 7 }, { op: "PUSHI", i: 0 }, { op: "DIV" }])),
-    [{ op: "PUSHI", i: 7 }, { op: "PUSHI", i: 0 }, { op: "DIV" }]
-  );
+  assert.deepEqual(real(peephole([{ op: "PUSHI", i: 7 }, { op: "PUSHI", i: 0 }, { op: "DIV" }])), [
+    { op: "PUSHI", i: 7 },
+    { op: "PUSHI", i: 0 },
+    { op: "DIV" },
+  ]);
   // Never fuses across a label (jump target): the barrier is respected.
-  const across = peephole([{ op: "PUSHI", i: 5 }, { label: "L" }, { op: "PUSHI", i: 3 }, { op: "ADD" }]);
-  assert.ok(across.some((x) => x.label === "L"), "label preserved");
+  const across = peephole([
+    { op: "PUSHI", i: 5 },
+    { label: "L" },
+    { op: "PUSHI", i: 3 },
+    { op: "ADD" },
+  ]);
+  assert.ok(
+    across.some((x) => x.label === "L"),
+    "label preserved",
+  );
   assert.equal(real(across).length, 3, "no fold across the label");
 });
 
@@ -197,9 +226,16 @@ test("M22: optimizing block bodies keeps the flattening obfuscation (still > str
   const straight = compile(src, { seed: 1, layoutSeed: 1, flatten: false });
   for (const flattenChunk of [1, 3, 8]) {
     const flat = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, flattenChunk });
-    assert.ok(flat.plaintextSize > straight.plaintextSize, `chunk ${flattenChunk}: flattened must still exceed straight-line`);
+    assert.ok(
+      flat.plaintextSize > straight.plaintextSize,
+      `chunk ${flattenChunk}: flattened must still exceed straight-line`,
+    );
     const other = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 6, flattenChunk });
-    assert.notDeepEqual([...flat.module], [...other.module], `chunk ${flattenChunk}: layout must still vary by seed`);
+    assert.notDeepEqual(
+      [...flat.module],
+      [...other.module],
+      `chunk ${flattenChunk}: layout must still vary by seed`,
+    );
   }
 });
 
@@ -241,8 +277,16 @@ test("M26: opaque-predicate guards make decoy ids statically reachable", () => {
   const guardPushes = (instrs) => {
     const pushed = [];
     for (let k = 0; k + 3 < instrs.length; k++) {
-      const a = instrs[k], b = instrs[k + 1], c = instrs[k + 2], d = instrs[k + 3];
-      if ((a.op === "JNZ" || a.op === "JZ") && b.op === "PUSHI" && c.op === "JMP" && d.label === a.label) {
+      const a = instrs[k],
+        b = instrs[k + 1],
+        c = instrs[k + 2],
+        d = instrs[k + 3];
+      if (
+        (a.op === "JNZ" || a.op === "JZ") &&
+        b.op === "PUSHI" &&
+        c.op === "JMP" &&
+        d.label === a.label
+      ) {
         pushed.push(b.i);
       }
     }
@@ -259,11 +303,14 @@ test("M26: opaque-predicate guards make decoy ids statically reachable", () => {
     for (const id of pushes) {
       assert.ok(
         ids.has(id),
-        `seed ${flattenSeed}: guard pushes id ${id} that is not a matched dispatcher arm (would be prunable)`
+        `seed ${flattenSeed}: guard pushes id ${id} that is not a matched dispatcher arm (would be prunable)`,
       );
     }
   }
-  assert.ok(seedsWithGuards >= 15, `expected opaque guards on most seeds, got ${seedsWithGuards}/20`);
+  assert.ok(
+    seedsWithGuards >= 15,
+    `expected opaque guards on most seeds, got ${seedsWithGuards}/20`,
+  );
 });
 
 test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () => {
@@ -300,7 +347,10 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
     }
     substituted++;
     // the exact 8-op MBA window must appear in place of the BXOR
-    assert.ok(hasWindow(ops, EXPECT), `seed ${layoutSeed}: BXOR removed but MBA sequence not found; got ${ops.join(" ")}`);
+    assert.ok(
+      hasWindow(ops, EXPECT),
+      `seed ${layoutSeed}: BXOR removed but MBA sequence not found; got ${ops.join(" ")}`,
+    );
   }
   assert.ok(substituted >= 10, `expected many seeds to substitute, got ${substituted}/40`);
   assert.ok(intact >= 10, `expected many seeds to leave BXOR intact, got ${intact}/40`);
@@ -337,7 +387,10 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
     if (!substHere) {
       intact++;
       // A bare MUL with no negation around it.
-      assert.ok(ops.includes("MUL"), `seed ${layoutSeed}: expected the MUL to survive; got ${ops.join(" ")}`);
+      assert.ok(
+        ops.includes("MUL"),
+        `seed ${layoutSeed}: expected the MUL to survive; got ${ops.join(" ")}`,
+      );
       continue;
     }
     substituted++;
@@ -365,8 +418,12 @@ test("M34: a seed-chosen DIV/MOD is rewritten to a trap-preserving hiding sequen
   const MOD_V0 = ["NEG", "MOD"];
   const MOD_V1 = ["OVER", "OVER", "DIV", "MUL", "SUB"];
 
-  for (const [opName, intactOp, v0, v1] of [["DIV", "DIV", DIV_V0, DIV_V1], ["MOD", "MOD", MOD_V0, MOD_V1]]) {
-    let substituted = 0, intact = 0;
+  for (const [opName, intactOp, v0, v1] of [
+    ["DIV", "DIV", DIV_V0, DIV_V1],
+    ["MOD", "MOD", MOD_V0, MOD_V1],
+  ]) {
+    let substituted = 0,
+      intact = 0;
     for (let layoutSeed = 1; layoutSeed <= 50; layoutSeed++) {
       const asm = new Assembler(1, layoutSeed, { weave: false });
       const plaintext = asm.assemble([
@@ -384,11 +441,20 @@ test("M34: a seed-chosen DIV/MOD is rewritten to a trap-preserving hiding sequen
       } else {
         // not substituted: the bare op survives with no hiding ops around it
         intact++;
-        assert.ok(ops.includes(intactOp), `${opName} seed ${layoutSeed}: expected a bare ${intactOp}; got ${ops.join(" ")}`);
-        assert.ok(!ops.includes("NEG") && !ops.includes("OVER"), `${opName} seed ${layoutSeed}: unsubstituted stream should have no NEG/OVER; got ${ops.join(" ")}`);
+        assert.ok(
+          ops.includes(intactOp),
+          `${opName} seed ${layoutSeed}: expected a bare ${intactOp}; got ${ops.join(" ")}`,
+        );
+        assert.ok(
+          !ops.includes("NEG") && !ops.includes("OVER"),
+          `${opName} seed ${layoutSeed}: unsubstituted stream should have no NEG/OVER; got ${ops.join(" ")}`,
+        );
       }
     }
-    assert.ok(substituted >= 10, `${opName}: expected many seeds to substitute, got ${substituted}/50`);
+    assert.ok(
+      substituted >= 10,
+      `${opName}: expected many seeds to substitute, got ${substituted}/50`,
+    );
     assert.ok(intact >= 10, `${opName}: expected many seeds to leave it intact, got ${intact}/50`);
   }
 });
@@ -427,7 +493,11 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
     );
 
     // (c) the woven stream still stores exactly K (every snippet is net-zero).
-    assert.equal(evalStream(wStream, wPool), K, `seed ${layoutSeed}: weaving changed the stored value`);
+    assert.equal(
+      evalStream(wStream, wPool),
+      K,
+      `seed ${layoutSeed}: weaving changed the stored value`,
+    );
 
     // Each woven snippet ends by DROPping its result, so a woven stream has at
     // least one DROP that the bare stream never has.
@@ -441,7 +511,11 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
 
     // (d) deterministic: re-assembling the same seed gives identical bytes.
     const again = new Assembler(1, layoutSeed).assemble(realStream());
-    assert.deepEqual([...again], [...woven], `seed ${layoutSeed}: weaving is not seed-deterministic`);
+    assert.deepEqual(
+      [...again],
+      [...woven],
+      `seed ${layoutSeed}: weaving is not seed-deterministic`,
+    );
   }
   // Weave fires at DEFAULT_WEAVE_RATE per boundary; on this short 3-instruction
   // stream P(>=1 snippet) ~ 1-(15/16)^3 ~ 0.18, so a handful of 60 seeds grow.
@@ -468,11 +542,7 @@ test("M30: a seed-chosen constant is split into two addends + a combining op", (
     // own constants, which would land in the pool and add PUSHCs, breaking the
     // "only K's split produces pool entries" invariant). This test is M30 only.
     const asm = new Assembler(1, layoutSeed, { weave: false });
-    const plaintext = asm.assemble([
-      { op: "PUSHI", i: K },
-      { op: "STOREG", g: 0 },
-      { op: "HALT" },
-    ]);
+    const plaintext = asm.assemble([{ op: "PUSHI", i: K }, { op: "STOREG", g: 0 }, { op: "HALT" }]);
     const { stream, pool } = decodeModule(plaintext, layoutSeed);
     // the value stored to g0 must always equal K (split is exact)
     assert.equal(evalStream(stream, pool), K, `seed ${layoutSeed}: split changed the value`);
@@ -506,44 +576,41 @@ test("if/else compiles", () => {
 // --- subset enforcement: these must be build errors ---
 
 test("rejects assignment to undeclared state", () => {
-  assert.throws(
-    () => compile(`export function tick(): void { hp = 1; }`),
-    CompileError
-  );
+  assert.throws(() => compile(`export function tick(): void { hp = 1; }`), CompileError);
 });
 
 test("rejects unknown identifier in expression", () => {
   assert.throws(
     () => compile(`let hp: i32;\nexport function tick(): void { hp = mp + 1; }`),
-    /unknown variable 'mp'/
+    /unknown variable 'mp'/,
   );
 });
 
 test("rejects a non-i32 state type", () => {
   assert.throws(
     () => compile(`let hp: number;\nexport function tick(): void {}`),
-    /must be typed as i32/
+    /must be typed as i32/,
   );
 });
 
 test("rejects any", () => {
   assert.throws(
     () => compile(`let hp: any;\nexport function tick(): void {}`),
-    /must be typed as i32/
+    /must be typed as i32/,
   );
 });
 
 test("rejects a union type", () => {
   assert.throws(
     () => compile(`let hp: i32 | boolean;\nexport function tick(): void {}`),
-    /must be typed as i32/
+    /must be typed as i32/,
   );
 });
 
 test("rejects a float literal", () => {
   assert.throws(
     () => compile(`let hp: i32;\nexport function tick(): void { hp = 1.5; }`),
-    /integer literals/
+    /integer literals/,
   );
 });
 
@@ -571,11 +638,8 @@ test("still rejects a genuinely unsupported operator (?? nullish coalescing)", (
   // example of a flatly-unsupported operator. `??` has no i32 meaning and is not
   // foldable, so it stays rejected as an unsupported operator.
   assert.throws(
-    () =>
-      compile(
-        `let a: i32;\nlet b: i32;\nexport function tick(): void { a = a ?? b; }`
-      ),
-    /unsupported operator/
+    () => compile(`let a: i32;\nlet b: i32;\nexport function tick(): void { a = a ?? b; }`),
+    /unsupported operator/,
   );
 });
 
@@ -628,9 +692,9 @@ test("switch: a case without break is rejected (no fall-through)", () => {
   assert.throws(
     () =>
       compile(
-        `let x: i32;\nlet y: i32;\nexport function tick(): void { switch (x) { case 0: y = 1; case 1: y = 2; break; } }`
+        `let x: i32;\nlet y: i32;\nexport function tick(): void { switch (x) { case 0: y = 1; case 1: y = 2; break; } }`,
       ),
-    /must end with `break`|fall-through/
+    /must end with `break`|fall-through/,
   );
 });
 
@@ -638,9 +702,9 @@ test("switch: a non-constant case label is rejected", () => {
   assert.throws(
     () =>
       compile(
-        `let x: i32;\nlet k: i32;\nexport function tick(): void { switch (x) { case k: x = 1; break; } }`
+        `let x: i32;\nlet k: i32;\nexport function tick(): void { switch (x) { case k: x = 1; break; } }`,
       ),
-    /not a constant|constant expression/
+    /not a constant|constant expression/,
   );
 });
 
@@ -651,8 +715,8 @@ test("switch: a break nested in a case (not the end marker, not in a loop) is ac
   // block; the runtime e2e checks it exits the switch, not the loop.
   assert.doesNotThrow(() =>
     compile(
-      `let x: i32;\nlet y: i32;\nlet z: i32;\nexport function tick(): void { while (x > 0) { switch (x) { case 1: if (y) break; z = 1; break; default: break; } x = x - 1; } }`
-    )
+      `let x: i32;\nlet y: i32;\nlet z: i32;\nexport function tick(): void { while (x > 0) { switch (x) { case 1: if (y) break; z = 1; break; default: break; } x = x - 1; } }`,
+    ),
   );
 });
 
@@ -661,8 +725,8 @@ test("switch: a break inside a LOOP within a case is allowed (targets that loop)
   // must NOT be rejected.
   assert.doesNotThrow(() =>
     compile(
-      `let x: i32;\nlet i: i32;\nexport function tick(): void { switch (x) { case 1: i = 0; while (i < 10) { i = i + 1; if (i > 3) break; } break; default: break; } }`
-    )
+      `let x: i32;\nlet i: i32;\nexport function tick(): void { switch (x) { case 1: i = 0; while (i < 10) { i = i + 1; if (i > 3) break; } break; default: break; } }`,
+    ),
   );
 });
 
@@ -671,8 +735,8 @@ test("switch: a case ending in `return` is accepted (return is a valid terminato
   // rejected by the fall-through guard. (Regression: previously rejected.)
   assert.doesNotThrow(() =>
     compile(
-      `let x: i32;\nexport function pick(): i32 { switch (x) { case 0: return 10; case 1: return 20; default: return 0; } }\nexport function tick(): void { x = pick(); }`
-    )
+      `let x: i32;\nexport function pick(): i32 { switch (x) { case 0: return 10; case 1: return 20; default: return 0; } }\nexport function tick(): void { x = pick(); }`,
+    ),
   );
 });
 
@@ -681,22 +745,22 @@ test("ternary: a function call in a branch is accepted (M16: only the chosen arm
   // in an arm was rejected. M16 lowers such a ternary to a real branch.
   assert.doesNotThrow(() =>
     compile(
-      `let a: i32;\nfunction f(): i32 { return 1; }\nexport function tick(): void { a = a > 0 ? f() : 0; }`
-    )
+      `let a: i32;\nfunction f(): i32 { return 1; }\nexport function tick(): void { a = a > 0 ? f() : 0; }`,
+    ),
   );
 });
 
 test("break outside a loop is a compile error", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { break; }`),
-    /break.*outside a loop/
+    /break.*outside a loop/,
   );
 });
 
 test("const: duplicate const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nconst A: i32 = 2;\nexport function tick(): void {}`),
-    /duplicate const/
+    /duplicate const/,
   );
 });
 
@@ -705,49 +769,48 @@ test("const: duplicate const is rejected", () => {
 test("M13: a multi-character string literal is rejected", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { x = 'AB'; }`),
-    /one character/
+    /one character/,
   );
 });
 
 test("M13: a char literal folds in a const expression", () => {
   assert.doesNotThrow(() =>
-    compile(`const NL: i32 = '\\n';\nlet x: i32;\nexport function tick(): void { x = NL + 'A'; }`)
+    compile(`const NL: i32 = '\\n';\nlet x: i32;\nexport function tick(): void { x = NL + 'A'; }`),
   );
 });
 
 test("M13: an unknown enum member is rejected", () => {
   assert.throws(
     () => compile(`enum E { A, B }\nlet x: i32;\nexport function tick(): void { x = E.Z; }`),
-    /no member/
+    /no member/,
   );
 });
 
 test("M13: a duplicate enum is rejected", () => {
   assert.throws(
     () => compile(`enum E { A }\nenum E { B }\nexport function tick(): void {}`),
-    /duplicate enum/
+    /duplicate enum/,
   );
 });
 
 test("M13: assigning to an enum name is rejected", () => {
   assert.throws(
     () => compile(`enum E { A }\nexport function tick(): void { E = 1; }`),
-    /assignment to undeclared|cannot|not a variable|E/
+    /assignment to undeclared|cannot|not a variable|E/,
   );
 });
 
 test("M13: `i++` used as an expression value is rejected", () => {
   assert.throws(
-    () =>
-      compile(`let x: i32;\nlet y: i32;\nexport function tick(): void { y = x++; }`),
-    /only be used as a statement/
+    () => compile(`let x: i32;\nlet y: i32;\nexport function tick(): void { y = x++; }`),
+    /only be used as a statement/,
   );
 });
 
 test("M13: `++` on a const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nexport function tick(): void { A++; }`),
-    /cannot modify const/
+    /cannot modify const/,
   );
 });
 
@@ -760,7 +823,7 @@ test("M13: do-while compiles (straight-line and flattened)", () => {
 test("M13: bitwise NOT ~ folds in a const expression", () => {
   // ~0 === -1, used as a mask; must compile and fold without a runtime slot.
   assert.doesNotThrow(() =>
-    compile(`const MASK: i32 = ~0;\nlet x: i32;\nexport function tick(): void { x = x & MASK; }`)
+    compile(`const MASK: i32 = ~0;\nlet x: i32;\nexport function tick(): void { x = x & MASK; }`),
   );
 });
 
@@ -781,14 +844,17 @@ test("M14: for-of over an array compiles (both codegens)", () => {
 test("M14: for-of over a non-array is rejected", () => {
   assert.throws(
     () => compile(`let hp: i32;\nexport function tick(): void { for (const x of hp) { hp = x; } }`),
-    /not an array/
+    /not an array/,
   );
 });
 
 test("M14: for-of with destructuring is rejected", () => {
   assert.throws(
-    () => compile(`let board: i32[4];\nexport function tick(): void { for (const [a, b] of board) {} }`),
-    /plain identifier|destructuring/
+    () =>
+      compile(
+        `let board: i32[4];\nexport function tick(): void { for (const [a, b] of board) {} }`,
+      ),
+    /plain identifier|destructuring/,
   );
 });
 
@@ -821,15 +887,16 @@ test("M14: labeled continue targets the outer loop (both codegens)", () => {
 
 test("M14: break to an unknown label is rejected", () => {
   assert.throws(
-    () => compile(`export function tick(): void { for (let i: i32 = 0; i < 3; i++) { break nope; } }`),
-    /no enclosing loop labeled 'nope'/
+    () =>
+      compile(`export function tick(): void { for (let i: i32 = 0; i < 3; i++) { break nope; } }`),
+    /no enclosing loop labeled 'nope'/,
   );
 });
 
 test("M14: a label on a non-loop statement is rejected", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { foo: x = 1; }`),
-    /may only be placed on a loop/
+    /may only be placed on a loop/,
   );
 });
 
@@ -848,65 +915,77 @@ test("M14: empty-case fall-through joins the next case (both codegens)", () => {
 
 test("M14: a non-empty case still must end in break/return", () => {
   assert.throws(
-    () => compile(`let s: i32;\nlet o: i32;\nexport function tick(): void { switch (s) { case 0: o = 1; case 1: o = 2; break; } }`),
-    /must end with `break;`, `continue;` or `return`/
+    () =>
+      compile(
+        `let s: i32;\nlet o: i32;\nexport function tick(): void { switch (s) { case 0: o = 1; case 1: o = 2; break; } }`,
+      ),
+    /must end with `break;`, `continue;` or `return`/,
   );
 });
 
 test("M14: a local const compiles and is immutable", () => {
   assert.doesNotThrow(() =>
-    compile(`let x: i32;\nexport function tick(): void { const k: i32 = 5; x = x + k; }`)
+    compile(`let x: i32;\nexport function tick(): void { const k: i32 = 5; x = x + k; }`),
   );
   assert.throws(
     () => compile(`export function tick(): void { const k: i32 = 5; k = 6; }`),
-    /cannot assign to const local/
+    /cannot assign to const local/,
   );
   assert.throws(
     () => compile(`export function tick(): void { const k: i32 = 5; k++; }`),
-    /cannot modify const local/
+    /cannot modify const local/,
   );
 });
 
 test("M14: a local var is rejected", () => {
   assert.throws(
     () => compile(`export function tick(): void { var k: i32 = 5; }`),
-    /`let` or `const`|not `var`/
+    /`let` or `const`|not `var`/,
   );
 });
 
 test("M14: `as i32` / `satisfies` / `!` assertions are erased", () => {
   assert.doesNotThrow(() =>
-    compile(`let x: i32;\nexport function tick(): void { x = (x & 0xFF) as i32; }`)
+    compile(`let x: i32;\nexport function tick(): void { x = (x & 0xFF) as i32; }`),
   );
   assert.doesNotThrow(() =>
-    compile(`let x: i32;\nexport function tick(): void { x = (x + 1) satisfies i32; }`)
+    compile(`let x: i32;\nexport function tick(): void { x = (x + 1) satisfies i32; }`),
   );
   assert.doesNotThrow(() =>
-    compile(`const A: i32 = (1 << 8) as i32;\nlet x: i32;\nexport function tick(): void { x = A; }`)
+    compile(
+      `const A: i32 = (1 << 8) as i32;\nlet x: i32;\nexport function tick(): void { x = A; }`,
+    ),
   );
 });
 
 test("M14: abs/sign/clamp built-ins lower and fold", () => {
   assert.doesNotThrow(() =>
-    compile(`let x: i32;\nexport function tick(): void { x = abs(x); x = sign(x); x = clamp(x, 0, 10); }`)
+    compile(
+      `let x: i32;\nexport function tick(): void { x = abs(x); x = sign(x); x = clamp(x, 0, 10); }`,
+    ),
   );
   // fold at compile time in a const expression.
   assert.doesNotThrow(() =>
-    compile(`const A: i32 = abs(-5);\nconst B: i32 = sign(-3);\nconst C: i32 = clamp(99, 0, 10);\nlet x: i32;\nexport function tick(): void { x = A + B + C; }`)
+    compile(
+      `const A: i32 = abs(-5);\nconst B: i32 = sign(-3);\nconst C: i32 = clamp(99, 0, 10);\nlet x: i32;\nexport function tick(): void { x = A + B + C; }`,
+    ),
   );
 });
 
 test("M14: a built-in like abs cannot be redefined", () => {
   assert.throws(
     () => compile(`function abs(x: i32): i32 { return x; }\nexport function tick(): void {}`),
-    /built-in and cannot be redefined/
+    /built-in and cannot be redefined/,
   );
 });
 
 test("M14: a function call in an abs() argument is rejected", () => {
   assert.throws(
-    () => compile(`function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`),
-    /may not appear in a abs\(\) argument/
+    () =>
+      compile(
+        `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`,
+      ),
+    /may not appear in a abs\(\) argument/,
   );
 });
 
@@ -914,54 +993,59 @@ test("M14: a function call in an abs() argument is rejected", () => {
 
 test("M15: `**` folds in a constant expression", () => {
   assert.doesNotThrow(() =>
-    compile(`const K: i32 = 2 ** 10;\nlet x: i32;\nexport function tick(): void { x = K; }`)
+    compile(`const K: i32 = 2 ** 10;\nlet x: i32;\nexport function tick(): void { x = K; }`),
   );
   // Also directly in an expression when both sides are constant.
-  assert.doesNotThrow(() =>
-    compile(`let x: i32;\nexport function tick(): void { x = 3 ** 3; }`)
-  );
+  assert.doesNotThrow(() => compile(`let x: i32;\nexport function tick(): void { x = 3 ** 3; }`));
 });
 
 test("M15: a runtime `**` is rejected with a helpful hint", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { x = x ** 2; }`),
-    /only supported in a constant expression/
+    /only supported in a constant expression/,
   );
 });
 
 test("M15: a negative exponent in `**` is rejected", () => {
   assert.throws(
     () => compile(`const K: i32 = 2 ** -1;\nexport function tick(): void {}`),
-    /negative exponent/
+    /negative exponent/,
   );
 });
 
 test("M15: min3/max3 compile and fold", () => {
   assert.doesNotThrow(() =>
-    compile(`let x: i32;\nexport function tick(): void { x = min3(x, 2, 3); x = max3(1, x, 9); }`)
+    compile(`let x: i32;\nexport function tick(): void { x = min3(x, 2, 3); x = max3(1, x, 9); }`),
   );
   assert.doesNotThrow(() =>
-    compile(`const A: i32 = min3(5, 2, 9);\nconst B: i32 = max3(5, 2, 9);\nlet x: i32;\nexport function tick(): void { x = A + B; }`)
+    compile(
+      `const A: i32 = min3(5, 2, 9);\nconst B: i32 = max3(5, 2, 9);\nlet x: i32;\nexport function tick(): void { x = A + B; }`,
+    ),
   );
 });
 
 test("M15: min3/max3 arity is checked", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { x = min3(1, 2); }`),
-    /exactly 3 arguments/
+    /exactly 3 arguments/,
   );
 });
 
 test("M15: min3 cannot be redefined", () => {
   assert.throws(
-    () => compile(`function min3(a: i32, b: i32, c: i32): i32 { return a; }\nexport function tick(): void {}`),
-    /built-in and cannot be redefined/
+    () =>
+      compile(
+        `function min3(a: i32, b: i32, c: i32): i32 { return a; }\nexport function tick(): void {}`,
+      ),
+    /built-in and cannot be redefined/,
   );
 });
 
 test("M15: binary/octal/hex literals and separators all parse", () => {
   assert.doesNotThrow(() =>
-    compile(`const A: i32 = 0b1010_0101;\nconst B: i32 = 0o17_7;\nconst C: i32 = 0xFF_FF;\nconst D: i32 = 1_000_000;\nlet x: i32;\nexport function tick(): void { x = A + B + C + D; }`)
+    compile(
+      `const A: i32 = 0b1010_0101;\nconst B: i32 = 0o17_7;\nconst C: i32 = 0xFF_FF;\nconst D: i32 = 1_000_000;\nlet x: i32;\nexport function tick(): void { x = A + B + C + D; }`,
+    ),
   );
 });
 
@@ -969,17 +1053,21 @@ test("M15: binary/octal/hex literals and separators all parse", () => {
 
 test("M16: a constant out-of-bounds index is a compile error", () => {
   assert.throws(
-    () => compile(`let board: i32[5];\nlet v: i32;\nexport function tick(): void { v = board[5]; }`),
-    /index into 'board' is 5, out of bounds \(valid range is 0\.\.4\)/
+    () =>
+      compile(`let board: i32[5];\nlet v: i32;\nexport function tick(): void { v = board[5]; }`),
+    /index into 'board' is 5, out of bounds \(valid range is 0\.\.4\)/,
   );
   assert.throws(
     () => compile(`let board: i32[5];\nexport function tick(): void { board[0 - 1] = 1; }`),
-    /index into 'board' is -1, out of bounds/
+    /index into 'board' is -1, out of bounds/,
   );
   // A const or enum member is a constant subscript too.
   assert.throws(
-    () => compile(`const N: i32 = 5;\nlet board: i32[5];\nexport function tick(): void { board[N] += 1; }`),
-    /index into 'board' is 5/
+    () =>
+      compile(
+        `const N: i32 = 5;\nlet board: i32[5];\nexport function tick(): void { board[N] += 1; }`,
+      ),
+    /index into 'board' is 5/,
   );
 });
 
@@ -987,17 +1075,19 @@ test("M16: each subscript of a multi-dim array is checked against its own dimens
   // g[0][3] has flat offset 3 < 6, but column 3 is out of range for i32[2][3].
   assert.throws(
     () => compile(`let g: i32[2][3];\nexport function tick(): void { g[0][3] = 1; }`),
-    /subscript 2 of 'g' is 3, out of bounds \(valid range is 0\.\.2\)/
+    /subscript 2 of 'g' is 3, out of bounds \(valid range is 0\.\.2\)/,
   );
   assert.throws(
     () => compile(`let g: i32[2][3];\nlet v: i32;\nexport function tick(): void { v = g[2][0]; }`),
-    /subscript 1 of 'g' is 2/
+    /subscript 1 of 'g' is 2/,
   );
 });
 
 test("M16: in-range constant subscripts still compile", () => {
   assert.doesNotThrow(() =>
-    compile(`const N: i32 = 5;\nlet board: i32[5];\nlet g: i32[2][3];\nexport function tick(): void { board[N - 1] = 1; g[1][2] = board[0]; }`)
+    compile(
+      `const N: i32 = 5;\nlet board: i32[5];\nlet g: i32[2][3];\nexport function tick(): void { board[N - 1] = 1; g[1][2] = board[0]; }`,
+    ),
   );
 });
 
@@ -1005,12 +1095,17 @@ test("M16: a local that shadows a const is not treated as a constant", () => {
   // Index: the param K (not the const K = 9) is the subscript, so this is a
   // dynamic, run-time-checked index — not a compile-time out-of-bounds error.
   assert.doesNotThrow(() =>
-    compile(`const K: i32 = 9;\nlet board: i32[5];\nfunction at(K: i32): i32 { return board[K]; }\nexport function tick(): void { board[0] = at(1); }`)
+    compile(
+      `const K: i32 = 9;\nlet board: i32[5];\nfunction at(K: i32): i32 { return board[K]; }\nexport function tick(): void { board[0] = at(1); }`,
+    ),
   );
   // `**`: with K a runtime param it is a runtime `**` (rejected), not 3 ** 2.
   assert.throws(
-    () => compile(`const K: i32 = 3;\nlet v: i32;\nfunction f(K: i32): i32 { return K ** 2; }\nexport function tick(): void { v = f(5); }`),
-    /only supported in a constant expression/
+    () =>
+      compile(
+        `const K: i32 = 3;\nlet v: i32;\nfunction f(K: i32): i32 { return K ** 2; }\nexport function tick(): void { v = f(5); }`,
+      ),
+    /only supported in a constant expression/,
   );
 });
 
@@ -1019,15 +1114,30 @@ test("M16: mayTrapOrEffect classifies what && / || / ?: may skip", async () => {
   const num = (v) => ({ kind: "num", v });
   const load = { kind: "load", g: 0 };
   assert.equal(mayTrapOrEffect({ kind: "binop", op: "ADD", left: load, right: num(1) }), false);
-  assert.equal(mayTrapOrEffect({ kind: "binop", op: "DIV", left: load, right: num(2) }), false, "/ nonzero const");
-  assert.equal(mayTrapOrEffect({ kind: "binop", op: "DIV", left: num(1), right: load }), true, "/ runtime value");
-  assert.equal(mayTrapOrEffect({ kind: "binop", op: "MOD", left: load, right: num(0) }), true, "% 0");
+  assert.equal(
+    mayTrapOrEffect({ kind: "binop", op: "DIV", left: load, right: num(2) }),
+    false,
+    "/ nonzero const",
+  );
+  assert.equal(
+    mayTrapOrEffect({ kind: "binop", op: "DIV", left: num(1), right: load }),
+    true,
+    "/ runtime value",
+  );
+  assert.equal(
+    mayTrapOrEffect({ kind: "binop", op: "MOD", left: load, right: num(0) }),
+    true,
+    "% 0",
+  );
   assert.equal(mayTrapOrEffect({ kind: "call", name: "f", args: [] }), true);
   assert.equal(mayTrapOrEffect({ kind: "bounds", expr: load, n: 4 }), true);
   assert.equal(
-    mayTrapOrEffect({ kind: "neg", expr: { kind: "index", base: 0, len: 4, index: { kind: "bounds", expr: load, n: 4 } } }),
+    mayTrapOrEffect({
+      kind: "neg",
+      expr: { kind: "index", base: 0, len: 4, index: { kind: "bounds", expr: load, n: 4 } },
+    }),
     true,
-    "nested bounds"
+    "nested bounds",
   );
 });
 
@@ -1057,10 +1167,10 @@ test("M17: an element store with a dynamic subscript and a trapping value comput
   // value. The hoist is observable as an extra tick() local slot.
   const { compileSource } = await import("../src/frontend-ts.js");
   const withTrap = compileSource(
-    `let e: i32;\nlet c: i32;\nlet g: i32[2][3];\nexport function tick(): void { g[1][e] = 50 / c; }`
+    `let e: i32;\nlet c: i32;\nlet g: i32[2][3];\nexport function tick(): void { g[1][e] = 50 / c; }`,
   );
   const pureVal = compileSource(
-    `let e: i32;\nlet g: i32[2][3];\nexport function tick(): void { g[1][e] = 5; }`
+    `let e: i32;\nlet g: i32[2][3];\nexport function tick(): void { g[1][e] = 5; }`,
   );
   // A pure value with a dynamic subscript needs no hoist (order unobservable).
   assert.equal(pureVal.tickLocals, 0, "pure value: no temp slot");
@@ -1070,7 +1180,8 @@ test("M17: an element store with a dynamic subscript and a trapping value comput
 
 // --- M18: TS block scoping (lexical scope, TDZ) + switch ergonomics ---------
 
-const tickOf = (body, head = "let a: i32;\nlet b: i32;") => `${head}\nexport function tick(): void {\n${body}\n}`;
+const tickOf = (body, head = "let a: i32;\nlet b: i32;") =>
+  `${head}\nexport function tick(): void {\n${body}\n}`;
 const bothCodegens = (src) => {
   for (const flatten of [true, false]) compile(src, { seed: 7, flatten });
 };
@@ -1083,8 +1194,8 @@ test("M18: the same name may be declared in sibling blocks and sequential loops"
         for (let i: i32 = 0; i < 3; i++) { a += i; }
         for (let i: i32 = 0; i < 2; i++) { b += i; }
         { let t: i32 = 3; b = t; }
-      `)
-    )
+      `),
+    ),
   );
 });
 
@@ -1095,9 +1206,9 @@ test("M18: a block local may shadow an outer local, a global and a const", () =>
         `let t: i32 = 1;
          { let t: i32 = 2; let a: i32 = t; let K: i32 = a; b = K; }
          a = t + K;`,
-        "const K: i32 = 9;\nlet a: i32;\nlet b: i32;"
-      )
-    )
+        "const K: i32 = 9;\nlet a: i32;\nlet b: i32;",
+      ),
+    ),
   );
 });
 
@@ -1118,14 +1229,20 @@ test("M18: using a local before its declaration in the same block is rejected (T
 
 test("M18: a local is not visible after its block ends", () => {
   assert.throws(() => compile(tickOf(`{ let t: i32 = 1; } a = t;`)), /unknown variable 't'/);
-  assert.throws(() => compile(tickOf(`for (let i: i32 = 0; i < 3; i++) {} a = i;`)), /unknown variable 'i'/);
+  assert.throws(
+    () => compile(tickOf(`for (let i: i32 = 0; i < 3; i++) {} a = i;`)),
+    /unknown variable 'i'/,
+  );
 });
 
 test("M18: redeclaring a name in the same block is rejected", () => {
   assert.throws(() => compile(tickOf(`let t: i32 = 1; let t: i32 = 2;`)), /duplicate local 't'/);
   assert.throws(
-    () => compile(`let a: i32;\nfunction h(x: i32): i32 { let x: i32 = 1; return x; }\nexport function tick(): void { a = h(1); }`),
-    /duplicate local 'x'/
+    () =>
+      compile(
+        `let a: i32;\nfunction h(x: i32): i32 { let x: i32 = 1; return x; }\nexport function tick(): void { a = h(1); }`,
+      ),
+    /duplicate local 'x'/,
   );
 });
 
@@ -1140,7 +1257,7 @@ test("M18: a function whose frame would exceed CALL's one-byte local count is a 
   const many = `let s: i32;\nfunction big(): void { ${blocks} }\nexport function tick(): void { big(); }`;
   assert.throws(
     () => compile(many),
-    (e) => e instanceof CompileError && /declares 256 locals/.test(e.message) && e.line === 2
+    (e) => e instanceof CompileError && /declares 256 locals/.test(e.message) && e.line === 2,
   );
   const ok = many.replace(/\{ let t: i32 = 255; s \+= t; \}/, "");
   assert.doesNotThrow(() => compile(ok), "255 locals still fit");
@@ -1148,18 +1265,27 @@ test("M18: a function whose frame would exceed CALL's one-byte local count is a 
 
 test("M18: a `for` loop's const init variable is accepted and immutable", () => {
   assert.doesNotThrow(() => bothCodegens(tickOf(`for (const k: i32 = 3; a < k; a++) { b += k; }`)));
-  assert.throws(() => compile(tickOf(`for (const k: i32 = 0; k < 3; k++) {}`)), /cannot modify const local 'k'/);
+  assert.throws(
+    () => compile(tickOf(`for (const k: i32 = 0; k < 3; k++) {}`)),
+    /cannot modify const local 'k'/,
+  );
 });
 
 test("M18: a name declared in one case is rejected in a later case", () => {
   assert.throws(
-    () => compile(tickOf(`switch (a) { case 0: let t: i32 = 1; b = t; break; case 1: t = 2; break; }`)),
-    /declared in another `case`/
+    () =>
+      compile(tickOf(`switch (a) { case 0: let t: i32 = 1; b = t; break; case 1: t = 2; break; }`)),
+    /declared in another `case`/,
   );
   // Two unbraced cases declaring the same name collide (one switch scope in TS).
   assert.throws(
-    () => compile(tickOf(`switch (a) { case 0: let t: i32 = 1; b = t; break; case 1: let t: i32 = 2; b = t; break; }`)),
-    /duplicate local 't'/
+    () =>
+      compile(
+        tickOf(
+          `switch (a) { case 0: let t: i32 = 1; b = t; break; case 1: let t: i32 = 2; b = t; break; }`,
+        ),
+      ),
+    /duplicate local 't'/,
   );
 });
 
@@ -1173,13 +1299,13 @@ test("M18: brace-wrapped case bodies have their own scope (break/return inside t
         case 3: { const u: i32 = a * 2; b = u; }
           break;
         default: { let t: i32 = 3; b = t; }
-      }`)
-    )
+      }`),
+    ),
   );
   assert.doesNotThrow(() =>
     bothCodegens(
-      `let a: i32;\nfunction h(x: i32): i32 { switch (x) { case 0: { let t: i32 = x + 1; return t; } default: { return 0; } } }\nexport function tick(): void { a = h(a); }`
-    )
+      `let a: i32;\nfunction h(x: i32): i32 { switch (x) { case 0: { let t: i32 = x + 1; return t; } default: { return 0; } } }\nexport function tick(): void { a = h(a); }`,
+    ),
   );
 });
 
@@ -1189,8 +1315,8 @@ test("M18: `continue` may end a case inside a loop", () => {
       tickOf(`for (let i: i32 = 0; i < 4; i++) {
         switch (i) { case 1: a++; continue; case 2: { b++; continue; } default: break; }
         a += 10;
-      }`)
-    )
+      }`),
+    ),
   );
 });
 
@@ -1198,17 +1324,27 @@ test("M18: `continue` in a switch outside any loop is rejected, with a source po
   const src = tickOf(`switch (a) { case 0: b = 1; continue; default: break; }`);
   assert.throws(
     () => compile(src),
-    (e) => e instanceof CompileError && /`continue` outside a loop/.test(e.message) && e.line === 4
+    (e) => e instanceof CompileError && /`continue` outside a loop/.test(e.message) && e.line === 4,
   );
   // A plain `break` / `continue` / unknown label outside a loop are CompileErrors too.
-  for (const body of ["break;", "continue;", "for (let i: i32 = 0; i < 3; i++) { if (a) { continue nope; } }"]) {
-    assert.throws(() => compile(tickOf(body)), (e) => e instanceof CompileError && e.line === 4, body);
+  for (const body of [
+    "break;",
+    "continue;",
+    "for (let i: i32 = 0; i < 3; i++) { if (a) { continue nope; } }",
+  ]) {
+    assert.throws(
+      () => compile(tickOf(body)),
+      (e) => e instanceof CompileError && e.line === 4,
+      body,
+    );
   }
 });
 
 test("M18: a `break` in a nested if (outside any loop) exits the switch", () => {
   assert.doesNotThrow(() =>
-    bothCodegens(tickOf(`switch (a) { case 0: if (b > 0) { break; } b = 5; break; default: b = 1; }`))
+    bothCodegens(
+      tickOf(`switch (a) { case 0: if (b > 0) { break; } b = 5; break; default: b = 1; }`),
+    ),
   );
 });
 
@@ -1219,7 +1355,8 @@ test("M19: `return;` in tick() compiles (it ends the tick); `return expr;` there
   assert.doesNotThrow(() => bothCodegens(tickOf(`b = 1; return;`)));
   assert.throws(
     () => compile(tickOf(`return 1;`)),
-    (e) => e instanceof CompileError && /`tick\(\)` returns nothing/.test(e.message) && e.line === 4
+    (e) =>
+      e instanceof CompileError && /`tick\(\)` returns nothing/.test(e.message) && e.line === 4,
   );
 });
 
@@ -1240,32 +1377,50 @@ test("M19: `return;` in tick() lowers to HALT, never to RET", async () => {
 });
 
 test("M19: return forms must match the declared return type", () => {
-  const fn = (decl, call = "s(a);") => `let a: i32;\nlet b: i32;\n${decl}\nexport function tick(): void { ${call} }`;
-  assert.throws(() => compile(fn(`function s(x: i32): void { return x; }`)), /`void` function cannot return a value/);
-  assert.throws(() => compile(fn(`function s(x: i32): i32 { return; }`, "b = s(a);")), /must return a value/);
+  const fn = (decl, call = "s(a);") =>
+    `let a: i32;\nlet b: i32;\n${decl}\nexport function tick(): void { ${call} }`;
+  assert.throws(
+    () => compile(fn(`function s(x: i32): void { return x; }`)),
+    /`void` function cannot return a value/,
+  );
+  assert.throws(
+    () => compile(fn(`function s(x: i32): i32 { return; }`, "b = s(a);")),
+    /must return a value/,
+  );
   assert.throws(
     () => compile(fn(`function s(x: i32): i32 { b = x; }`, "b = s(a);")),
-    (e) => e instanceof CompileError && /never returns a value/.test(e.message) && e.line === 3
+    (e) => e instanceof CompileError && /never returns a value/.test(e.message) && e.line === 3,
   );
   // Returning on some paths only is allowed (TS without strictNullChecks); the
   // other paths return 0.
-  assert.doesNotThrow(() => compile(fn(`function s(x: i32): i32 { if (x > 0) { return 1; } }`, "b = s(a);")));
-  assert.doesNotThrow(() => compile(fn(`function s(x: i32): void { if (x > 0) { return; } b = x; }`)));
+  assert.doesNotThrow(() =>
+    compile(fn(`function s(x: i32): i32 { if (x > 0) { return 1; } }`, "b = s(a);")),
+  );
+  assert.doesNotThrow(() =>
+    compile(fn(`function s(x: i32): void { if (x > 0) { return; } b = x; }`)),
+  );
 });
 
 test("M19: comma lists in a for init/update, parenthesized targets, empty statements", () => {
   assert.doesNotThrow(() =>
     bothCodegens(
-      tickOf(`
+      tickOf(
+        `
         for (let i: i32 = 0, j: i32 = 9; i < j; i++, j--) { a += j - i; }
         for (a = 0, b = 5; a < b; a++, b -= 2) {}
         (a) = 1; (b) += 2; (a)++; --(b);
         ;
         if (a > 0) ; else { b = 0; }
-      `, "let a: i32;\nlet b: i32;\nlet arr: i32[4];")
-    )
+      `,
+        "let a: i32;\nlet b: i32;\nlet arr: i32[4];",
+      ),
+    ),
   );
-  assert.doesNotThrow(() => bothCodegens(tickOf(`(arr[a & 3]) = 5; (arr[1])++;`, "let a: i32;\nlet b: i32;\nlet arr: i32[4];")));
+  assert.doesNotThrow(() =>
+    bothCodegens(
+      tickOf(`(arr[a & 3]) = 5; (arr[1])++;`, "let a: i32;\nlet b: i32;\nlet arr: i32[4];"),
+    ),
+  );
   // A comma expression as a VALUE is still outside the subset.
   assert.throws(() => compile(tickOf(`a = (b, 1);`)));
 });
@@ -1286,9 +1441,11 @@ test("M19: a branch-free ?: evaluates its condition before either arm", async ()
   const { generate } = await import("../src/codegen.js");
   const { compileSource } = await import("../src/frontend-ts.js");
   const ir = compileSource(
-    `let e: i32;\nlet r: i32;\nfunction bump(): i32 { e = e + 1; return e; }\nexport function tick(): void { r = bump() > 0 ? 7 : e; }`
+    `let e: i32;\nlet r: i32;\nfunction bump(): i32 { e = e + 1; return e; }\nexport function tick(): void { r = bump() > 0 ? 7 : e; }`,
   );
-  const ops = generate(ir).filter((i) => i.op).map((i) => i.op);
+  const ops = generate(ir)
+    .filter((i) => i.op)
+    .map((i) => i.op);
   // The condition's CALL comes before any read of e (LOADG) in tick's code.
   const call = ops.indexOf("CALL");
   const firstLoad = ops.indexOf("LOADG");
@@ -1298,28 +1455,28 @@ test("M19: a branch-free ?: evaluates its condition before either arm", async ()
 test("const: assigning to a const is rejected", () => {
   assert.throws(
     () => compile(`const A: i32 = 1;\nexport function tick(): void { A = 2; }`),
-    /cannot assign to const/
+    /cannot assign to const/,
   );
 });
 
 test("const: a non-constant initializer is rejected", () => {
   assert.throws(
     () => compile(`let s: i32;\nconst A: i32 = s + 1;\nexport function tick(): void {}`),
-    /not a constant|constant expression/
+    /not a constant|constant expression/,
   );
 });
 
 test("const: division by zero in a const expression is a compile error", () => {
   assert.throws(
     () => compile(`const A: i32 = 1 / 0;\nexport function tick(): void {}`),
-    /division by zero/
+    /division by zero/,
   );
 });
 
 test("rejects a state initializer", () => {
   assert.throws(
     () => compile(`let hp: i32 = 100;\nexport function tick(): void {}`),
-    /may not have an initializer/
+    /may not have an initializer/,
   );
 });
 
@@ -1331,11 +1488,8 @@ test("rejects a second tick()", () => {
   // Multiple helper functions are fine (since M6); only a second entry `tick`
   // is an error.
   assert.throws(
-    () =>
-      compile(
-        `let hp: i32;\nexport function tick(): void {}\nfunction tick(): void {}`
-      ),
-    CompileError
+    () => compile(`let hp: i32;\nexport function tick(): void {}\nfunction tick(): void {}`),
+    CompileError,
   );
 });
 
@@ -1352,17 +1506,15 @@ test("a void helper function compiles and may be called as a statement", () => {
 test("rejects using a void function in an expression", () => {
   assert.throws(
     () =>
-      compile(
-        `let a: i32;\nfunction nop(): void {}\nexport function tick(): void { a = nop(); }`
-      ),
-    /returns void/
+      compile(`let a: i32;\nfunction nop(): void {}\nexport function tick(): void { a = nop(); }`),
+    /returns void/,
   );
 });
 
 test("rejects a syntax error", () => {
   assert.throws(
     () => compile(`let hp: i32;\nexport function tick(): void { hp = ; }`),
-    CompileError
+    CompileError,
   );
 });
 
@@ -1385,7 +1537,7 @@ test("CompileError carries line, column, reason, and a caret frame", () => {
     // The frame shows the source line (with a "N | " gutter) and a caret line.
     assert.ok(
       e.frame.includes("4 |   hp = max(hp - atk, 0.5);"),
-      `frame should contain the gutter + source line, got: ${e.frame}`
+      `frame should contain the gutter + source line, got: ${e.frame}`,
     );
     assert.match(e.frame, /\^/);
     // The caret sits under the float literal (its column), not column 1.
@@ -1414,7 +1566,7 @@ test("diagnostics point at an undeclared identifier mid-line", () => {
 
 test("fixed-size array declaration reserves N consecutive slots", () => {
   const { globals, globalIndex } = compile(
-    `let board: i32[3];\nlet n: i32;\nexport function tick(): void { n = board[0]; }`
+    `let board: i32[3];\nlet n: i32;\nexport function tick(): void { n = board[0]; }`,
   );
   // 3 element slots then the scalar.
   assert.deepEqual(globals, ["board[0]", "board[1]", "board[2]", "n"]);
@@ -1426,63 +1578,46 @@ test("fixed-size array declaration reserves N consecutive slots", () => {
 test("array element access and store compile", () => {
   // Should not throw; exercises both `index` (read) and `store-index` (write).
   assert.doesNotThrow(() =>
-    compile(
-      `let a: i32[4];\nlet i: i32;\nexport function tick(): void { a[i] = a[i] + 1; }`
-    )
+    compile(`let a: i32[4];\nlet i: i32;\nexport function tick(): void { a[i] = a[i] + 1; }`),
   );
 });
 
 test("rejects unsized array i32[]", () => {
-  assert.throws(
-    () => compile(`let a: i32[];\nexport function tick(): void {}`),
-    /fixed size/
-  );
+  assert.throws(() => compile(`let a: i32[];\nexport function tick(): void {}`), /fixed size/);
 });
 
 test("rejects non-positive / non-literal array size", () => {
   assert.throws(
     () => compile(`let a: i32[0];\nexport function tick(): void {}`),
-    /positive integer/
+    /positive integer/,
   );
 });
 
 test("rejects using an array name as a scalar", () => {
   assert.throws(
-    () =>
-      compile(
-        `let a: i32[3];\nlet x: i32;\nexport function tick(): void { x = a; }`
-      ),
-    /must be indexed/
+    () => compile(`let a: i32[3];\nlet x: i32;\nexport function tick(): void { x = a; }`),
+    /must be indexed/,
   );
 });
 
 test("rejects indexing a scalar", () => {
   assert.throws(
-    () =>
-      compile(
-        `let x: i32;\nlet y: i32;\nexport function tick(): void { y = x[0]; }`
-      ),
-    /not an array/
+    () => compile(`let x: i32;\nlet y: i32;\nexport function tick(): void { y = x[0]; }`),
+    /not an array/,
   );
 });
 
 test("rejects wrong-rank indexing of a multi-dim array", () => {
   assert.throws(
-    () =>
-      compile(
-        `let g: i32[3][4];\nlet y: i32;\nexport function tick(): void { y = g[1]; }`
-      ),
-    /2 dimension\(s\); index it with exactly 2/
+    () => compile(`let g: i32[3][4];\nlet y: i32;\nexport function tick(): void { y = g[1]; }`),
+    /2 dimension\(s\); index it with exactly 2/,
   );
 });
 
 test("rejects assigning to a whole array", () => {
   assert.throws(
-    () =>
-      compile(
-        `let a: i32[3];\nlet x: i32;\nexport function tick(): void { a = x; }`
-      ),
-    /cannot assign to whole array/
+    () => compile(`let a: i32[3];\nlet x: i32;\nexport function tick(): void { a = x; }`),
+    /cannot assign to whole array/,
   );
 });
 
@@ -1518,14 +1653,14 @@ test("rejects a function with no declared return type", () => {
   // allowed — see the void-helper test above — but an absent type is not.)
   assert.throws(
     () => compile(`function f(x: i32) { return x; }\nexport function tick(): void {}`),
-    /must declare a return type/
+    /must declare a return type/,
   );
 });
 
 test("rejects an untyped function parameter", () => {
   assert.throws(
     () => compile(`function f(x): i32 { return x; }\nexport function tick(): void {}`),
-    /must be typed i32/
+    /must be typed i32/,
   );
 });
 
@@ -1537,28 +1672,29 @@ test("rejects calling a function with the wrong arity", () => {
         let x: i32;
         export function tick(): void { x = add(1); }
       `),
-    /takes exactly 2 argument/
+    /takes exactly 2 argument/,
   );
 });
 
 test("rejects calling an unknown function", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { x = nope(1); }`),
-    /unknown function 'nope'/
+    /unknown function 'nope'/,
   );
 });
 
 test("rejects redefining a built-in (max)", () => {
   assert.throws(
-    () => compile(`function max(a: i32, b: i32): i32 { return a; }\nexport function tick(): void {}`),
-    /cannot be redefined/
+    () =>
+      compile(`function max(a: i32, b: i32): i32 { return a; }\nexport function tick(): void {}`),
+    /cannot be redefined/,
   );
 });
 
 test("rejects a local without an initializer", () => {
   assert.throws(
     () => compile(`export function tick(): void { let x: i32; }`),
-    /needs an initializer/
+    /needs an initializer/,
   );
 });
 
@@ -1580,14 +1716,14 @@ test("rejects duplicate function definitions", () => {
         function f(a: i32): i32 { return a + 1; }
         export function tick(): void {}
       `),
-    /duplicate function 'f'/
+    /duplicate function 'f'/,
   );
 });
 
 test("rejects a draw command used as an expression value", () => {
   assert.throws(
     () => compile(`let x: i32;\nexport function tick(): void { x = rect(0,0,1,1,0); }`),
-    /draw command/
+    /draw command/,
   );
 });
 
@@ -1644,7 +1780,12 @@ test("M27: const mask matches the Rust known vector and round-trips", async () =
   assert.equal(constWord(seed, 7) >>> 0, 0xbcbbbbc9, "word[7]");
   // maskConst is reversible by re-XOR with the same per-index word.
   const s2 = constMaskSeedFrom(0x99991111) >>> 0;
-  for (const [i, v] of [[0, -12345], [1, 0], [2, 0x7fffffff], [3, -2147483648]]) {
+  for (const [i, v] of [
+    [0, -12345],
+    [1, 0],
+    [2, 0x7fffffff],
+    [3, -2147483648],
+  ]) {
     const masked = maskConst(v | 0, s2, i);
     const back = ((masked >>> 0) ^ constWord(s2, i)) | 0;
     assert.equal(back, v | 0, `round-trip at index ${i}`);
@@ -1667,10 +1808,18 @@ test("M27: the stored constant pool is not plaintext (obfuscated at rest)", asyn
   const dec = module.slice();
   xorInPlace(keySchedule(seed, keyB), dec); // undo at-rest encryption
   // Search the whole decrypted module for the little-endian plaintext bytes.
-  const le = [MAGIC_CONST & 0xff, (MAGIC_CONST >>> 8) & 0xff, (MAGIC_CONST >>> 16) & 0xff, (MAGIC_CONST >>> 24) & 0xff];
+  const le = [
+    MAGIC_CONST & 0xff,
+    (MAGIC_CONST >>> 8) & 0xff,
+    (MAGIC_CONST >>> 16) & 0xff,
+    (MAGIC_CONST >>> 24) & 0xff,
+  ];
   let found = false;
   for (let i = 0; i + 4 <= dec.length; i++) {
-    if (dec[i] === le[0] && dec[i + 1] === le[1] && dec[i + 2] === le[2] && dec[i + 3] === le[3]) { found = true; break; }
+    if (dec[i] === le[0] && dec[i + 1] === le[1] && dec[i + 2] === le[2] && dec[i + 3] === le[3]) {
+      found = true;
+      break;
+    }
   }
   assert.equal(found, false, "a literal constant must not appear verbatim in the decrypted module");
 });

@@ -119,9 +119,7 @@ test("M25: the shipped @ts2vault/runtime .d.ts (all 4 entry points) type-check a
       encoding: "utf8",
     });
   } catch (e) {
-    assert.fail(
-      "runtime .d.ts failed to type-check:\n" + (e.stdout || "") + (e.stderr || "")
-    );
+    assert.fail("runtime .d.ts failed to type-check:\n" + (e.stdout || "") + (e.stderr || ""));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

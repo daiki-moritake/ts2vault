@@ -1,0 +1,8 @@
+node_modules
+dist
+**/dist
+target
+crates
+.claude
+packages/vite-plugin/wasm
+**/*.d.ts

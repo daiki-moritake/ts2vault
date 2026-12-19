@@ -160,13 +160,13 @@ export function emitExpr(instrs, node) {
       // provided the condition runs FIRST, as in TS: a call in it may write
       // state an arm reads (`h() > 0 ? 1 : e` where h() does `e++` must see
       // the new e in both reads of b). M19, found by the fuzzer.
-      emitBool(instrs, node.cond);           // t            (t in {0,1})
-      emitExpr(instrs, node.whenTrue);       // t a
-      emitExpr(instrs, node.whenFalse);      // t a b
-      instrs.push({ op: "SUB" });            // t (a-b)
-      instrs.push({ op: "MUL" });            // t*(a-b)
-      emitExpr(instrs, node.whenFalse);      // t*(a-b) b
-      instrs.push({ op: "ADD" });            // t*(a-b) + b
+      emitBool(instrs, node.cond); // t            (t in {0,1})
+      emitExpr(instrs, node.whenTrue); // t a
+      emitExpr(instrs, node.whenFalse); // t a b
+      instrs.push({ op: "SUB" }); // t (a-b)
+      instrs.push({ op: "MUL" }); // t*(a-b)
+      emitExpr(instrs, node.whenFalse); // t*(a-b) b
+      instrs.push({ op: "ADD" }); // t*(a-b) + b
       break;
     }
     default:
@@ -392,9 +392,25 @@ export function generate(program) {
 // search over arm ids) is untouched.
 
 const PEEPHOLE_FOLDABLE = new Set([
-  "ADD", "SUB", "MUL", "MIN", "MAX",
-  "EQ", "NE", "LT", "LE", "GT", "GE",
-  "BAND", "BOR", "BXOR", "SHL", "SHR", "USHR", "DIV", "MOD",
+  "ADD",
+  "SUB",
+  "MUL",
+  "MIN",
+  "MAX",
+  "EQ",
+  "NE",
+  "LT",
+  "LE",
+  "GT",
+  "GE",
+  "BAND",
+  "BOR",
+  "BXOR",
+  "SHL",
+  "SHR",
+  "USHR",
+  "DIV",
+  "MOD",
 ]);
 // Ops whose result is already 0/1, so a following NOT;NOT (normalization) is a
 // no-op and can be dropped.
@@ -407,32 +423,52 @@ function foldBinConst(op, a, b) {
   a |= 0;
   b |= 0;
   switch (op) {
-    case "ADD": return (a + b) | 0;
-    case "SUB": return (a - b) | 0;
-    case "MUL": return Math.imul(a, b); // exact 32-bit wrapping multiply
-    case "MIN": return a < b ? a : b;
-    case "MAX": return a > b ? a : b;
-    case "EQ": return a === b ? 1 : 0;
-    case "NE": return a !== b ? 1 : 0;
-    case "LT": return a < b ? 1 : 0;
-    case "LE": return a <= b ? 1 : 0;
-    case "GT": return a > b ? 1 : 0;
-    case "GE": return a >= b ? 1 : 0;
-    case "BAND": return (a & b) | 0;
-    case "BOR": return (a | b) | 0;
-    case "BXOR": return (a ^ b) | 0;
-    case "SHL": return (a << (b & 31)) | 0;
-    case "SHR": return (a >> (b & 31)) | 0; // arithmetic (sign-preserving)
-    case "USHR": return (a >>> (b & 31)) | 0; // logical (zero-fill)
-    case "DIV": return b === 0 ? null : (a / b) | 0; // trunc toward zero; INT_MIN/-1 -> INT_MIN
-    case "MOD": return b === 0 ? null : (a % b) | 0; // INT_MIN%-1 -> 0
-    default: return null;
+    case "ADD":
+      return (a + b) | 0;
+    case "SUB":
+      return (a - b) | 0;
+    case "MUL":
+      return Math.imul(a, b); // exact 32-bit wrapping multiply
+    case "MIN":
+      return a < b ? a : b;
+    case "MAX":
+      return a > b ? a : b;
+    case "EQ":
+      return a === b ? 1 : 0;
+    case "NE":
+      return a !== b ? 1 : 0;
+    case "LT":
+      return a < b ? 1 : 0;
+    case "LE":
+      return a <= b ? 1 : 0;
+    case "GT":
+      return a > b ? 1 : 0;
+    case "GE":
+      return a >= b ? 1 : 0;
+    case "BAND":
+      return (a & b) | 0;
+    case "BOR":
+      return a | b | 0;
+    case "BXOR":
+      return (a ^ b) | 0;
+    case "SHL":
+      return (a << (b & 31)) | 0;
+    case "SHR":
+      return (a >> (b & 31)) | 0; // arithmetic (sign-preserving)
+    case "USHR":
+      return (a >>> (b & 31)) | 0; // logical (zero-fill)
+    case "DIV":
+      return b === 0 ? null : (a / b) | 0; // trunc toward zero; INT_MIN/-1 -> INT_MIN
+    case "MOD":
+      return b === 0 ? null : a % b | 0; // INT_MIN%-1 -> 0
+    default:
+      return null;
   }
 }
 
 function foldUnaryConst(op, a) {
   a |= 0;
-  if (op === "NEG") return (-a) | 0; // -INT_MIN wraps to INT_MIN
+  if (op === "NEG") return -a | 0; // -INT_MIN wraps to INT_MIN
   if (op === "NOT") return a === 0 ? 1 : 0;
   return null;
 }
@@ -442,11 +478,22 @@ function foldUnaryConst(op, a) {
 // not MUL by 0 (that would need a DROP + PUSHI 0, no smaller).
 function isRightIdentity(op, k) {
   switch (op) {
-    case "ADD": case "SUB": case "BOR": case "BXOR": return k === 0;
-    case "MUL": case "DIV": return k === 1;
-    case "BAND": return k === -1;
-    case "SHL": case "SHR": case "USHR": return (k & 31) === 0;
-    default: return false;
+    case "ADD":
+    case "SUB":
+    case "BOR":
+    case "BXOR":
+      return k === 0;
+    case "MUL":
+    case "DIV":
+      return k === 1;
+    case "BAND":
+      return k === -1;
+    case "SHL":
+    case "SHR":
+    case "USHR":
+      return (k & 31) === 0;
+    default:
+      return false;
   }
 }
 

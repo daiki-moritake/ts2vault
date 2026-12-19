@@ -34,11 +34,12 @@ jobs:
       - name: Trusted trigger
         run: echo "event=${{ github.event_name }} — trusted, running on self-hosted"
 
-  # Lint gate: ESLint (correctness rules, zero warnings) on the JS packages, and
-  # rustfmt --check + clippy -D warnings on the shipped wasm VM. Style/formatting
-  # of JS is NOT enforced here (a separate Prettier pass owns that); this job is
-  # about catching real defects — bad React hook deps, undeclared/unused vars,
-  # and clippy lints on the untrusted-bytecode VM — not whitespace. clippy is
+  # Lint gate: Prettier --check (JS formatting) + ESLint (correctness rules, zero
+  # warnings) on the JS packages, and rustfmt --check + clippy -D warnings on the
+  # shipped wasm VM. Prettier owns whitespace/quotes/semicolons; ESLint owns real
+  # defects — bad React hook deps, undeclared/unused vars — and clippy the
+  # untrusted-bytecode VM. The two JS tools don't overlap (ESLint carries no
+  # formatting rules), so there's nothing to disable between them. clippy is
   # scoped to the wasm32 target (the artifact that ships) so the hand-rolled
   # byte-building style in the Rust test module isn't disturbed. Runs in parallel
   # with test/fuzz/browser; shares the gate so a fork PR never runs here.
@@ -79,6 +80,9 @@ jobs:
 
       - name: Install workspaces
         run: npm ci || npm install
+
+      - name: Prettier (JS formatting)
+        run: npm run format:check
 
       - name: ESLint (JS, zero warnings)
         run: npm run lint:js

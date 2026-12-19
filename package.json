@@ -19,7 +19,9 @@
     "test": "npm run build:vm && npm run test:vm && npm run test:js",
     "demo": "npm -w ts2vault-demo-react run dev",
     "build:demo": "npm -w ts2vault-demo-react run build",
-    "lint:js": "eslint \"packages/**/*.{js,mjs}\" \"examples/**/*.{js,mjs}\" --max-warnings 0",
+    "format": "prettier --write \"packages/**/*.{js,mjs}\" \"examples/**/*.{js,mjs}\"",
+    "format:check": "prettier --check \"packages/**/*.{js,mjs}\" \"examples/**/*.{js,mjs}\"",
+    "lint:js": "prettier --check \"packages/**/*.{js,mjs}\" \"examples/**/*.{js,mjs}\" && eslint \"packages/**/*.{js,mjs}\" \"examples/**/*.{js,mjs}\" --max-warnings 0",
     "lint:rs:fmt": "cargo fmt --manifest-path crates/ts2vault-vm/Cargo.toml --check",
     "lint:rs:clippy": "cargo clippy --manifest-path crates/ts2vault-vm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings",
     "lint:rs": "npm run lint:rs:fmt && npm run lint:rs:clippy",
@@ -32,6 +34,7 @@
     "@eslint/js": "^9.17.0",
     "eslint": "^9.17.0",
     "eslint-plugin-react-hooks": "^5.1.0",
-    "globals": "^15.14.0"
+    "globals": "^15.14.0",
+    "prettier": "3.4.2"
   }
 }

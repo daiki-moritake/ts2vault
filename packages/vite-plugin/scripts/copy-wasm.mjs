@@ -17,7 +17,7 @@ import { dirname, resolve } from "node:path";
 const here = dirname(fileURLToPath(import.meta.url));
 const src = resolve(
   here,
-  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm"
+  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
 );
 const destDir = resolve(here, "../wasm");
 const dest = resolve(destDir, "ts2vault_vm.wasm");
@@ -28,7 +28,7 @@ try {
   console.warn(
     `[ts2vault] copy-wasm: crate wasm not found at\n    ${src}\n` +
       "  Build it first: (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown).\n" +
-      "  Skipping (the bundled copy will be absent)."
+      "  Skipping (the bundled copy will be absent).",
   );
   process.exit(0);
 }

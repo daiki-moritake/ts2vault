@@ -16,9 +16,7 @@ export default defineConfig({
     baseURL: "http://localhost:4178",
     trace: "on-first-retry",
   },
-  projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-  ],
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   // Build once, then serve the production bundle. Reusing an existing server
   // locally keeps iteration fast; CI always starts fresh.
   webServer: {

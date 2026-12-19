@@ -34,7 +34,11 @@ export async function createBackend(canvas, { prefer = "auto", onFallback } = {}
   // context refused, adapter/device/shader error on an odd driver, ...).
   const report = (from, to, error) => {
     if (typeof onFallback === "function") {
-      try { onFallback({ from, to, error }); } catch { /* a host logger must not break rendering */ }
+      try {
+        onFallback({ from, to, error });
+      } catch {
+        /* a host logger must not break rendering */
+      }
     }
   };
   try {

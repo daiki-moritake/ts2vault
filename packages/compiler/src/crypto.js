@@ -100,7 +100,7 @@ export function constMaskSeedFrom(layoutSeed) {
  * @returns {number} unsigned 32-bit keystream word
  */
 export function constWord(seed, index) {
-  let x = (((seed >>> 0) ^ Math.imul(index >>> 0, 0x9e37_79b1)) >>> 0);
+  let x = ((seed >>> 0) ^ Math.imul(index >>> 0, 0x9e37_79b1)) >>> 0;
   x = (x ^ (x >>> 15)) >>> 0;
   x = Math.imul(x, 0xd6e8_feb5) >>> 0;
   x = (x ^ (x >>> 13)) >>> 0;
@@ -119,7 +119,7 @@ export function constWord(seed, index) {
  * @returns {number} the masked i32 (as a signed 32-bit, like the stored value)
  */
 export function maskConst(value, maskSeed, index) {
-  return ((value ^ constWord(maskSeed, index)) | 0);
+  return (value ^ constWord(maskSeed, index)) | 0;
 }
 
 /**
@@ -136,7 +136,7 @@ export function xorInPlace(seed, buf) {
     state = (state ^ (state >>> 17)) >>> 0;
     state = (state ^ (state << 5)) >>> 0;
     // rotate_left(11) then take high byte (>> 24)
-    const rot = (((state << 11) | (state >>> 21)) >>> 0);
+    const rot = ((state << 11) | (state >>> 21)) >>> 0;
     const kb = (rot >>> 24) & 0xff;
     buf[i] = (buf[i] ^ kb) & 0xff;
   }

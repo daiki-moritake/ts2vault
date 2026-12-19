@@ -14,7 +14,7 @@ import { loadVm, VaultModule, TRAP, TRAP_INFO, classifyTrap } from "../src/index
 const here = dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = resolve(
   here,
-  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm"
+  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
 );
 
 async function freshVm() {
@@ -113,7 +113,10 @@ test("array compound assignment into an element", async () => {
 test("array out-of-bounds and negative index trap (bounds check)", async () => {
   const oob = `let a: i32[3]; let i: i32; export function tick(): void { i = 5; a[i] = 1; }`;
   const neg = `let a: i32[3]; let i: i32; export function tick(): void { i = 0 - 1; a[i] = 1; }`;
-  for (const [src, label] of [[oob, "index 5 on i32[3]"], [neg, "index -1"]]) {
+  for (const [src, label] of [
+    [oob, "index 5 on i32[3]"],
+    [neg, "index -1"],
+  ]) {
     const { module, seed, globalIndex } = compile(src);
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
@@ -184,7 +187,7 @@ test("tampering with the bytecode is rejected (digest, patch scenario)", async (
   assert.throws(
     () => VaultModule.create(vm, dec, seed, globalIndex),
     /failed to load/,
-    "a patched module must fail to load (bad-digest)"
+    "a patched module must fail to load (bad-digest)",
   );
 
   // The exact trap is bad-digest (13). Verify via the lower-level boundary.
@@ -211,10 +214,7 @@ test("wrong seed fails to load (crypto is load-bearing)", async () => {
   const { module, seed, globalIndex } = compile(src, { seed: 1 });
   const vm = await freshVm();
   const wrongSeed = (seed ^ 0xffff) >>> 0;
-  assert.throws(
-    () => VaultModule.create(vm, module, wrongSeed, globalIndex),
-    /failed to load/
-  );
+  assert.throws(() => VaultModule.create(vm, module, wrongSeed, globalIndex), /failed to load/);
 });
 
 test("split key: the bundle seed alone can't decrypt (wrong keyB fails)", async () => {
@@ -232,7 +232,7 @@ test("split key: the bundle seed alone can't decrypt (wrong keyB fails)", async 
   assert.throws(
     () => VaultModule.create(vm, wrong.module, seed, wrong.globalIndex),
     /failed to load/,
-    "a module encrypted with the wrong keyB must not load"
+    "a module encrypted with the wrong keyB must not load",
   );
   // Right keyB -> loads fine with the same seed, proving the seed is right and
   // only the embedded half was missing.
@@ -263,7 +263,7 @@ test("per-session nonce: a module loads only with its matching nonce (M12)", asy
   assert.throws(
     () => VaultModule.create(vm2, module, seed, globalIndex, (nonce + 1) >>> 0),
     /failed to load/,
-    "a different nonce must not load the module"
+    "a different nonce must not load the module",
   );
 
   // nonce 0 (default) also rejects a nonce-encrypted module (it's a real key
@@ -272,7 +272,7 @@ test("per-session nonce: a module loads only with its matching nonce (M12)", asy
   assert.throws(
     () => VaultModule.create(vm3, module, seed, globalIndex), // nonce defaults to 0
     /failed to load/,
-    "default (nonce 0) must not load a module encrypted with a nonzero nonce"
+    "default (nonce 0) must not load a module encrypted with a nonzero nonce",
   );
 });
 
@@ -302,7 +302,7 @@ test("JS layout matches Rust layout across many seeds (parity)", async () => {
     m.set("a", 40).set("b", 30).set("c", 0).set("flag", 0);
     assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} should run`);
     // reference computation
-    let c = (40 + 30) * 2 - ((40 / 2) | 0) % 3; // 140 - 20%3(=2) = 138
+    let c = (40 + 30) * 2 - (((40 / 2) | 0) % 3); // 140 - 20%3(=2) = 138
     c = Math.max(Math.min(c, 100), 0); // 100
     const flag = c >= 50 ? 1 : 0; // 1
     c = flag !== 0 ? c - 1 : c + 1; // 99
@@ -335,9 +335,19 @@ test("draw intrinsics emit a draw-command buffer through the real VM", async () 
 
   // CLEAR=1, RECT=2, NUMBER=3; colors round-trip as i32 bit patterns.
   assert.deepEqual(cmds, [
-    1, 0x101828ff | 0,
-    2, 10, 10, 75, 8, 0x60a5fa_ff | 0,
-    3, 10, 24, 75, 0xe2e8f0ff | 0,
+    1,
+    0x101828ff | 0,
+    2,
+    10,
+    10,
+    75,
+    8,
+    0x60a5fa_ff | 0,
+    3,
+    10,
+    24,
+    75,
+    0xe2e8f0ff | 0,
   ]);
 
   // Next tick with new hp updates the bar width and number.
@@ -369,10 +379,17 @@ test("flattened and straight-line bytecode behave identically", async () => {
   assert.notEqual(flat.plaintextSize, plain.plaintextSize);
   assert.ok(flat.plaintextSize > plain.plaintextSize, "flattening adds a dispatcher");
 
-  for (const [variant, built] of [["flat", flat], ["plain", plain]]) {
+  for (const [variant, built] of [
+    ["flat", flat],
+    ["plain", plain],
+  ]) {
     const vm = await freshVm();
     const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
-    for (const [n, want] of [[-5, -1], [0, 0], [7, 1]]) {
+    for (const [n, want] of [
+      [-5, -1],
+      [0, 0],
+      [7, 1],
+    ]) {
       m.set("n", n);
       assert.equal(m.tick(), "ok");
       assert.equal(m.get("cls"), want, `${variant}: n=${n}`);
@@ -418,7 +435,13 @@ test("M26: opaque-predicate decoy transitions never change behavior (many seeds,
   // Flattened (guards present) must match for every seed/chunk combination.
   for (const flattenSeed of [1, 2, 3, 7, 11, 23, 101]) {
     for (const flattenChunk of [1, 2, 3, 6]) {
-      const flat = compile(src, { flatten: true, seed: 1, layoutSeed: 1, flattenSeed, flattenChunk });
+      const flat = compile(src, {
+        flatten: true,
+        seed: 1,
+        layoutSeed: 1,
+        flattenSeed,
+        flattenChunk,
+      });
       const vm = await freshVm();
       const m = VaultModule.create(vm, flat.module, flat.seed, flat.globalIndex);
       for (const n of [0, 1, 5, 12, -3]) {
@@ -427,7 +450,7 @@ test("M26: opaque-predicate decoy transitions never change behavior (many seeds,
         assert.equal(
           m.get("acc"),
           expected[n],
-          `seed=${flattenSeed} chunk=${flattenChunk} n=${n}: flattened must equal straight-line`
+          `seed=${flattenSeed} chunk=${flattenChunk} n=${n}: flattened must equal straight-line`,
         );
       }
     }
@@ -449,11 +472,19 @@ test("M28: add/subtract instruction substitution preserves i32 results (many lay
   `;
   // w = a + b - a + b - b + a - b  ==  a (mod 2^32). Verify that identity, then
   // check the VM matches plain i32 wrapping for a range of inputs incl. edges.
-  const ref = (a, b) => (((a + b - a + b - b + a - b) | 0)); // JS wraps via |0
-  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const ref = (a, b) => (a + b - a + b - b + a - b) | 0; // JS wraps via |0
+  const INT_MIN = -2147483648,
+    INT_MAX = 2147483647;
   const inputs = [
-    [0, 0], [1, 2], [-3, 7], [INT_MAX, 1], [INT_MIN, -1],
-    [INT_MIN, INT_MIN], [INT_MAX, INT_MAX], [123456, -654321], [-1, -1],
+    [0, 0],
+    [1, 2],
+    [-3, 7],
+    [INT_MAX, 1],
+    [INT_MIN, -1],
+    [INT_MIN, INT_MIN],
+    [INT_MAX, INT_MAX],
+    [123456, -654321],
+    [-1, -1],
   ];
   for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000]) {
     const built = compile(src, { seed: 1, layoutSeed });
@@ -465,7 +496,7 @@ test("M28: add/subtract instruction substitution preserves i32 results (many lay
       assert.equal(
         m.get("w") | 0,
         ref(a, b),
-        `layoutSeed=${layoutSeed} a=${a} b=${b}: substitution must match i32 arithmetic`
+        `layoutSeed=${layoutSeed} a=${a} b=${b}: substitution must match i32 arithmetic`,
       );
     }
   }
@@ -486,11 +517,18 @@ test("M29: XOR MBA substitution preserves i32 results (many layout seeds)", asyn
   `;
   // (a^b)^(b^c)^(a^c) == 0 for all inputs, but we don't rely on that — compare
   // against the same expression evaluated with JS i32 wrapping.
-  const ref = (a, b, c) => ((a ^ b) ^ (b ^ c) ^ (a ^ c)) | 0;
-  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const ref = (a, b, c) => (a ^ b ^ (b ^ c) ^ (a ^ c)) | 0;
+  const INT_MIN = -2147483648,
+    INT_MAX = 2147483647;
   const inputs = [
-    [0, 0, 0], [1, 2, 3], [-3, 7, -11], [INT_MAX, 1, -1], [INT_MIN, -1, 1],
-    [INT_MIN, INT_MIN, INT_MIN], [INT_MAX, INT_MAX, 0], [123456, -654321, 42],
+    [0, 0, 0],
+    [1, 2, 3],
+    [-3, 7, -11],
+    [INT_MAX, 1, -1],
+    [INT_MIN, -1, 1],
+    [INT_MIN, INT_MIN, INT_MIN],
+    [INT_MAX, INT_MAX, 0],
+    [123456, -654321, 42],
     [0x55555555 | 0, 0x33333333, 0x0f0f0f0f],
   ];
   for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000]) {
@@ -503,7 +541,7 @@ test("M29: XOR MBA substitution preserves i32 results (many layout seeds)", asyn
       assert.equal(
         m.get("w") | 0,
         ref(a, b, c),
-        `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}: XOR MBA must match i32 arithmetic`
+        `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}: XOR MBA must match i32 arithmetic`,
       );
     }
   }
@@ -523,11 +561,20 @@ test("M32: MUL MBA substitution preserves i32 results (many layout seeds)", asyn
     }
   `;
   const ref = (a, b, c) => (Math.imul(a, b) + Math.imul(b, c) - Math.imul(a, c)) | 0;
-  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const INT_MIN = -2147483648,
+    INT_MAX = 2147483647;
   const inputs = [
-    [0, 0, 0], [1, 2, 3], [-3, 7, -11], [INT_MAX, 1, -1], [INT_MIN, -1, 1],
-    [INT_MIN, INT_MIN, INT_MIN], [INT_MAX, INT_MAX, 2], [46341, -46341, 46340],
-    [123456, -654321, 42], [65536, 65536, -65536], [-1, -1, -1],
+    [0, 0, 0],
+    [1, 2, 3],
+    [-3, 7, -11],
+    [INT_MAX, 1, -1],
+    [INT_MIN, -1, 1],
+    [INT_MIN, INT_MIN, INT_MIN],
+    [INT_MAX, INT_MAX, 2],
+    [46341, -46341, 46340],
+    [123456, -654321, 42],
+    [65536, 65536, -65536],
+    [-1, -1, -1],
   ];
   for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000]) {
     const built = compile(src, { seed: 1, layoutSeed });
@@ -539,7 +586,7 @@ test("M32: MUL MBA substitution preserves i32 results (many layout seeds)", asyn
       assert.equal(
         m.get("w") | 0,
         ref(a, b, c),
-        `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}: MUL MBA must match i32 arithmetic`
+        `layoutSeed=${layoutSeed} a=${a} b=${b} c=${c}: MUL MBA must match i32 arithmetic`,
       );
     }
   }
@@ -561,13 +608,27 @@ test("M34: DIV/MOD substitution preserves results AND the div-by-zero trap (many
     }
   `;
   const trunc = (x) => Math.trunc(x) | 0;
-  const refDiv = (a, b) => (a === -2147483648 && b === -1) ? -2147483648 : trunc(a / b) | 0;
-  const refMod = (a, b) => (a === -2147483648 && b === -1) ? 0 : (a - trunc(a / b) * b) | 0;
-  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const refDiv = (a, b) => (a === -2147483648 && b === -1 ? -2147483648 : trunc(a / b) | 0);
+  const refMod = (a, b) => (a === -2147483648 && b === -1 ? 0 : (a - trunc(a / b) * b) | 0);
+  const INT_MIN = -2147483648,
+    INT_MAX = 2147483647;
   const nonzero = [
-    [0, 1], [7, 2], [-7, 2], [7, -2], [-7, -2], [INT_MAX, 1], [INT_MIN, -1],
-    [INT_MIN, 1], [INT_MIN, 2], [INT_MAX, INT_MIN], [INT_MIN, INT_MIN],
-    [123456789, 1000], [-987654321, 7], [46341, -46341], [100, 3], [-100, 3],
+    [0, 1],
+    [7, 2],
+    [-7, 2],
+    [7, -2],
+    [-7, -2],
+    [INT_MAX, 1],
+    [INT_MIN, -1],
+    [INT_MIN, 1],
+    [INT_MIN, 2],
+    [INT_MAX, INT_MIN],
+    [INT_MIN, INT_MIN],
+    [123456789, 1000],
+    [-987654321, 7],
+    [46341, -46341],
+    [100, 3],
+    [-100, 3],
   ];
   for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000, 65537, 0x9e3779b9]) {
     const built = compile(src, { seed: 1, layoutSeed });
@@ -576,13 +637,25 @@ test("M34: DIV/MOD substitution preserves results AND the div-by-zero trap (many
     for (const [a, b] of nonzero) {
       m.set("a", a).set("b", b);
       assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} a=${a} b=${b}`);
-      assert.equal(m.get("q") | 0, refDiv(a, b), `layoutSeed=${layoutSeed} a=${a} b=${b}: DIV must match truncated i32`);
-      assert.equal(m.get("r") | 0, refMod(a, b), `layoutSeed=${layoutSeed} a=${a} b=${b}: MOD must match truncated i32`);
+      assert.equal(
+        m.get("q") | 0,
+        refDiv(a, b),
+        `layoutSeed=${layoutSeed} a=${a} b=${b}: DIV must match truncated i32`,
+      );
+      assert.equal(
+        m.get("r") | 0,
+        refMod(a, b),
+        `layoutSeed=${layoutSeed} a=${a} b=${b}: MOD must match truncated i32`,
+      );
     }
     // A zero divisor must STILL trap after the rewrite (trap timing preserved).
     const m2 = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
     m2.set("a", 42).set("b", 0);
-    assert.equal(m2.tick(), "div-by-zero", `layoutSeed=${layoutSeed}: a/0 must still trap div-by-zero`);
+    assert.equal(
+      m2.tick(),
+      "div-by-zero",
+      `layoutSeed=${layoutSeed}: a/0 must still trap div-by-zero`,
+    );
   }
 });
 
@@ -609,7 +682,8 @@ test("M33: dummy-op weaving preserves results in the real VM (many layout seeds)
       out = mem[(a & 3)] + (b << 2) - (a >>> 1);
     }
   `;
-  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const INT_MIN = -2147483648,
+    INT_MAX = 2147483647;
   const ref = (a, b) => {
     const mix = (x, y) => (Math.imul(x, y) + (x ^ y) - (x > y ? x : y)) | 0;
     let t = mix(a, b);
@@ -620,8 +694,18 @@ test("M33: dummy-op weaving preserves results in the real VM (many layout seeds)
     return (mem[a & 3] + (b << 2) - (a >>> 1)) | 0;
   };
   const inputs = [
-    [0, 0], [1, 2], [-3, 7], [INT_MAX, 1], [INT_MIN, -1], [INT_MIN, INT_MIN],
-    [INT_MAX, INT_MAX], [46341, -46341], [123456, -654321], [-1, -1], [8, 3], [255, 256],
+    [0, 0],
+    [1, 2],
+    [-3, 7],
+    [INT_MAX, 1],
+    [INT_MIN, -1],
+    [INT_MIN, INT_MIN],
+    [INT_MAX, INT_MAX],
+    [46341, -46341],
+    [123456, -654321],
+    [-1, -1],
+    [8, 3],
+    [255, 256],
   ];
   for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000, 65537, 0x9e3779b9]) {
     const built = compile(src, { seed: 1, layoutSeed });
@@ -633,7 +717,7 @@ test("M33: dummy-op weaving preserves results in the real VM (many layout seeds)
       assert.equal(
         m.get("out") | 0,
         ref(a, b),
-        `layoutSeed=${layoutSeed} a=${a} b=${b}: weaving must not change results`
+        `layoutSeed=${layoutSeed} a=${a} b=${b}: weaving must not change results`,
       );
     }
   }
@@ -659,7 +743,12 @@ test("M30: constant arithmetic-splitting preserves literal values (many layout s
     }
   `;
   const want = {
-    a: 0x0badf00d | 0, b: -2147483648, c: 2147483647, d: 0, e: -1, f: 1013904223,
+    a: 0x0badf00d | 0,
+    b: -2147483648,
+    c: 2147483647,
+    d: 0,
+    e: -1,
+    f: 1013904223,
   };
   for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 55, 99, 1000, 65537]) {
     const built = compile(src, { seed: 1, layoutSeed });
@@ -921,7 +1010,7 @@ test("bitwise ops run in the real VM, matching JS semantics (both codegens)", as
     m.set("a", A);
     assert.equal(m.tick(), "ok", `flatten=${flatten}`);
     assert.equal(m.get("rAnd"), A & 0xff, `& (flatten=${flatten})`);
-    assert.equal(m.get("rOr"), (A | 0x100) | 0, `| (flatten=${flatten})`);
+    assert.equal(m.get("rOr"), A | 0x100 | 0, `| (flatten=${flatten})`);
     assert.equal(m.get("rXor"), (A ^ 0x0f) | 0, `^ (flatten=${flatten})`);
     assert.equal(m.get("rShl"), (A << 3) | 0, `<< (flatten=${flatten})`);
     assert.equal(m.get("rShr"), A >> 4, `>> arithmetic (flatten=${flatten})`);
@@ -994,7 +1083,11 @@ test("ternary ?: evaluates the chosen arm in the real VM (both codegens)", async
     const { module, seed, globalIndex } = compile(src, { flatten });
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
-    for (const [av, bv] of [[5, 3], [3, 5], [-7, 0]]) {
+    for (const [av, bv] of [
+      [5, 3],
+      [3, 5],
+      [-7, 0],
+    ]) {
       m.set("a", av).set("b", bv);
       assert.equal(m.tick(), "ok", `flatten=${flatten}`);
       assert.equal(m.get("mx"), Math.max(av, bv), `max(${av},${bv}) flatten=${flatten}`);
@@ -1020,7 +1113,13 @@ test("switch/case dispatches with default, in the real VM (both codegens)", asyn
     const { module, seed, globalIndex } = compile(src, { flatten });
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
-    for (const [xv, want] of [[0, 100], [1, 200], [2, 300], [7, 999], [-1, 999]]) {
+    for (const [xv, want] of [
+      [0, 100],
+      [1, 200],
+      [2, 300],
+      [7, 999],
+      [-1, 999],
+    ]) {
       m.set("x", xv);
       assert.equal(m.tick(), "ok", `flatten=${flatten}`);
       assert.equal(m.get("out"), want, `switch(${xv}) flatten=${flatten}`);
@@ -1049,7 +1148,13 @@ test("switch whose cases end in `return` runs correctly in the real VM (both cod
     const { module, seed, globalIndex } = compile(src, { flatten });
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
-    for (const [xv, want] of [[0, 11], [1, 22], [2, 33], [5, -1], [-9, -1]]) {
+    for (const [xv, want] of [
+      [0, 11],
+      [1, 22],
+      [2, 33],
+      [5, -1],
+      [-9, -1],
+    ]) {
       m.set("x", xv);
       assert.equal(m.tick(), "ok", `flatten=${flatten}`);
       assert.equal(m.get("out"), want, `pick(${xv}) flatten=${flatten}`);
@@ -1274,7 +1379,11 @@ test("for-of iterates an array's elements in order, in the real VM (both codegen
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
     // board = [3, 1, 4, 1, 5]; sum=14, last=5.
-    m.set("board[0]", 3).set("board[1]", 1).set("board[2]", 4).set("board[3]", 1).set("board[4]", 5);
+    m.set("board[0]", 3)
+      .set("board[1]", 1)
+      .set("board[2]", 4)
+      .set("board[3]", 1)
+      .set("board[4]", 5);
     assert.equal(m.tick(), "ok", `flatten=${flatten}`);
     assert.equal(m.get("sum"), 14, `for-of sum (flatten=${flatten})`);
     assert.equal(m.get("last"), 5, `for-of visits last element (flatten=${flatten})`);
@@ -1767,7 +1876,11 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
 
     for (const flatten of [true, false]) {
       // flattenChunk varies per seed (M21): chain merging at every setting.
-      const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten, flattenChunk: 1 + (s % 6) });
+      const { module, seed, globalIndex } = compile(src, {
+        seed: 0x1234 + s,
+        flatten,
+        flattenChunk: 1 + (s % 6),
+      });
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
       const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
@@ -1784,7 +1897,10 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
   // tick entry. On this slice the pre-M20 generator completes 28.9% (so this
   // check fails on it); the safe/risky split completes ~77%.
   const okTicks = ticks - traps;
-  assert.ok(okTicks >= ticks * 0.5, `expected most compared ticks to complete, got ${okTicks}/${ticks} ok`);
+  assert.ok(
+    okTicks >= ticks * 0.5,
+    `expected most compared ticks to complete, got ${okTicks}/${ticks} ok`,
+  );
 });
 
 // M31 shrink guard: the slice above proves the generator still produces runnable
@@ -1810,7 +1926,11 @@ test("M31: the fuzz generator still exercises the trap paths (shrink guard)", as
       continue;
     }
     for (const flatten of [true, false]) {
-      const { module, seed, globalIndex } = compile(src, { seed: 0x1234 + s, flatten, flattenChunk: 1 + (s % 6) });
+      const { module, seed, globalIndex } = compile(src, {
+        seed: 0x1234 + s,
+        flatten,
+        flattenChunk: 1 + (s % 6),
+      });
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
       const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
@@ -1826,7 +1946,10 @@ test("M31: the fuzz generator still exercises the trap paths (shrink guard)", as
   // window are in the thousands; 20 is a comfortable, stable floor.
   for (const kind of ["div-by-zero", "bad-global"]) {
     const n = trapTotals[kind] || 0;
-    assert.ok(n >= 20, `generator must keep exercising ${kind} (got ${n}); trap tally: ${JSON.stringify(trapTotals)}`);
+    assert.ok(
+      n >= 20,
+      `generator must keep exercising ${kind} (got ${n}); trap tally: ${JSON.stringify(trapTotals)}`,
+    );
   }
 });
 
@@ -1958,7 +2081,12 @@ test("M18: a param shadows a global; return from inside a switch inside a loop (
     }
   `;
   await eachCodegen(src, async (fresh, tag) => {
-    for (const [a, r] of [[0, 0], [5, 5], [3, 30], [12, -1]]) {
+    for (const [a, r] of [
+      [0, 0],
+      [5, 5],
+      [3, 30],
+      [12, -1],
+    ]) {
       const m = await fresh({ a });
       assert.equal(m.tick(), "ok", tag);
       assert.equal(m.get("r"), r, `find(${a}) (${tag})`);
@@ -1994,7 +2122,11 @@ test("M19: `return;` in tick() ends the tick normally — no trap, earlier write
     assert.equal(m.tick(), "ok", `early return is not a trap (${tag})`);
     assert.equal(m.get("b"), 6, `write before the return kept (${tag})`);
     assert.equal(m.get("c"), 3, `loop ran until the return (${tag})`);
-    assert.deepEqual(Array.from(m.drawCommands()), [1, 7], `only the draw before the return (${tag})`);
+    assert.deepEqual(
+      Array.from(m.drawCommands()),
+      [1, 7],
+      `only the draw before the return (${tag})`,
+    );
     m = await fresh({ a: 20 });
     assert.equal(m.tick(), "ok", tag);
     assert.equal(m.get("b"), -1, `no return: ran to the end (${tag})`);
@@ -2081,14 +2213,18 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
       if (n > 1) { clear(9); }
     }
   `;
-  await eachCodegen(src, async (fresh, tag) => {
-    const m = await fresh({ n: 0 });
-    assert.equal(m.tick(), "ok", `exactly at the cap is fine (${tag})`);
-    assert.equal(m.drawCommands().length, 65536, tag);
-    assert.equal(m.get("n"), 1, tag);
-    assert.equal(m.tick(), "draw-overflow", `one command past the cap traps (${tag})`);
-    assert.equal(m.get("n"), 1, `a trapped tick commits nothing (${tag})`);
-  }, { weave: false, layoutSeed: 0x2730d4a7 });
+  await eachCodegen(
+    src,
+    async (fresh, tag) => {
+      const m = await fresh({ n: 0 });
+      assert.equal(m.tick(), "ok", `exactly at the cap is fine (${tag})`);
+      assert.equal(m.drawCommands().length, 65536, tag);
+      assert.equal(m.get("n"), 1, tag);
+      assert.equal(m.tick(), "draw-overflow", `one command past the cap traps (${tag})`);
+      assert.equal(m.get("n"), 1, `a trapped tick commits nothing (${tag})`);
+    },
+    { weave: false, layoutSeed: 0x2730d4a7 },
+  );
   const ref = new Reference(src);
   assert.equal(ref.tick(), "ok", "reference: at the cap");
   assert.equal(ref.drawCommands().length, 65536);
@@ -2121,7 +2257,13 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
     }
   `;
   const mk = async (opts) => {
-    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, weave: false, ...opts });
+    const { module, seed, globalIndex } = compile(src, {
+      seed: 1,
+      layoutSeed: 1,
+      flattenSeed: 5,
+      weave: false,
+      ...opts,
+    });
     const vm = await freshVm();
     return VaultModule.create(vm, module, seed, globalIndex);
   };
@@ -2159,7 +2301,12 @@ test("M21: every chunk setting computes the same result (branch- and loop-heavy,
     return { acc: m.get("acc"), a: m.get("a"), b: m.get("b") };
   })();
   for (const flattenChunk of [1, 2, 3, 5, 8]) {
-    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 9, flattenChunk });
+    const { module, seed, globalIndex } = compile(src, {
+      seed: 1,
+      layoutSeed: 1,
+      flattenSeed: 9,
+      flattenChunk,
+    });
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
     assert.equal(m.tick(), "ok", `chunk ${flattenChunk}`);
@@ -2197,7 +2344,12 @@ test("M22: a peephole-heavy tick computes the same result (both codegens, every 
     return m.get("acc");
   })();
   for (const flattenChunk of [1, 2, 3, 5, 8]) {
-    const { module, seed, globalIndex } = compile(src, { seed: 2, layoutSeed: 2, flattenSeed: 11, flattenChunk });
+    const { module, seed, globalIndex } = compile(src, {
+      seed: 2,
+      layoutSeed: 2,
+      flattenSeed: 11,
+      flattenChunk,
+    });
     const vm = await freshVm();
     const m = VaultModule.create(vm, module, seed, globalIndex);
     assert.equal(m.tick(), "ok", `chunk ${flattenChunk}`);
@@ -2232,13 +2384,29 @@ test("M23: every trap code has structured info and a sane recoverable flag", () 
   assert.deepEqual(infoNames, trapNames, "TRAP_INFO covers exactly the TRAP map");
 
   // Load/corruption traps can't be fixed by rebuilding the same module.
-  for (const name of ["bad-magic", "bad-version", "truncated", "bad-const", "bad-digest",
-                      "bad-jump", "unknown-opcode", "bad-frame", "no-module"]) {
+  for (const name of [
+    "bad-magic",
+    "bad-version",
+    "truncated",
+    "bad-const",
+    "bad-digest",
+    "bad-jump",
+    "unknown-opcode",
+    "bad-frame",
+    "no-module",
+  ]) {
     assert.equal(classifyTrap(name).recoverable, false, `${name} must be non-recoverable`);
   }
   // Per-tick logic overruns can: a fresh VM reseeded from a clean state can continue.
-  for (const name of ["step-limit", "div-by-zero", "bad-global", "draw-overflow",
-                      "call-overflow", "stack-overflow", "stack-underflow"]) {
+  for (const name of [
+    "step-limit",
+    "div-by-zero",
+    "bad-global",
+    "draw-overflow",
+    "call-overflow",
+    "stack-overflow",
+    "stack-underflow",
+  ]) {
     const info = classifyTrap(name);
     assert.equal(info.recoverable, true, `${name} must be recoverable`);
     assert.equal(info.kind, "logic", `${name} kind`);

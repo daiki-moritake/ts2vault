@@ -16,8 +16,17 @@ const NAME_BY_SLOT = (() => {
 // assembler's instrSize minus the 1-byte opcode. PUSHI appears for completeness
 // though the assembler interns every PUSHI into PUSHC (M27) before emission.
 const OPERAND_BYTES = {
-  PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
-  JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+  PUSHI: 4,
+  PUSHC: 2,
+  LOADG: 2,
+  STOREG: 2,
+  LOADL: 2,
+  STOREL: 2,
+  JMP: 2,
+  JZ: 2,
+  JNZ: 2,
+  CALL: 4,
+  EMIT: 1,
 };
 
 /**
@@ -40,8 +49,12 @@ export function decodeModule(plaintext, layoutSeed) {
   const pool = [];
   for (let i = 0; i < numConsts; i++) {
     const off = 18 + i * 4;
-    const stored = (plaintext[off] | (plaintext[off + 1] << 8) |
-      (plaintext[off + 2] << 16) | (plaintext[off + 3] << 24)) >>> 0;
+    const stored =
+      (plaintext[off] |
+        (plaintext[off + 1] << 8) |
+        (plaintext[off + 2] << 16) |
+        (plaintext[off + 3] << 24)) >>>
+      0;
     pool.push((stored ^ constWord(maskSeed, i)) | 0);
   }
 
@@ -52,8 +65,13 @@ export function decodeModule(plaintext, layoutSeed) {
     const sz = OPERAND_BYTES[name] || 0;
     let operand = null;
     if (sz === 2) operand = plaintext[pc + 1] | (plaintext[pc + 2] << 8);
-    else if (sz === 4) operand = (plaintext[pc + 1] | (plaintext[pc + 2] << 8) |
-      (plaintext[pc + 3] << 16) | (plaintext[pc + 4] << 24)) | 0;
+    else if (sz === 4)
+      operand =
+        plaintext[pc + 1] |
+        (plaintext[pc + 2] << 8) |
+        (plaintext[pc + 3] << 16) |
+        (plaintext[pc + 4] << 24) |
+        0;
     stream.push({ name, operand });
     pc += 1 + sz;
   }
@@ -71,22 +89,75 @@ export function evalStream(stream, pool) {
   const st = [];
   for (const { name, operand } of stream) {
     switch (name) {
-      case "PUSHC": st.push(pool[operand] | 0); break;
-      case "PUSHI": st.push(operand | 0); break;
-      case "ADD": { const b = st.pop(), a = st.pop(); st.push((a + b) | 0); break; }
-      case "SUB": { const b = st.pop(), a = st.pop(); st.push((a - b) | 0); break; }
-      case "MUL": { const b = st.pop(), a = st.pop(); st.push(Math.imul(a, b)); break; }
-      case "BXOR": { const b = st.pop(), a = st.pop(); st.push((a ^ b) | 0); break; }
-      case "BAND": { const b = st.pop(), a = st.pop(); st.push((a & b) | 0); break; }
-      case "BOR": { const b = st.pop(), a = st.pop(); st.push((a | b) | 0); break; }
-      case "NEG": { const a = st.pop(); st.push((-a) | 0); break; }
-      case "DUP": st.push(st[st.length - 1] | 0); break;
-      case "DROP": st.pop(); break;
-      case "OVER": st.push(st[st.length - 2] | 0); break;
-      case "SWAP": { const n = st.length; const t = st[n - 1]; st[n - 1] = st[n - 2]; st[n - 2] = t; break; }
-      case "STOREG": return st.pop() | 0;
-      case "HALT": break;
-      default: break;
+      case "PUSHC":
+        st.push(pool[operand] | 0);
+        break;
+      case "PUSHI":
+        st.push(operand | 0);
+        break;
+      case "ADD": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push((a + b) | 0);
+        break;
+      }
+      case "SUB": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push((a - b) | 0);
+        break;
+      }
+      case "MUL": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push(Math.imul(a, b));
+        break;
+      }
+      case "BXOR": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push((a ^ b) | 0);
+        break;
+      }
+      case "BAND": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push((a & b) | 0);
+        break;
+      }
+      case "BOR": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a | b | 0);
+        break;
+      }
+      case "NEG": {
+        const a = st.pop();
+        st.push(-a | 0);
+        break;
+      }
+      case "DUP":
+        st.push(st[st.length - 1] | 0);
+        break;
+      case "DROP":
+        st.pop();
+        break;
+      case "OVER":
+        st.push(st[st.length - 2] | 0);
+        break;
+      case "SWAP": {
+        const n = st.length;
+        const t = st[n - 1];
+        st[n - 1] = st[n - 2];
+        st[n - 2] = t;
+        break;
+      }
+      case "STOREG":
+        return st.pop() | 0;
+      case "HALT":
+        break;
+      default:
+        break;
     }
   }
   return st.length ? st[st.length - 1] | 0 : undefined;

@@ -62,35 +62,50 @@ const COMPOUND = new Map([
 // One i32 binary operation. Throws Trap for a zero divisor.
 function binop(op, a, b) {
   switch (op) {
-    case K.PlusToken: return (a + b) | 0;
-    case K.MinusToken: return (a - b) | 0;
-    case K.AsteriskToken: return Math.imul(a, b);
+    case K.PlusToken:
+      return (a + b) | 0;
+    case K.MinusToken:
+      return (a - b) | 0;
+    case K.AsteriskToken:
+      return Math.imul(a, b);
     case K.SlashToken:
       if (b === 0) throw new Trap("div-by-zero");
       return (a / b) | 0; // truncates; INT_MIN / -1 wraps to INT_MIN
     case K.PercentToken:
       if (b === 0) throw new Trap("div-by-zero");
-      return (a % b) | 0;
+      return a % b | 0;
     case K.AsteriskAsteriskToken: {
       if (b < 0) throw new Error("reference: negative exponent");
       let r = 1;
       for (let i = 0; i < b; i++) r = Math.imul(r, a);
       return r | 0;
     }
-    case K.AmpersandToken: return a & b;
-    case K.BarToken: return a | b;
-    case K.CaretToken: return a ^ b;
-    case K.LessThanLessThanToken: return a << (b & 31);
-    case K.GreaterThanGreaterThanToken: return a >> (b & 31);
-    case K.GreaterThanGreaterThanGreaterThanToken: return (a >>> (b & 31)) | 0;
+    case K.AmpersandToken:
+      return a & b;
+    case K.BarToken:
+      return a | b;
+    case K.CaretToken:
+      return a ^ b;
+    case K.LessThanLessThanToken:
+      return a << (b & 31);
+    case K.GreaterThanGreaterThanToken:
+      return a >> (b & 31);
+    case K.GreaterThanGreaterThanGreaterThanToken:
+      return (a >>> (b & 31)) | 0;
     case K.EqualsEqualsToken:
-    case K.EqualsEqualsEqualsToken: return a === b ? 1 : 0;
+    case K.EqualsEqualsEqualsToken:
+      return a === b ? 1 : 0;
     case K.ExclamationEqualsToken:
-    case K.ExclamationEqualsEqualsToken: return a !== b ? 1 : 0;
-    case K.LessThanToken: return a < b ? 1 : 0;
-    case K.LessThanEqualsToken: return a <= b ? 1 : 0;
-    case K.GreaterThanToken: return a > b ? 1 : 0;
-    case K.GreaterThanEqualsToken: return a >= b ? 1 : 0;
+    case K.ExclamationEqualsEqualsToken:
+      return a !== b ? 1 : 0;
+    case K.LessThanToken:
+      return a < b ? 1 : 0;
+    case K.LessThanEqualsToken:
+      return a <= b ? 1 : 0;
+    case K.GreaterThanToken:
+      return a > b ? 1 : 0;
+    case K.GreaterThanEqualsToken:
+      return a >= b ? 1 : 0;
     default:
       throw new Error(`reference: unsupported binary operator ${K[op]}`);
   }
@@ -299,11 +314,16 @@ export class Reference {
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.ev(node.operand, env);
       switch (node.operator) {
-        case K.MinusToken: return (-v) | 0;
-        case K.PlusToken: return v;
-        case K.ExclamationToken: return v === 0 ? 1 : 0;
-        case K.TildeToken: return ~v;
-        default: throw new Error("reference: unsupported unary operator");
+        case K.MinusToken:
+          return -v | 0;
+        case K.PlusToken:
+          return v;
+        case K.ExclamationToken:
+          return v === 0 ? 1 : 0;
+        case K.TildeToken:
+          return ~v;
+        default:
+          throw new Error("reference: unsupported unary operator");
       }
     }
     if (ts.isConditionalExpression(node)) {
@@ -333,13 +353,20 @@ export class Reference {
     const name = node.expression.text;
     const args = node.arguments.map((a) => this.ev(a, env));
     switch (name) {
-      case "min": return Math.min(args[0], args[1]);
-      case "max": return Math.max(args[0], args[1]);
-      case "min3": return Math.min(args[0], args[1], args[2]);
-      case "max3": return Math.max(args[0], args[1], args[2]);
-      case "abs": return Math.max(args[0], (-args[0]) | 0); // abs(INT_MIN) wraps
-      case "sign": return (args[0] > 0 ? 1 : 0) - (args[0] < 0 ? 1 : 0);
-      case "clamp": return Math.min(Math.max(args[0], args[1]), args[2]);
+      case "min":
+        return Math.min(args[0], args[1]);
+      case "max":
+        return Math.max(args[0], args[1]);
+      case "min3":
+        return Math.min(args[0], args[1], args[2]);
+      case "max3":
+        return Math.max(args[0], args[1], args[2]);
+      case "abs":
+        return Math.max(args[0], -args[0] | 0); // abs(INT_MIN) wraps
+      case "sign":
+        return (args[0] > 0 ? 1 : 0) - (args[0] < 0 ? 1 : 0);
+      case "clamp":
+        return Math.min(Math.max(args[0], args[1]), args[2]);
     }
     const fn = this.fns.get(name);
     if (!fn) throw new Error(`reference: unknown function '${name}'`);
@@ -400,7 +427,8 @@ export class Reference {
     if (ts.isForOfStatement(node)) return this.forOf(node, env, label);
     if (ts.isSwitchStatement(node)) return this.switchStmt(node, env);
     if (ts.isBreakStatement(node)) return { t: "break", label: node.label && node.label.text };
-    if (ts.isContinueStatement(node)) return { t: "continue", label: node.label && node.label.text };
+    if (ts.isContinueStatement(node))
+      return { t: "continue", label: node.label && node.label.text };
     if (ts.isReturnStatement(node)) {
       return { t: "return", v: node.expression ? this.ev(node.expression, env) : 0 };
     }

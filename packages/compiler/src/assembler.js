@@ -97,9 +97,7 @@ export class Assembler {
     // (which pattern-matches PUSHI) is unaffected — by now a surviving PUSHI is
     // a real value, not a foldable pair. Jump/CALL targets, global/local
     // indices and EMIT counts are NOT immediates and are untouched.
-    instrs = instrs.map((ins) =>
-      ins.op === "PUSHI" ? { op: "PUSHC", c: ins.i | 0 } : ins
-    );
+    instrs = instrs.map((ins) => (ins.op === "PUSHI" ? { op: "PUSHC", c: ins.i | 0 } : ins));
 
     // --- Pass 1: compute code-relative offset of every label ---
     const labelOffset = new Map();
@@ -133,7 +131,7 @@ export class Assembler {
           // a PUSHI here would mean a new pass started emitting immediates after
           // Pass 0 and bypassed the data-obfuscation layer (M27).
           throw new Error(
-            "assembler invariant violated: a PUSHI reached byte emission; Pass 0 must intern every immediate into the constant pool"
+            "assembler invariant violated: a PUSHI reached byte emission; Pass 0 must intern every immediate into the constant pool",
           );
         }
         case "PUSHC": {
@@ -309,8 +307,10 @@ export class Assembler {
         let ok = false;
         for (let tries = 0; tries < 4 && !ok; tries++) {
           k1 = r() | 0;
-          if (variant === 0) k2 = (k ^ k1) | 0; // k = k1 ^ k2
-          else if (variant === 1) k2 = (k - k1) | 0; // k = k1 + k2
+          if (variant === 0)
+            k2 = (k ^ k1) | 0; // k = k1 ^ k2
+          else if (variant === 1)
+            k2 = (k - k1) | 0; // k = k1 + k2
           else k2 = (k1 - k) | 0; // k = k1 - k2
           // reject if either addend, or the derived one, equals k verbatim
           ok = k1 !== k && k2 !== k;
@@ -509,19 +509,9 @@ function dummySnippet(r) {
   const i32 = () => r() | 0;
   switch (r() % 6) {
     case 0: // a ; b ; ADD ; DROP
-      return [
-        { op: "PUSHI", i: i32() },
-        { op: "PUSHI", i: i32() },
-        { op: "ADD" },
-        { op: "DROP" },
-      ];
+      return [{ op: "PUSHI", i: i32() }, { op: "PUSHI", i: i32() }, { op: "ADD" }, { op: "DROP" }];
     case 1: // a ; DUP ; MUL ; DROP   (a*a)
-      return [
-        { op: "PUSHI", i: (r() % 4096) | 0 },
-        { op: "DUP" },
-        { op: "MUL" },
-        { op: "DROP" },
-      ];
+      return [{ op: "PUSHI", i: r() % 4096 | 0 }, { op: "DUP" }, { op: "MUL" }, { op: "DROP" }];
     case 2: // a ; b ; BXOR ; c ; BOR ; DROP
       return [
         { op: "PUSHI", i: i32() },
@@ -532,12 +522,7 @@ function dummySnippet(r) {
         { op: "DROP" },
       ];
     case 3: // a ; NEG ; NEG ; DROP
-      return [
-        { op: "PUSHI", i: i32() },
-        { op: "NEG" },
-        { op: "NEG" },
-        { op: "DROP" },
-      ];
+      return [{ op: "PUSHI", i: i32() }, { op: "NEG" }, { op: "NEG" }, { op: "DROP" }];
     case 4: // a ; b ; SWAP ; SUB ; DROP
       return [
         { op: "PUSHI", i: i32() },
