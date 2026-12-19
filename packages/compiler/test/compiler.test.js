@@ -409,6 +409,75 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
   assert.ok(intact >= 10, `expected many seeds to leave MUL intact, got ${intact}/40`);
 });
 
+test("M34: a seed-chosen DIV/MOD is rewritten to a trap-preserving hiding sequence", () => {
+  // M34's assembler Pass -1 rewrites a seed-chosen subset of DIV/MOD, keeping the
+  // b==0 trap and the exact i32 result:
+  //   DIV v0  NEG NEG DIV                        (divisor double-negate)
+  //   DIV v1  DUP DUP DUP SWAP MOD MUL SUB DIV   (wrap behind a trap-faithful MOD)
+  //   MOD v0  NEG MOD                            (divisor sign flip)
+  //   MOD v1  OVER OVER DIV MUL SUB              (definition; MOD opcode removed)
+  // Our test stream's only DIV/MOD and NEG/OVER come from this rewrite, so we can
+  // detect a substitution by the presence of the hiding ops and confirm the
+  // rewrite window. weave:false + noSplit isolate M34 from M33/M30.
+  const names = Object.keys(OP);
+  const slotName = (slot) => names.find((n) => OP[n] === slot);
+  const operandBytes = {
+    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
+    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+  };
+  const decodeOps = (plaintext, layoutSeed) => {
+    const { phys } = deriveLayout(layoutSeed);
+    const byteToSlot = new Map();
+    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
+    const numConsts = plaintext[8] | (plaintext[9] << 8);
+    let pc = 18 + numConsts * 4;
+    const ops = [];
+    while (pc < plaintext.length) {
+      const name = slotName(byteToSlot.get(plaintext[pc]));
+      ops.push(name);
+      pc += 1 + (operandBytes[name] || 0);
+    }
+    return ops;
+  };
+  const hasWindow = (ops, want) => {
+    for (let k = 0; k + want.length <= ops.length; k++) {
+      if (want.every((w, j) => ops[k + j] === w)) return true;
+    }
+    return false;
+  };
+  const DIV_V0 = ["NEG", "NEG", "DIV"];
+  const DIV_V1 = ["DUP", "DUP", "DUP", "SWAP", "MOD", "MUL", "SUB", "DIV"];
+  const MOD_V0 = ["NEG", "MOD"];
+  const MOD_V1 = ["OVER", "OVER", "DIV", "MUL", "SUB"];
+
+  for (const [opName, intactOp, v0, v1] of [["DIV", "DIV", DIV_V0, DIV_V1], ["MOD", "MOD", MOD_V0, MOD_V1]]) {
+    let substituted = 0, intact = 0;
+    for (let layoutSeed = 1; layoutSeed <= 50; layoutSeed++) {
+      const asm = new Assembler(1, layoutSeed, { weave: false });
+      const plaintext = asm.assemble([
+        { op: "PUSHI", i: 0x1234, noSplit: true },
+        { op: "PUSHI", i: 0x0021, noSplit: true },
+        { op: opName },
+        { op: "STOREG", g: 0 },
+        { op: "HALT" },
+      ]);
+      const ops = decodeOps(plaintext, layoutSeed);
+      // A DIV-elimination (MOD v1) leaves NO MOD; a MOD-elimination leaves no bare
+      // MOD either. Detect substitution by matching one of the two windows.
+      if (hasWindow(ops, v1) || hasWindow(ops, v0)) {
+        substituted++;
+      } else {
+        // not substituted: the bare op survives with no hiding ops around it
+        intact++;
+        assert.ok(ops.includes(intactOp), `${opName} seed ${layoutSeed}: expected a bare ${intactOp}; got ${ops.join(" ")}`);
+        assert.ok(!ops.includes("NEG") && !ops.includes("OVER"), `${opName} seed ${layoutSeed}: unsubstituted stream should have no NEG/OVER; got ${ops.join(" ")}`);
+      }
+    }
+    assert.ok(substituted >= 10, `${opName}: expected many seeds to substitute, got ${substituted}/50`);
+    assert.ok(intact >= 10, `${opName}: expected many seeds to leave it intact, got ${intact}/50`);
+  }
+});
+
 test("M33: dummy-op weaving injects inert, net-zero snippets without changing the value", async () => {
   // M33's assembler Pass -3 inserts, at a seed-chosen subset of instruction
   // boundaries, short self-contained snippets that push their own operands,

@@ -545,6 +545,47 @@ test("M32: MUL MBA substitution preserves i32 results (many layout seeds)", asyn
   }
 });
 
+test("M34: DIV/MOD substitution preserves results AND the div-by-zero trap (many layout seeds)", async () => {
+  // M34 rewrites a seed-chosen subset of DIV/MOD into trap-preserving hiding
+  // sequences (compiler-only, v6 unchanged): divisor double-negate / MOD-wrapped
+  // DIV; divisor-sign-flip / division-definition MOD. Every rewrite must (1) give
+  // the exact truncated-i32 result including the INT_MIN/-1 wrap, and (2) trap
+  // DivByZero at the same point when the divisor is 0. We verify both: non-zero
+  // divisors against a JS truncated-division reference, and a zero divisor must
+  // still trap "div-by-zero" (not silently compute).
+  const src = `
+    let a: i32; let b: i32; let q: i32; let r: i32;
+    export function tick(): void {
+      q = a / b;
+      r = a % b;
+    }
+  `;
+  const trunc = (x) => Math.trunc(x) | 0;
+  const refDiv = (a, b) => (a === -2147483648 && b === -1) ? -2147483648 : trunc(a / b) | 0;
+  const refMod = (a, b) => (a === -2147483648 && b === -1) ? 0 : (a - trunc(a / b) * b) | 0;
+  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const nonzero = [
+    [0, 1], [7, 2], [-7, 2], [7, -2], [-7, -2], [INT_MAX, 1], [INT_MIN, -1],
+    [INT_MIN, 1], [INT_MIN, 2], [INT_MAX, INT_MIN], [INT_MIN, INT_MIN],
+    [123456789, 1000], [-987654321, 7], [46341, -46341], [100, 3], [-100, 3],
+  ];
+  for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000, 65537, 0x9e3779b9]) {
+    const built = compile(src, { seed: 1, layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    for (const [a, b] of nonzero) {
+      m.set("a", a).set("b", b);
+      assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} a=${a} b=${b}`);
+      assert.equal(m.get("q") | 0, refDiv(a, b), `layoutSeed=${layoutSeed} a=${a} b=${b}: DIV must match truncated i32`);
+      assert.equal(m.get("r") | 0, refMod(a, b), `layoutSeed=${layoutSeed} a=${a} b=${b}: MOD must match truncated i32`);
+    }
+    // A zero divisor must STILL trap after the rewrite (trap timing preserved).
+    const m2 = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    m2.set("a", 42).set("b", 0);
+    assert.equal(m2.tick(), "div-by-zero", `layoutSeed=${layoutSeed}: a/0 must still trap div-by-zero`);
+  }
+});
+
 test("M33: dummy-op weaving preserves results in the real VM (many layout seeds)", async () => {
   // M33 weaves inert, net-zero snippets into the instruction stream at a
   // seed-chosen subset of boundaries (compiler-only, v6 unchanged). Each

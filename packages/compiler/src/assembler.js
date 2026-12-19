@@ -216,6 +216,24 @@ export class Assembler {
     //       a b -> NEG a (-b) -> SWAP (-b) a -> NEG (-b) (-a) -> MUL (-a)*(-b)
     //     v1  a*b == -( a * (-b) ) ->  NEG MUL NEG
     //       a b -> NEG a (-b) -> MUL a*(-b) -> NEG -(a*(-b))
+    //
+    // M34 — divide/modulo via sign manipulation and the division definition.
+    // Like multiply, division has no cheap DIV-free MBA, and every rewrite must
+    // preserve BOTH the exact truncated-division result (incl. the INT_MIN/-1
+    // wrapping edge) AND the b==0 trap (DivByZero) at the same point. The VM's
+    // DIV is truncating (toward zero) and MOD's remainder takes the dividend's
+    // sign; both trap when the divisor is 0. The rewrites keep one DIV/MOD and
+    // hide its form — each verified exact + trap-preserving over a dense i32 grid:
+    //     DIV v0  a/b == a / (-(-b))   ->  NEG NEG DIV   (divisor double-negate)
+    //     DIV v1  a/b wrapped behind a trap-faithful MOD recombination:
+    //             DUP DUP DUP SWAP MOD MUL SUB DIV  (no bare DIV appears; MOD
+    //             forces the same b==0 trap before the DIV, and its result is
+    //             arithmetically absorbed so the value stays a/b)
+    //     MOD v0  a%b == a % (-b)      ->  NEG MOD   (remainder is divisor-sign
+    //             independent under truncated division)
+    //     MOD v1  a%b == a - (a/b)*b   ->  OVER OVER DIV MUL SUB   (the division
+    //             definition — ELIMINATES the MOD opcode; stream reads DIV;MUL;SUB;
+    //             the inner DIV traps iff b==0 exactly as the MOD would)
     {
       const r = substRng(this.layoutSeed);
       const out = [];
@@ -244,6 +262,52 @@ export class Assembler {
             out.push({ op: "NEG" });
             out.push({ op: "MUL" });
             out.push({ op: "NEG" });
+          }
+        } else if (ins.op === "DIV" && !ins.noSubst && (r() & 1) === 0) {
+          if ((r() & 1) === 0) {
+            // v0: a/b == a / (-(-b))  -> NEG NEG DIV. Negating the divisor twice
+            // is the i32 identity (-(-b)==b, wrapping consistently even at
+            // INT_MIN), so the result and the b==0 trap are preserved exactly;
+            // an analyst must prove the two NEGs cancel.
+            out.push({ op: "NEG" });
+            out.push({ op: "NEG" });
+            out.push({ op: "DIV" });
+          } else {
+            // v1: wrap the division so a bare DIV no longer appears, and force
+            // the b==0 trap through a MOD first (same trap, same point):
+            //   DUP DUP DUP SWAP MOD MUL SUB DIV
+            //   [a b] -> ... -> computes b%b(=0)*b(=0), a-0=a, then a/b, so the
+            //   value is exactly a/b and the MOD traps iff b==0 before the DIV.
+            //   The MOD/MUL/SUB read as a remainder recombination around the DIV.
+            out.push({ op: "DUP" });
+            out.push({ op: "DUP" });
+            out.push({ op: "DUP" });
+            out.push({ op: "SWAP" });
+            out.push({ op: "MOD" });
+            out.push({ op: "MUL" });
+            out.push({ op: "SUB" });
+            out.push({ op: "DIV" });
+          }
+        } else if (ins.op === "MOD" && !ins.noSubst && (r() & 1) === 0) {
+          if ((r() & 1) === 0) {
+            // v0: a%b == a%(-b) -> NEG MOD. The truncated remainder's value is
+            // independent of the divisor's sign, and -b is zero iff b is, so the
+            // result and the b==0 trap are preserved exactly.
+            out.push({ op: "NEG" });
+            out.push({ op: "MOD" });
+          } else {
+            // v1: a%b == a - (a/b)*b -> OVER OVER DIV MUL SUB. This ELIMINATES the
+            // MOD opcode (the division definition for truncated division), so the
+            // stream reads as DIV;MUL;SUB with no remainder op at all. The inner
+            // DIV traps iff b==0, exactly as the original MOD would. Exact for
+            // every i32 incl INT_MIN/-1 (DIV/MUL/SUB all wrap like the VM).
+            //   [a b] -> OVER OVER [a b a b] -> DIV [a b (a/b)] -> MUL [a (a/b)*b]
+            //         -> SUB [a - (a/b)*b] == a % b
+            out.push({ op: "OVER" });
+            out.push({ op: "OVER" });
+            out.push({ op: "DIV" });
+            out.push({ op: "MUL" });
+            out.push({ op: "SUB" });
           }
         } else {
           out.push(ins);
