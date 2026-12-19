@@ -128,7 +128,7 @@ pub extern "C" fn e() -> usize {
     }
 }
 
-/// `f()` — run one tick. Returns 0 on success, trap code (1..=11) otherwise,
+/// `f()` — run one tick. Returns 0 on success, trap code (1..=15) otherwise,
 /// or -1 if no module is loaded.
 #[no_mangle]
 pub extern "C" fn f() -> i32 {
@@ -222,5 +222,43 @@ pub extern "C" fn g() -> *mut i32 {
         } else {
             core::ptr::null_mut()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trap_code_maps_every_variant_to_its_wire_code() {
+        // Pin the Rust-side trap->code mapping (`f()`'s return contract) so it
+        // can't drift from the JS `classifyTrap`. Each variant maps to a fixed
+        // nonzero code in 1..=15; 0 is reserved for success. Adding a Trap
+        // variant forces a new arm in `trap_code` (its `match` is exhaustive);
+        // this table and the 1..=15 coverage check then pin the exact code.
+        let cases: &[(Trap, i32)] = &[
+            (Trap::BadMagic, 1),
+            (Trap::BadVersion, 2),
+            (Trap::Truncated, 3),
+            (Trap::StackUnderflow, 4),
+            (Trap::StackOverflow, 5),
+            (Trap::BadGlobal, 6),
+            (Trap::BadConst, 7),
+            (Trap::BadJump, 8),
+            (Trap::DivByZero, 9),
+            (Trap::UnknownOpcode(0xAB), 10),
+            (Trap::StepLimit, 11),
+            (Trap::DrawOverflow, 12),
+            (Trap::BadDigest, 13),
+            (Trap::CallOverflow, 14),
+            (Trap::BadFrame, 15),
+        ];
+        for (trap, want) in cases {
+            assert_eq!(trap_code(trap), *want, "wire code for {trap:?}");
+        }
+        // Codes are distinct and cover 1..=15 with none reserved for 0 (success).
+        let mut codes: Vec<i32> = cases.iter().map(|(_, c)| *c).collect();
+        codes.sort_unstable();
+        assert_eq!(codes, (1..=15).collect::<Vec<i32>>());
     }
 }
