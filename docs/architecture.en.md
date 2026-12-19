@@ -1,0 +1,190 @@
+# Architecture
+
+日本語: **[architecture.md](architecture.md)**
+
+A build toolchain + runtime that takes the client-side logic you want to protect — written in a
+TypeScript subset (`.ts2`) — and seals it inside a custom bytecode + a custom wasm VM, making it
+hard to reverse-engineer and tamper with. This document covers the **internal structure** (role
+split, pipeline, boundary, robustness, QA, distribution, type definitions). For the defense details
+(obfuscation, tamper detection, keys) see [security.en.md](security.en.md); for the instruction spec
+see [bytecode.en.md](bytecode.en.md); for the language spec see [language.en.md](language.en.md);
+for the implementation history see [ROADMAP.en.md](ROADMAP.en.md).
+
+## Role split
+
+| Layer | Responsibility | Protection stance |
+| --- | --- | --- |
+| **View (thin UI)** | DOM / `<canvas>` (assumed exposed) | not protected |
+| **Logic (what you protect)** | computation, thresholds, branches, answer data, state transitions | sealed inside the custom VM |
+
+Rather than "compiling a UI framework to wasm," it pushes the UI down to a thin rendering layer and
+moves **only the compute core you want to protect** into the custom VM, separating the DOM-exposure
+problem from the logic-exposure problem. It is not a whole-app replacement but an auxiliary platform
+for sealing in the part you want to keep secret ([concepts.en.md](concepts.en.md)).
+
+## Pipeline
+
+```text
+ dev time              build time                      runtime
+┌──────────┐   ┌─────────────────────────┐   ┌──────────────────────┐
+│ *.ts2    │──▶│ compiler (parse AST via  │   │ UI (thin)            │
+│ (TS      │   │   TS Compiler API)        │   │   │  ▲                │
+│  subset) │   │   ↓                       │   │   ▼  │ raw byte array  │
+└──────────┘   │ emit custom bytecode      │   │ runtime (linear mem) │
+               │   ↓                       │   │   │  ▲                │
+               │ encrypt + embed in .b2v   │──▶│   ▼  │                │
+               │                           │   │ ts2vault-vm (.wasm)  │
+               │ (VM wasm: LLVM IR obfusc) │   │   custom-ISA VM      │
+               └─────────────────────────┘   └──────────────────────┘
+```
+
+- **compiler** (`packages/compiler/`): parses the `.ts2` AST with the TypeScript Compiler API and
+  lowers it to custom bytecode. Anything outside the subset becomes a `CompileError` (with line,
+  column, caret). The output goes through peephole optimization, control-flow flattening, and the
+  obfuscation passes, is encrypted, and is embedded in `.b2v`.
+- **runtime** (`packages/runtime/`): loads the wasm, manages the linear-memory boundary, classifies
+  traps, provides framework integration (React hooks), and the drawing backends.
+- **ts2vault-vm** (`crates/ts2vault-vm/`): the custom-ISA VM written in Rust (built for wasm32).
+
+## Defense overview (details in security.en.md)
+
+An analyst faces two walls.
+
+1. **The wasm binary wall** — decompiling `.wasm` reveals only a generic VM interpreter. The logic
+   itself never appears as an instruction stream. The interpreter's dispatch is obfuscated too.
+2. **The custom-ISA wall** — the logic is laid into linear memory as encrypted custom bytecode that
+   only the custom VM can interpret. The instruction encoding is undisclosed, control flow is
+   flattened, and the data (constants) and operations are obfuscated as well.
+
+Obfuscation is two-layered: the **bytecode stage** (on the compiler side; hides the flow and data of
+the logic) and the **LLVM IR stage** (hides the VM interpreter implementation itself). The two are
+driven by independent seeds and their effects stack. For the design and threat model of each layer
+(control-flow flattening, opaque predicates, decoys, instruction substitution / MBA, constant
+masking/splitting, dummy weaving, split key, nonce, tamper detection), see
+[security.en.md](security.en.md).
+
+> Obfuscation raises the cost of static analysis; it does not make analysis impossible. Dynamic
+> tracing remains possible. The obfuscated wasm is verified to behave identically to the
+> non-obfuscated build in the real-wasm E2E suite (ensuring semantic equivalence).
+
+## Boundary (JS ⇄ Wasm)
+
+- No meaningful function names or JSON. Exports are a minimal ABI, like `a()`, `b()`, `c()`.
+- Data is passed only as a **raw byte array in linear memory**. From the outside it looks like
+  "some opaque number array is exchanged and the screen changes."
+- All that is visible in linear memory is `num_globals` i32s (the state region). There are no struct
+  or field names ([bytecode.en.md](bytecode.en.md)).
+
+## Runtime robustness and observability
+
+The runtime (`packages/runtime/`) is production-hardened without changing the VM. `classifyTrap(name)`
+classifies the trap name a tick returns into `{ kind, recoverable, message }`. `recoverable` means
+whether `recover()` (rebuild the VM from the same bytes and re-seed state from scratch) is likely to
+recover:
+
+- **recoverable=true (logical traps)**: `step-limit`, `div-by-zero`, `bad-global`, `draw-overflow`,
+  `call-overflow`, `stack-*`. These are an over-run or invalid access in one tick, so continuing from
+  a clean state works.
+- **recoverable=false (corrupt or incompatible module)**: `bad-magic`, `bad-version`, `truncated`,
+  `bad-const`, `bad-digest`, plus `bad-jump`, `unknown-opcode`, `bad-frame`. Rebuilding from the same
+  bytes yields the same failure (the compiler/key/seed are inconsistent, or the bytecode is broken).
+
+Observability comes from the React hooks' `onTrap(info)`/`onError(err)` callbacks and a **re-render-
+free** pull-style `getStats()` (`{ ticks, traps, lastTrap, fps }`). fps keeps an exponential moving
+average of the rAF interval in a ref, and `getStats()` reads the ref only when called, so it does not
+break the canvas hook's "do not re-render every frame" design. The rAF loop and `tick()` are wrapped
+in try/catch; a JS exception that is not a VM trap (memory detach, a backend render failure) stops the
+loop and surfaces via `error`/`onError`. The drawing backend's `createBackend` reports its
+WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`.
+
+## Quality assurance and CI
+
+The more obfuscation layers are stacked, the more the practical quality hinges on mechanically and
+continuously verifying the invariant "preserve the meaning, change only the shape."
+
+- **Differential fuzzing as a permanent CI job.** It generates random in-subset programs and, per
+  tick, compares a reference interpreter (`fuzz/reference.js`, which shares no code with the compiler)
+  against the real wasm VM on state/trap/draw (both codegens, all `flattenChunk`; after a trap it
+  rebuilds the VM to continue, like the host's `recover`). A dedicated job runs on every push (in
+  parallel with `test`/`browser`), rotating the **seed window** via `FUZZ_START` derived from the
+  GitHub run number to accumulate coverage. On a mismatch it prints a reproducing seed.
+- **Build determinism.** Every obfuscation layer is seed-driven and uses no ambient randomness. Given
+  the same source and the same seeds (`seed`, `layoutSeed`, `flattenSeed`, `flattenChunk`, `keyB`,
+  `nonce`), `compile()` returns a **byte-identical** module (the basis for reproducible builds). Tests
+  compile a program that touches every obfuscation layer twice with pinned seeds and confirm byte
+  identity, and also confirm that moving any one seed always changes the bytes (so the output is a
+  function of the input, not fixed).
+- **Shrink detection.** To prevent generation from shrinking to the happy path only, observed traps
+  are tallied by kind (`trapCounts`) and a lower bound asserts that `div-by-zero`, `bad-global`, etc.
+  keep firing often enough. The CI sweep also gates with `FUZZ_MIN_OK` that a majority of compared
+  ticks run to completion.
+- **Coverage of firing every trap kind.** Rust tests construct the minimal malformed module/code that
+  reliably fires each trap, confirming that the VM actually returns it, not merely that the name
+  exists in the classification.
+
+## Distribution
+
+`@ts2vault/vite` ships the plain VM wasm **bundled in the package**. At pack time
+`scripts/copy-wasm.mjs` copies the crate's build output (`crates/.../release/ts2vault_vm.wasm`) into
+the package's `wasm/` (included in `files`, run via `prepack`/`pretest`; the copy itself is gitignored
+as a build artifact), and the plugin resolves this bundled wasm **relative to `import.meta.url`** by
+default (`wasm:"plain"`). This way it does not depend on the app's cwd or a crate checkout, and
+`npm install @ts2vault/vite` alone makes the VM work out of the box. It falls back to the crate path
+only when the bundled copy is not yet present inside the monorepo. `obfuscated` is a crate/Docker
+artifact that is not distributed, so it uses the crate path (or an explicit `wasmPath`).
+
+## Type definitions
+
+The three public packages ship hand-written `.d.ts` files and make each `exports` entry in
+`package.json` conditional (`{ "types": ..., "import": ... }`) so TypeScript consumers get real types.
+The declarations are hand-maintained 1:1 with `src` (`.js`), not generated. Only the boundary is
+typed; internals like AST/IR/codegen/flattening are not exposed.
+
+- `@ts2vault/compiler` (`.`) → `types/index.d.ts`: `compile(source, opts?)`, `CompileOptions`,
+  `CompileResult`, `CompileError`. Distinct from the language-subset ambient types
+  `@ts2vault/compiler/ts2` (`types/ts2.d.ts`).
+- `@ts2vault/runtime`: `.` → `index.d.ts` (`loadVm`, `VaultModule`, `classifyTrap`, `TRAP`/`TRAP_INFO`,
+  `TrapClassification`/`TrapKind`/`Vm`); `./react` → `react.d.ts` (`useVault`/`useVaultCanvas` and
+  their return types, `VaultLogic`, `VaultStats`; `react` is an optional peer, so types are checked
+  against the dev dependency `@types/react`); `./backends` → `backends/index.d.ts` (`createBackend`,
+  `Backend`, `DRAW`, `numberWidth`, `NUMBER_HEIGHT`); `./canvas` → `canvas.d.ts` (a compat shim).
+- `@ts2vault/vite` (`.`) → `src/index.d.ts`: default export `ts2vault(opts?)` returning a Vite
+  `Plugin`, and `Ts2VaultOptions`.
+
+Declaration validation lives in each package's test (`test/types.test.js`): it writes a realistic
+consumer (`.ts`) and a `tsconfig` into a temp directory and type-checks with the bundled `tsc
+--noEmit`. Deliberately wrong calls are lined up with `@ts-expect-error`, so the same run ensures both
+that good usage passes **and** that misuse is rejected (i.e. the types have not collapsed to `any`).
+
+## Developer experience: structured compile errors
+
+The Vite plugin's `load()` wraps `compile()` in try/catch and maps a `CompileError` to the shape
+Rollup/Vite reads (`message`, `id`, `loc.{file,line,column}`, `frame`), throwing it with
+`this.error(obj)`. This surfaces **file:line:column plus a caret code frame** in the error overlay,
+clickable to jump to the spot. Errors introduced during HMR go through the same path. A non-
+`CompileError` does not fabricate a position and surfaces with just the message and file id. The
+output for valid `.ts2` is unchanged.
+
+## Repository layout
+
+```text
+crates/ts2vault-vm/     the custom-ISA VM in Rust (built for wasm32)
+packages/compiler/      TS subset → custom bytecode compiler
+packages/runtime/       JS runtime (wasm load, linear-memory boundary, React hooks, drawing backends)
+packages/vite-plugin/   @ts2vault/vite (.ts2 → encrypted bytecode, also serves the VM wasm)
+examples/demo-react/    Vite + React demo (a game application of the general-purpose platform)
+tools/                  in-house LLVM pass plugin + Docker (interpreter IR obfuscation)
+docs/                   documentation
+```
+
+## Instruction-set overview
+
+A stack machine in 16-bit words. [bytecode.en.md](bytecode.en.md) is normative for all opcodes,
+encoding, and layout. Key points:
+
+- Values are i32 only. I/O goes through globals (state slots); the stack is internal to the VM.
+- Physical opcodes are polymorphed per build by `layout_seed` and differ from the logical slots.
+- Arithmetic wraps (`MUL` is 32-bit = `Math.imul`, shifts are `& 31`). `DIV`/`MOD` trap on a zero
+  divisor.
+- User functions use real call frames (`CALL`/`RET`/`LOADL`/`STOREL`). Output uses `EMIT` (a
+  structured channel whose contents the VM does not interpret).

@@ -1,0 +1,359 @@
+# `.ts2` Language Reference
+
+日本語: **[language.md](language.md)**
+
+`.ts2` is a **strict subset of real TypeScript**. It is not run through `tsc`; instead
+`@ts2vault/compiler` parses the AST with the TypeScript Compiler API, compiles it to a custom
+bytecode, and runs it on the wasm VM. The only value type is `i32` (32-bit signed integer).
+Anything outside the subset is rejected with a **`CompileError`** (with line, column, and caret).
+
+This document is the **source of truth for the allowed syntax** (the implementation lives in
+[`packages/compiler/src/frontend-ts.js`](../packages/compiler/src/frontend-ts.js); the ambient
+types for completion are in
+[`packages/compiler/types/ts2.d.ts`](../packages/compiler/types/ts2.d.ts)).
+
+## Editor-completion setup
+
+To treat `.ts2` as TypeScript and get completion and type checking for `i32` and the built-ins,
+extend the shipped config from your project's `tsconfig.json` / `jsconfig.json`:
+
+```jsonc
+// tsconfig.json
+{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+```
+
+Or put a triple-slash reference at the top of each `.ts2`:
+
+```ts
+/// <reference types="@ts2vault/compiler/ts2" />
+```
+
+> This is purely an **editing convenience**, not the full gatekeeper for the subset. The final
+> validation is done by the compiler's `CompileError`.
+>
+> The shipped config **intentionally turns off** `strictNullChecks`. State slots
+> (`let x: i32;`) have no initializer and are **assigned by the host at runtime**, so TS's
+> use-before-assignment check would flag every read as a false positive. Checks for argument
+> count, undefined names, type mismatches, etc. still apply.
+
+## Types
+
+- **`i32`**: the only value type. A 32-bit signed integer. Floats, strings, booleans, objects,
+  unions, and `any` are not allowed.
+- Comparisons (`== === != !== < <= > >=`) and the logical `! && ||` return **`0` / `1`** (also i32).
+- Values that are bit patterns (such as a color `0xRRGGBBAA`) are passed as the 32-bit
+  representation of an i32 (unsigned u32 literals are accepted too).
+- **Type assertions**: `e as i32`, `e satisfies i32`, `<i32>e`, and non-null `e!` are **erased**
+  (they have no runtime meaning in an i32-only world). They exist only to accept idiomatic TS
+  (e.g. `(x & 0xFF) as i32`) without error.
+- **Char literals**: `'A'` is a string literal of **exactly one character** and denotes that
+  character's code point (`'A'` → 65) as an i32. Escapes such as `'\n'`, `'\t'`, `'\0'` are
+  allowed. Two or more characters, or an empty string, is an error. Handy for IDs and glyphs.
+
+## Top level
+
+At module top level you may write only **constant declarations**, **state declarations**,
+**function definitions**, and **exactly one `tick()`**.
+
+### Constants
+
+```ts
+const W: i32 = 320;
+const MASK: i32 = 0xFF;
+const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
+```
+
+- `const NAME: i32 = <const-expr>;`. The initializer must be a **constant expression foldable at
+  compile time** (integer literals, earlier-declared consts, `+ - * / % & | ^ << >> >>>`, `**`,
+  comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`). Runtime values
+  (state, locals, arrays, function calls) are not allowed.
+- **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
+  costs nothing.
+- No reassignment. A constant expression containing `/0` or `%0` is a compile error.
+- In constant expressions you may also use `~` (bitwise not) and char literals / enum members.
+
+### Enums
+
+```ts
+enum Tile { Empty, Wall = 10, Goal }   // 0, 10, 11 (auto-increments by +1 after an explicit value)
+enum State { Idle, Active, Done }      // 0, 1, 2
+```
+
+- `enum Name { A, B = <const-expr>, C }`. Each member is a **compile-time i32 constant** and, like
+  `const`, consumes no runtime slot. It auto-increments as in TS (unspecified = previous + 1,
+  first = 0).
+- Reference it as `Name.Member` (the **only property access allowed** in this subset). It folds
+  like a const or literal as a value.
+- An explicit initializer is a constant expression (earlier members, other consts, literals,
+  operators). String members and runtime computation are not allowed. You cannot assign to or
+  mutate the enum name itself.
+
+### State slots
+
+```ts
+let answer: i32;        // scalar state (the only window the host reads/writes)
+let board: i32[9];      // fixed-length 1-D array (N is a positive integer literal)
+let grid: i32[8][8];    // multi-dimensional array, laid out contiguously row-major
+```
+
+- Declaration order is global-index order. Arrays occupy contiguous slots (total elements ≤ 4096).
+- **No initializer** (the host supplies initial values at runtime).
+- 1-D is `board[i]`; multi-dimensional is `grid[r][c]`, with dynamic indices. The index's
+  **dimension count must match the declaration** (a partial index like `grid[r]` is not allowed).
+  Multi-dimensional indices are converted to the row-major flat offset `base + r*C + c`.
+- **Bounds checks**: each index is checked **per dimension** against `0 <= index < that dimension's
+  length`. A **constant index** (literal, const, enum) is checked at compile time; out of range is
+  a build error. A **runtime index** that is out of range or negative traps with `bad-global`. An
+  index never silently reaches a neighboring state slot or the next row (`board[5]` does not
+  read/write the following state, and `grid[0][C]` does not spill into the next row).
+- The names the host sees are flat (`grid[0]`..`grid[63]`). `grid[r][c]` is `grid[r*C+c]`.
+
+### Functions
+
+```ts
+function dmg(atk: i32, def: i32): i32 {
+  let raw: i32 = atk - def;   // local variable (frame slot)
+  return max(raw, 1);
+}
+
+function reset(): void {      // void side-effect function
+  answer = 0;
+}
+```
+
+- Parameters are **always `i32`**. The return type is **required and explicit** (`: i32` or
+  `: void`).
+- **The form of `return` must match the return type**: an `i32` function uses `return expr;` (a
+  bare `return;` is a build error, and an `i32` function with no `return expr;` at all is a build
+  error); a `void` function uses `return;` (returning a value is a build error). If an `i32`
+  function reaches the end on some path, it returns 0 (TS also allows this with `strictNullChecks`
+  off).
+- A **`void` function** returns no value and can be called **only as a statement** (not inside an
+  expression): `reset();` is fine, `x = reset();` is an error. The VM drops the CALL result with
+  `DROP`.
+- Compiles to **real VM call frames** (CALL/RET). Recursion is allowed (too-deep recursion traps
+  with `call-overflow`).
+- Forward references are allowed (you may call a function defined later).
+- A single function may have **at most 255 locals** (excluding parameters; declarations in nested
+  blocks each count one by one; exceeding it is a build error, so split the function).
+- Built-in names (`min`/`max`/`clear`/`rect`/`number`, etc.) cannot be redefined.
+
+### Entry `tick()`
+
+```ts
+export function tick(): void {
+  // one step of state update (+ optional output)
+}
+```
+
+- No parameters, returns `void`. Exactly one. `export` is optional.
+- May have locals. May call the output built-ins (below).
+
+### Per-tick caps
+
+The VM enforces the following caps per `tick()`. Exceeding one traps that tick and no state is
+written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md) for details.
+
+| Cap | Value | On exceed |
+| --- | --- | --- |
+| Instructions executed (`STEP_LIMIT`) | 1,000,000 instructions | `step-limit` |
+| Output buffer (`DRAW_CAP`) | 65,536 words | `draw-overflow` |
+| Call depth (`CALL_CAP`) | 256 frames | `call-overflow` |
+| Operand stack (`STACK_CAP`) | 1,024 elements (including args and locals) | `stack-overflow` |
+
+- The default control-flow flattening routes each statement through a dispatcher, so it uses more
+  instructions than straight-line code (`flatten: false`) — roughly a few times as many. Give
+  heavy loops headroom under `STEP_LIMIT`.
+- The compiler post-optimizes the emitted bytecode: it folds constant subexpressions and strips
+  redundant `0`/`1` normalization and identity ops like `x + 0` / `x * 1` from desugaring, cutting
+  the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
+  folded, so they still trap at runtime as before. Obfuscation is unaffected.
+
+## Statements
+
+| Statement | Example |
+| --- | --- |
+| Assignment | `x = x - 1;` (the target may be parenthesized: `(x) = 0;`) |
+| Compound assignment | `x += 1;` `score *= 2;` (`+= -= *= /= %= &= \|= ^= <<= >>= >>>=`) |
+| Increment/decrement | `i++;` `++i;` `i--;` `a[k]--;` (**statement only**) |
+| Array-element assignment | `board[i] = 5;` `grid[r][c] += 1;` (as in TS, the **index is evaluated first and exactly once**; its bounds check runs first even when the value can trap) |
+| Local declaration | `let t: i32 = a + b;` (**initializer required**; block-scoped as in TS, below) |
+| Local `const` | `const t: i32 = a + b;` (**initializer required, no reassignment**; uses a runtime slot) |
+| `if` / `else` / `else if` | `if (x==0) {..} else if (x==1) {..} else {..}` |
+| `switch` / `case` | `switch (s) { case 0: ..; break; default: ..; }` (below) |
+| `while` | `while (i < n) { ...; i++; }` |
+| `do` / `while` | `do { ...; i++; } while (i < n);` (**runs the body at least once**) |
+| `for` | `for (let i: i32 = 0; i < n; i++) { ... }` (init/update may be comma-separated: `for (let i = 0, j = 9; i < j; i++, j--)`; `for (;;)` is allowed) |
+| `for` / `of` | `for (const x of board) { ... }` (iterates array elements in flat order; `x` is a value copy) |
+| `break` / `continue` | exit a loop / go to next iteration (`break` targets the innermost loop or switch; `continue` the innermost loop) |
+| Labeled `break L` / `continue L` | `L: for (..) { for (..) { break L; } }` (exit/continue an outer loop at once) |
+| `return` | `return expr;` (`i32` function) / `return;` (`void` function and `tick()`; in `tick()` it **ends that tick normally**, keeping the state updates and output so far) |
+| Empty statement | `;` (does nothing) |
+| Function-call statement | `reset();` `spawn(x, y);` (return value is dropped) |
+| Output call | `clear(c);` `rect(x,y,w,h,c);` `number(x,y,v,c);` (statement only; the optional output channel, below) |
+| Block | `{ ... }` (has its own scope) |
+
+An infinite loop traps with `step-limit` via the VM's `STEP_LIMIT` rather than hanging the host.
+`continue` runs a `for` loop's update expression before returning to the condition (it does not
+skip the update).
+
+### Scope
+
+Locals, local `const`, and parameters follow the **same lexical (block) scope as TS**.
+
+```ts
+let x: i32;                        // state
+export function tick(): void {
+  { let x: i32 = 5; x = x + 2; }   // the x inside the block (distinct from the state x)
+  x = x + 1;                       // the state x
+  for (let i: i32 = 0; i < 3; i++) { /* ... */ }
+  for (let i: i32 = 0; i < 3; i++) { /* same name may be re-declared in a sibling loop */ }
+}
+```
+
+- A name is visible **from its declaration to the end of that block**. Leaving the block (`{ }`,
+  an `if`/loop body, a `for` init, a braced `case` body) makes it invisible.
+- You **may re-declare** the same name in a sibling block or a following loop. Declaring a variable
+  in an inner block with the same name as an outer local, state, const, or parameter means the
+  **inner one shadows** it within that block. Each declaration gets its own frame slot, so same
+  names never mix values.
+- **TDZ (temporal dead zone)**: using a name **declared later in the same block** before its
+  declaration is a build error (`{ b = a; let a: i32 = 1; }`, `let t: i32 = t + 1;`). As in TS, it
+  does not read an outer same-named variable.
+- A double declaration in the same block, or a top-level body declaration with the same name as a
+  parameter, is a build error (as in TS).
+- A declaration placed **directly under a control statement without a block**, like
+  `if (c) let t ...;`, is a build error (wrap it in `{ }`).
+- A `const` init variable in `for (const k: i32 = ...; ...; ...)` is allowed (mutating it in the
+  update, etc. is a build error).
+
+### `switch`
+
+```ts
+switch (state) {
+  case 0: hp = 100; break;
+  case 1: hp = hp - 1; break;
+  default: over = 1;
+}
+```
+
+- `case` labels are **constant expressions** (literal, const, enum member). Desugars to an
+  if/else-if chain.
+- **Only empty-case fall-through is supported**: an `case` with an **empty body**, like
+  `case 0: case 1: doIt(); break;`, joins the next clause (`disc == 0 || disc == 1` selects one
+  body). A **non-empty** `case`, by contrast, must end with `break;`, `continue;`, or `return`
+  (implicit fall-through is a bug magnet, so it is not supported).
+- `default` is optional and at most one (being the last clause, its trailing `break` may be
+  omitted).
+- **`break`**: a `break` inside a switch (not in a loop) **exits the switch**, as in TS. It may sit
+  mid-case or inside an `if`. It does not propagate to a loop. A labeled `break L;` inside a case
+  targets an outer loop and correctly exits across the switch.
+- **`continue`**: in a switch inside a loop, a case may end with `continue;` (as in TS it crosses
+  the switch to the **outer loop's next iteration**). A `continue` in a switch outside any loop is
+  a build error.
+- **Braced case body**: wrapping a body in `{ }`, like
+  `case 0: { let t: i32 = a * 2; b = t; break; }`, gives that case its own scope so it may declare
+  names shared with other cases.
+- A name declared in an unbraced case belongs (as in TS) to the whole switch scope. Referencing it
+  from another case would be an uninitialized variable (runtime ReferenceError) in TS, so it is a
+  build error (the message suggests wrapping in `{ }`).
+
+## Expressions
+
+- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`).
+- **Exponentiation `**` (constant expression only)**: only when **both operands are constant**,
+  like `2 ** 10`, it folds at compile time into 32-bit wrapping integer power (no VM instruction
+  added). **Runtime `**` is unsupported** (`x ** 2` is a compile error → use repeated multiplication
+  or a loop). Negative exponents are not allowed.
+- **Bitwise ops**: `& | ^ << >> >>>`. `>>` is arithmetic shift (sign-preserving), `>>>` is logical
+  shift (zero fill). The shift amount is masked with `& 31` (same as JS). For bit packing, flags,
+  fixed-point `>>8`, and so on.
+- Unary: `-x`, `+x` (identity), `!x` (logical not → 0/1), **`~x` (bitwise not)** (in 32-bit,
+  `~x === -x - 1`; desugars to `SUB(NEG(x), 1)` with no VM instruction added).
+- Comparisons: `== === != !== < <= > >=` (→ 0/1).
+- Logical: `&&` `||` (result is 0/1). **Short-circuits exactly as in TS**: if the left operand
+  decides the result, the right is not evaluated. `x != 0 && 100 / x > 2`, `i < N && board[i] == 0`,
+  and `ok && f()` behave as in TS (no division by zero, no out-of-range trap, no side effect of
+  `f()`).
+- **Ternary `?:`**: `a > b ? a : b`. **Only the chosen branch is evaluated**, so a branch may
+  contain a function call or a runtime-valued division (`x > 0 ? left() : right()`).
+- `&&` / `||` / `?:` desugar to branch-free integer ops when the skipped side is pure and cannot
+  trap, and to a jump kept inside the expression otherwise (when it includes a function call, a
+  runtime-valued `/` `%`, or an array read). Both add no VM instruction, and the observed behavior
+  matches TS.
+- Built-ins: `min(a, b)` `max(a, b)`, `abs(x)` `sign(x)` `clamp(x, lo, hi)`, `min3(a,b,c)`
+  `max3(a,b,c)`. All are **pure macros** that desugar into existing IR with no VM instruction or
+  call frame (`abs`→`max(x,-x)`, `sign`→`(x>0)-(x<0)`, `clamp`→`min(max(x,lo),hi)`,
+  `min3`→`min(min(a,b),c)`). `abs`/`sign`/`clamp` may evaluate an argument more than once, so a
+  **function call is not allowed** as an argument. `min`/`max`/`min3`/`max3` evaluate each argument
+  exactly once, so a function call is allowed. None can be redefined; all fold as constants.
+- User function call: `dmg(atk, def)` (a `void` function is not allowed inside an expression).
+- Array read: `board[i]` / `grid[r][c]`.
+- Integer literals (decimal, `0x` hex, `0b` binary, `0o` octal; `_` separators allowed),
+  **char literals `'A'`**, **enum members `E.M`**, parentheses, and const/state/local identifiers.
+- `++`/`--` are **not allowed in expressions** (statement only; `y = x++;` is an error).
+
+## Optional output channel (drawing built-ins)
+
+`clear` / `rect` / `number` are **one example of an optional structured output channel**, not the
+point of the language. They merely append commands to an output buffer the host interprets (via the
+VM's `EMIT` instruction), typically used for `<canvas>` rendering. The VM itself does not interpret
+the contents (see [bytecode.md](bytecode.md)). Bit-pattern values such as colors are passed as
+`0xRRGGBBAA` i32s. Logic that needs no output never calls them.
+
+## Unsupported (= build error)
+
+The **core value** of this subset is "everything i32, a custom-bytecode VM, obfuscation
+resilience." The following are not left out because you *can't accidentally write them* but are
+**intentionally unsupported because they are incompatible with that core** (ts2vault is not a
+general-purpose TS→Wasm compiler).
+
+**Values / types (unsupportable at the core)**: `string` (except 1-char char literals), `boolean`,
+floats, `object`, variable-length arrays, array/object literals, `null`/`undefined`, `any`/unions/
+`interface`/`type`/generics. Adding these would require a heap, type tags, and GC in the VM, and
+would put the protected constants into the wasm in plaintext, breaking obfuscation.
+
+**Execution model (unsupportable at the core)**: closures, higher-order functions, arrow functions
+`=>`, `class`/`this`/`new`, `async`/`await`/`Promise`, `try`/`catch`/`throw`, generators,
+destructuring, spread, optional chaining `?.`, `import`/`export` (except `tick`'s `export`).
+
+**Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
+`**`** (constant expression only; `x ** 2` is not allowed), `??` (nullish), the comma expression as
+a value (`x = (a, b)`; it is allowed in statement position and in `for` init/update), implicit
+fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
+re-declaration in the same block, an initializer on state (top-level `let`), a function with the
+return type omitted, calling an undefined function, default/variadic parameters, member access
+other than enum members (`a.b`), labeling anything other than a loop.
+
+## Error diagnostics
+
+Anything outside the subset throws a `CompileError` whose message carries the **line and column**
+and a **caret excerpt** of the offending line:
+
+```text
+ts2vault: only integer literals are allowed (no floats) (line 4:22)
+
+4 |   score = grade(answer, 0.5);
+                           ^
+```
+
+`CompileError` has `.line` / `.column` / `.reason` / `.frame`.
+
+## Full example (scoring logic)
+
+```ts
+let answer: i32;    // state slots (set/get from outside)
+let guess: i32;
+let score: i32;
+let attempts: i32;
+
+function grade(a: i32, g: i32): i32 {
+  // full marks on an exact match; lose points the farther off (floored at 0)
+  return a === g ? 100 : max(100 - abs(a - g), 0);
+}
+
+export function tick(): void {
+  score = grade(answer, guess);
+  attempts++;
+}
+```

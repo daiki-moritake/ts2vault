@@ -1,0 +1,112 @@
+# ts2vault
+
+A toolchain that seals client-side logic inside an **obfuscated custom-bytecode
+VM (WebAssembly)**, making it hard to reverse-engineer and hard to tamper with.
+
+Write the logic you want to protect in a subset of TypeScript (`.ts2`). At build
+time it compiles to a custom bytecode that is encrypted, polymorphized, and
+control-flow-flattened — and only the custom wasm VM can run it. No plaintext
+ever reaches the browser. In devtools you see only a `<canvas>` or minimal DOM
+and a meaningless array of numbers in linear memory.
+
+> **Not just for games.** The target is any client-side computation you want to
+> keep but not expose — license checks, anti-cheat, scoring logic, pricing rules,
+> and so on. Games (physics, collision, state transitions) are one representative
+> application, and a working demo ships with the repo.
+> → [docs/concepts.en.md](docs/concepts.en.md) (what it solves, use cases, limits)
+
+日本語: **[README.md](README.md)**
+
+## What you get
+
+- **Logic secrecy** — formulas, thresholds, branches, and answer keys appear as
+  plaintext neither in the bundle nor in decrypted linear memory (constants are
+  masked; instructions are decrypted only right before execution).
+- **Tamper detection** — a self-verifying digest is embedded in the module and
+  checked at load and during execution, rejecting patch attacks that decrypt and
+  rewrite instructions.
+- **Key rotation** — the decryption key can be rotated per session/build, so
+  analyzing one blob does not carry over to other sessions.
+- **A type-safe input language** — `.ts2` is a real TypeScript subset. Anything
+  outside the subset becomes a compile error with line/column and a caret, and
+  editor completion works.
+- **Works out of the box** — `@ts2vault/vite` even wires up serving the VM wasm.
+  Install with `npm i -D @ts2vault/vite`, no Rust build required.
+
+## Try it in 30 seconds
+
+This is an npm workspace. Run **`npm install` once at the root** and all packages
+are wired together.
+
+```bash
+npm install          # install all dependencies
+npm test             # build VM wasm → Rust → compiler/plugin/real-wasm E2E
+npm run demo         # the working demo (opens in a browser)
+```
+
+Write the logic you want to protect in `.ts2`. A top-level `let x: i32;` is a
+state slot; `tick()` is one step of execution:
+
+```ts
+// score.ts2 — an example scoring routine (don't expose it to the client)
+let answer: i32;   // state slot (settable/gettable from outside)
+let guess: i32;
+let score: i32;
+
+function grade(a: i32, g: i32): i32 {
+  return a === g ? 100 : max(100 - abs(a - g), 0);
+}
+
+export function tick(): void {
+  score = grade(answer, guess);
+}
+```
+
+At build time the TypeScript Compiler API validates the AST; anything outside the
+subset (floats, strings, undeclared variables, …) is a **build error**:
+
+```text
+ts2vault: only integer literals are allowed (no floats) (line 4:22)
+
+4 |   score = grade(answer, 0.5);
+                           ^
+```
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [concepts.en.md](docs/concepts.en.md) | What it solves, general use cases, limits, glossary |
+| [getting-started.en.md](docs/getting-started.en.md) | Install → minimal example → Vite wiring → framework integration |
+| [security.en.md](docs/security.en.md) | Layered obfuscation, tamper detection, key rotation, threat model |
+| [language.en.md](docs/language.en.md) | `.ts2` language reference (source of truth for allowed syntax) |
+| [bytecode.en.md](docs/bytecode.en.md) | Custom bytecode / VM specification |
+| [architecture.en.md](docs/architecture.en.md) | Internal structure (roles, pipeline, boundary) |
+| [ROADMAP.en.md](docs/ROADMAP.en.md) | Implementation history (milestones) |
+
+Japanese versions are the plain `*.md` files (e.g. [concepts.md](docs/concepts.md)).
+
+## Layout
+
+```text
+crates/ts2vault-vm/     custom-instruction-set VM (Rust → wasm32)
+packages/compiler/      TS subset → custom bytecode (polymorphism + encryption)
+packages/vite-plugin/   @ts2vault/vite — .ts2 → encrypted bytecode, auto-serves VM wasm
+packages/runtime/       wasm loading / linear-memory boundary / framework integration
+examples/demo-react/    Vite + React working demo (a game application of the toolchain)
+tools/                  in-house LLVM pass plugin + Docker (interpreter IR obfuscation)
+docs/                   documentation
+```
+
+## Status
+
+Production-grade (M1–M35 implemented: VM, layered obfuscation, tamper detection,
+key rotation, the `.ts2` language, CI with differential fuzzing, distribution,
+type definitions, DX). See [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+
+> Obfuscation raises the cost of static analysis; it does not make it impossible
+> (dynamic tracing is still possible). Threat model: [docs/security.en.md](docs/security.en.md).
+
+## License
+
+MIT
