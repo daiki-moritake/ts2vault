@@ -545,6 +545,59 @@ test("M32: MUL MBA substitution preserves i32 results (many layout seeds)", asyn
   }
 });
 
+test("M33: dummy-op weaving preserves results in the real VM (many layout seeds)", async () => {
+  // M33 weaves inert, net-zero snippets into the instruction stream at a
+  // seed-chosen subset of boundaries (compiler-only, v6 unchanged). Each
+  // snippet pushes its own operands, mangles them, and DROPs the result, so the
+  // operand stack is left exactly as found — the program's observable behavior
+  // must be identical to an unwoven build. We run a tick that mixes every op
+  // family (arithmetic, bitwise, compare/branch, array store, a call) across
+  // many layout seeds (each wiring up a different woven stream) and edge inputs,
+  // and compare the real wasm VM to a JS reference. Because weaving runs BEFORE
+  // the M28/M29/M30/M32 passes, this also exercises woven ops flowing through
+  // the full substitution/splitting pipeline.
+  const src = `
+    let a: i32; let b: i32; let out: i32; let mem: i32[4];
+    function mix(x: i32, y: i32): i32 {
+      return (x * y) + (x ^ y) - (x > y ? x : y);
+    }
+    export function tick(): void {
+      let t: i32 = mix(a, b);
+      if ((a & 1) == 0) { t = t + (a | b); } else { t = t - (a - b); }
+      mem[(a & 3)] = t;
+      out = mem[(a & 3)] + (b << 2) - (a >>> 1);
+    }
+  `;
+  const INT_MIN = -2147483648, INT_MAX = 2147483647;
+  const ref = (a, b) => {
+    const mix = (x, y) => (Math.imul(x, y) + (x ^ y) - (x > y ? x : y)) | 0;
+    let t = mix(a, b);
+    if ((a & 1) === 0) t = (t + (a | b)) | 0;
+    else t = (t - (a - b)) | 0;
+    const mem = [0, 0, 0, 0];
+    mem[a & 3] = t | 0;
+    return (mem[a & 3] + (b << 2) - (a >>> 1)) | 0;
+  };
+  const inputs = [
+    [0, 0], [1, 2], [-3, 7], [INT_MAX, 1], [INT_MIN, -1], [INT_MIN, INT_MIN],
+    [INT_MAX, INT_MAX], [46341, -46341], [123456, -654321], [-1, -1], [8, 3], [255, 256],
+  ];
+  for (const layoutSeed of [1, 2, 3, 5, 8, 13, 21, 34, 99, 1000, 65537, 0x9e3779b9]) {
+    const built = compile(src, { seed: 1, layoutSeed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex);
+    for (const [a, b] of inputs) {
+      m.set("a", a).set("b", b);
+      assert.equal(m.tick(), "ok", `layoutSeed=${layoutSeed} a=${a} b=${b}`);
+      assert.equal(
+        m.get("out") | 0,
+        ref(a, b),
+        `layoutSeed=${layoutSeed} a=${a} b=${b}: weaving must not change results`
+      );
+    }
+  }
+});
+
 test("M30: constant arithmetic-splitting preserves literal values (many layout seeds)", async () => {
   // M30 rewrites a seed-chosen subset of immediates into two addends + a
   // combining op (k == k1^k2 / k1+k2 / k1-k2). Whatever subset a given
@@ -2001,7 +2054,11 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
   // Body width (44) sized so chunk-1 overruns STEP_LIMIT while the default
   // dispatcher finishes, WITH M30 constant-splitting active (which inflates the
   // per-iteration instruction count — the i++/bound literals get split); the
-  // relationship this test checks is about the dispatcher cost, not M30.
+  // relationship this test checks is about the dispatcher cost, not M30. Weaving
+  // (M33) is pinned OFF here: it adds an orthogonal, seed-varying per-iteration
+  // cost that would make this tightly-tuned step-budget boundary flaky, and the
+  // invariant under test (chunk-1 overruns vs. default completes) is about the
+  // flattener, not the weave. M33's own correctness is covered elsewhere.
   const src = `
     let s: i32;
     export function tick(): void {
@@ -2011,7 +2068,7 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
     }
   `;
   const mk = async (opts) => {
-    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, ...opts });
+    const { module, seed, globalIndex } = compile(src, { seed: 1, layoutSeed: 1, flattenSeed: 5, weave: false, ...opts });
     const vm = await freshVm();
     return VaultModule.create(vm, module, seed, globalIndex);
   };

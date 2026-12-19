@@ -305,9 +305,11 @@ test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () =>
   let substituted = 0;
   let intact = 0;
   for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
-    const asm = new Assembler(1, layoutSeed);
-    // noSplit so M30 constant-splitting doesn't introduce extra combining ops
-    // that would confuse the single-BXOR assertion; this test is about M29 only.
+    // weave:false isolates M29 from M33 dummy-op weaving (which would inject
+    // extra ops into the stream); noSplit so M30 constant-splitting doesn't
+    // introduce extra combining ops that would confuse the single-BXOR
+    // assertion; this test is about M29 only.
+    const asm = new Assembler(1, layoutSeed, { weave: false });
     const plaintext = asm.assemble([
       { op: "PUSHI", i: 0x1234, noSplit: true },
       { op: "PUSHI", i: 0x5678, noSplit: true },
@@ -378,7 +380,10 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
   let substituted = 0;
   let intact = 0;
   for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
-    const asm = new Assembler(1, layoutSeed);
+    // weave:false isolates M32 from M33 dummy-op weaving (snippets emit
+    // NEG/MUL that would break the `ops.includes("NEG")` detection); noSplit
+    // keeps the two operands literal. This test is about M32 only.
+    const asm = new Assembler(1, layoutSeed, { weave: false });
     const plaintext = asm.assemble([
       { op: "PUSHI", i: 0x1234, noSplit: true },
       { op: "PUSHI", i: 0x5678, noSplit: true },
@@ -402,6 +407,123 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
   }
   assert.ok(substituted >= 10, `expected many seeds to substitute MUL, got ${substituted}/40`);
   assert.ok(intact >= 10, `expected many seeds to leave MUL intact, got ${intact}/40`);
+});
+
+test("M33: dummy-op weaving injects inert, net-zero snippets without changing the value", async () => {
+  // M33's assembler Pass -3 inserts, at a seed-chosen subset of instruction
+  // boundaries, short self-contained snippets that push their own operands,
+  // mangle them with non-trapping ops, and DROP the result — leaving the stack
+  // exactly as found. We assemble a one-constant stream whose "real" work is
+  // `STOREG g0 = K`, with and without weaving, and assert:
+  //   (a) weave:false yields NO extra ops beyond the real stream;
+  //   (b) weave:true (default) on most seeds grows the stream (snippets added);
+  //   (c) the value stored to g0 is STILL K on every seed (weave is net-zero);
+  //   (d) weaving is seed-deterministic (same seed -> identical module).
+  const { constMaskSeedFrom, constWord } = await import("../src/crypto.js");
+  const names = Object.keys(OP);
+  const slotName = (slot) => names.find((n) => OP[n] === slot);
+  const operandSize = {
+    PUSHI: 4, PUSHC: 2, LOADG: 2, STOREG: 2, LOADL: 2, STOREL: 2,
+    JMP: 2, JZ: 2, JNZ: 2, CALL: 4, EMIT: 1,
+  };
+  const decode = (plaintext, layoutSeed) => {
+    const { phys } = deriveLayout(layoutSeed);
+    const byteToSlot = new Map();
+    for (let slot = 0; slot < phys.length; slot++) byteToSlot.set(phys[slot], slot);
+    const numConsts = plaintext[8] | (plaintext[9] << 8);
+    const maskSeed = constMaskSeedFrom(layoutSeed);
+    const pool = [];
+    for (let i = 0; i < numConsts; i++) {
+      const off = 18 + i * 4;
+      const stored = (plaintext[off] | (plaintext[off + 1] << 8) |
+        (plaintext[off + 2] << 16) | (plaintext[off + 3] << 24)) >>> 0;
+      pool.push(((stored ^ constWord(maskSeed, i)) | 0));
+    }
+    let pc = 18 + numConsts * 4;
+    const stream = [];
+    while (pc < plaintext.length) {
+      const name = slotName(byteToSlot.get(plaintext[pc]));
+      const sz = operandSize[name] || 0;
+      let operand = null;
+      if (sz === 2) operand = plaintext[pc + 1] | (plaintext[pc + 2] << 8);
+      else if (sz === 4) operand = (plaintext[pc + 1] | (plaintext[pc + 2] << 8) |
+        (plaintext[pc + 3] << 16) | (plaintext[pc + 4] << 24)) | 0;
+      stream.push({ name, operand });
+      pc += 1 + sz;
+    }
+    return { stream, pool };
+  };
+  // A tiny i32 evaluator covering every op the weave snippets + split/subst can
+  // emit; returns the value stored to g0.
+  const evalStored = (stream, pool) => {
+    const st = [];
+    for (const { name, operand } of stream) {
+      switch (name) {
+        case "PUSHC": st.push(pool[operand] | 0); break;
+        case "PUSHI": st.push(operand | 0); break;
+        case "ADD": { const b = st.pop(), a = st.pop(); st.push((a + b) | 0); break; }
+        case "SUB": { const b = st.pop(), a = st.pop(); st.push((a - b) | 0); break; }
+        case "MUL": { const b = st.pop(), a = st.pop(); st.push(Math.imul(a, b)); break; }
+        case "BXOR": { const b = st.pop(), a = st.pop(); st.push((a ^ b) | 0); break; }
+        case "BAND": { const b = st.pop(), a = st.pop(); st.push((a & b) | 0); break; }
+        case "BOR": { const b = st.pop(), a = st.pop(); st.push((a | b) | 0); break; }
+        case "NEG": { const a = st.pop(); st.push((-a) | 0); break; }
+        case "DUP": st.push(st[st.length - 1] | 0); break;
+        case "DROP": st.pop(); break;
+        case "OVER": st.push(st[st.length - 2] | 0); break;
+        case "SWAP": { const n = st.length; const t = st[n - 1]; st[n - 1] = st[n - 2]; st[n - 2] = t; break; }
+        case "STOREG": return st.pop() | 0;
+        case "HALT": break;
+        default: break;
+      }
+    }
+    return undefined;
+  };
+
+  const K = 0x51514242 | 0;
+  const realStream = () => [
+    { op: "PUSHI", i: K, noSplit: true },
+    { op: "STOREG", g: 0 },
+    { op: "HALT" },
+  ];
+
+  let grew = 0;
+  for (let layoutSeed = 1; layoutSeed <= 60; layoutSeed++) {
+    const bare = new Assembler(1, layoutSeed, { weave: false }).assemble(realStream());
+    const woven = new Assembler(1, layoutSeed).assemble(realStream()); // weave default on
+
+    const { stream: bareStream } = decode(bare, layoutSeed);
+    const { stream: wStream, pool: wPool } = decode(woven, layoutSeed);
+
+    // (a) bare stream is exactly the three real instructions (PUSHI noSplit ->
+    //     interned to a single PUSHC, STOREG, HALT).
+    assert.deepEqual(
+      bareStream.map((s) => s.name),
+      ["PUSHC", "STOREG", "HALT"],
+      `seed ${layoutSeed}: weave:false must not add ops`,
+    );
+
+    // (c) the woven stream still stores exactly K (every snippet is net-zero).
+    assert.equal(evalStored(wStream, wPool), K, `seed ${layoutSeed}: weaving changed the stored value`);
+
+    // Each woven snippet ends by DROPping its result, so a woven stream has at
+    // least one DROP that the bare stream never has.
+    if (wStream.length > bareStream.length) {
+      grew++;
+      assert.ok(
+        wStream.some((s) => s.name === "DROP"),
+        `seed ${layoutSeed}: woven stream grew but has no DROP (snippet not inert?)`,
+      );
+    }
+
+    // (d) deterministic: re-assembling the same seed gives identical bytes.
+    const again = new Assembler(1, layoutSeed).assemble(realStream());
+    assert.deepEqual([...again], [...woven], `seed ${layoutSeed}: weaving is not seed-deterministic`);
+  }
+  // Weave fires at DEFAULT_WEAVE_RATE per boundary; on this short 3-instruction
+  // stream P(>=1 snippet) ~ 1-(15/16)^3 ~ 0.18, so a handful of 60 seeds grow.
+  // (Hot-loop cost is why the default rate is low; see DEFAULT_WEAVE_RATE.)
+  assert.ok(grew >= 3, `expected some seeds to weave in a snippet, got ${grew}/60`);
 });
 
 test("M30: a seed-chosen constant is split into two addends + a combining op", async () => {
@@ -479,7 +601,10 @@ test("M30: a seed-chosen constant is split into two addends + a combining op", a
   let split = 0;
   let unsplit = 0;
   for (let layoutSeed = 1; layoutSeed <= 60; layoutSeed++) {
-    const asm = new Assembler(1, layoutSeed);
+    // weave:false isolates M30 from M33 dummy-op weaving (snippets push their
+    // own constants, which would land in the pool and add PUSHCs, breaking the
+    // "only K's split produces pool entries" invariant). This test is M30 only.
+    const asm = new Assembler(1, layoutSeed, { weave: false });
     const plaintext = asm.assemble([
       { op: "PUSHI", i: K },
       { op: "STOREG", g: 0 },

@@ -7,6 +7,14 @@
 import { OP, MAGIC, VERSION, deriveLayout, digest } from "./opcodes.js";
 import { constMaskSeedFrom, maskConst } from "./crypto.js";
 
+// Default probability of weaving a dummy snippet before an instruction boundary
+// (M33). Low by default: enough to break the "every instruction is live"
+// assumption across the whole module without multiplying hot-loop step cost.
+// A snippet is ~4-6 ops, so at 1/16 a 20-op loop body gains ~1.25 snippets
+// (~7 ops) per iteration — noticeable but not a doubling. Tunable per build via
+// compile({ weaveRate }).
+export const DEFAULT_WEAVE_RATE = 1 / 16;
+
 /**
  * An instruction is one of:
  *   { op: "ADD" }                          — no operand
@@ -21,12 +29,25 @@ export class Assembler {
   /**
    * @param {number} numGlobals
    * @param {number} layoutSeed  per-build opcode permutation seed (u32)
+   * @param {{ weave?: boolean, weaveRate?: number }} [opts]
+   *   `weave` (default true): enable M33 dummy-op weaving. Disable it to
+   *   assemble a stream containing only its own instructions — used by unit
+   *   tests that assert on exact op windows or pool contents and so need each
+   *   obfuscation layer isolated. `weaveRate` (default DEFAULT_WEAVE_RATE) is the
+   *   probability of weaving a snippet before any one instruction boundary, in
+   *   (0, 1); a higher rate obfuscates more but costs more steps per tick,
+   *   multiplied inside hot loops.
    */
-  constructor(numGlobals, layoutSeed) {
+  constructor(numGlobals, layoutSeed, { weave = true, weaveRate = DEFAULT_WEAVE_RATE } = {}) {
     this.numGlobals = numGlobals >>> 0;
     this.layoutSeed = layoutSeed >>> 0;
     this.layout = deriveLayout(this.layoutSeed);
     this.consts = []; // interned i32 values
+    this.weaveEnabled = weave !== false;
+    if (!(weaveRate > 0 && weaveRate < 1)) {
+      throw new Error(`weaveRate must be in (0, 1), got ${weaveRate}`);
+    }
+    this.weaveRate = weaveRate;
   }
 
   /** Physical byte for a logical op name ("ADD", "PUSHI", ...). */
@@ -51,6 +72,56 @@ export class Assembler {
 
   /** Assemble instructions into a plaintext Uint8Array module. */
   assemble(instrs) {
+    // --- Pass -3: dummy-op weaving (M33) ---
+    // Insert, at a seed-chosen subset of instruction boundaries, a short
+    // sequence of real opcodes that computes nothing the program uses: it
+    // pushes its own operands, mangles them, and DROPs the result, leaving the
+    // operand stack EXACTLY as it found it (net zero). Because the snippet
+    // touches only values it pushed itself — never anything already on the
+    // stack — it is safe at every boundary regardless of the surrounding stack
+    // depth or contents, including right after a label (a jump landing there
+    // runs the harmless snippet, then the real instruction). It uses no
+    // DIV/MOD (so it can never trap) and grows the stack only transiently by a
+    // few slots, well clear of STACK_CAP.
+    //
+    // Purpose: thicken the instruction stream with plausible-looking but inert
+    // computation so a disassembly no longer reads as tight, all-live code —
+    // an analyst must prove each woven run dead (its result is DROPped and
+    // feeds nothing) rather than trust that every instruction matters. This
+    // runs FIRST, before the data/op-substitution passes below, so the dummy
+    // operands get interned+masked (M27) and split (M30), and the dummy
+    // arithmetic itself gets MBA-substituted (M28/M29/M32) — the filler is
+    // therefore obfuscated like real code and does not stand out as a fixed
+    // template. Seeded by layout_seed (distinct avalanche via weaveRng) so it
+    // varies per build and stays reproducible. Each snippet is a self-contained
+    // net-zero sequence (verified exact and trap-free over i32 edge inputs); it
+    // never spans a label, so label offsets stay well-defined.
+    //
+    // We deliberately do NOT entangle the existing top-of-stack value (an
+    // "x -> x+k-k" identity would be harder to prove dead) because the
+    // assembler does not model stack depth, so an identity-on-top could
+    // underflow at a boundary where the stack is empty. Net-zero snippets carry
+    // no such precondition. (Top-value entanglement is a future candidate,
+    // gated on a stack-depth model.)
+    if (this.weaveEnabled) {
+      const r = weaveRng(this.layoutSeed);
+      // Uniform in [0, 1) from the 32-bit PRNG, compared against weaveRate.
+      const chance = () => (r() >>> 0) / 0x100000000 < this.weaveRate;
+      const out = [];
+      for (const ins of instrs) {
+        // Weave before a real instruction (never between a label and nothing;
+        // a `{label}`-only entry just passes through and we may weave before it
+        // too — the snippet then precedes the label's target instruction, which
+        // is still correct since it is stack-neutral and the label resolves to
+        // the snippet's first byte, i.e. the jump runs the inert snippet first).
+        if (!ins.noWeave && chance()) {
+          for (const d of dummySnippet(r)) out.push(d);
+        }
+        out.push(ins);
+      }
+      instrs = out;
+    }
+
     // --- Pass -2: constant arithmetic-splitting (M30) ---
     // Even after M27 interns every immediate into the masked constant pool, a
     // value that survives to the pool is still ONE recoverable i32 once the
@@ -386,4 +457,84 @@ function splitRng(layoutSeed) {
     s = (s ^ (s << 5)) >>> 0;
     return s >>> 0;
   };
+}
+
+// Seeded PRNG for dummy-op weaving (M33). A distinct avalanche of the layout
+// seed again, so weave placement/operands are independent of the split and
+// op-substitution streams. xorshift32, local to the assembler.
+function weaveRng(layoutSeed) {
+  let s = ((layoutSeed >>> 0) ^ 0x27d4eb2f) >>> 0;
+  s = (s ^ (s >>> 16)) >>> 0;
+  s = (Math.imul(s, 0xc2b2ae35) >>> 0);
+  s = (s | 1) >>> 0; // never 0 (xorshift fixed point)
+  return () => {
+    s = (s ^ (s << 13)) >>> 0;
+    s = (s ^ (s >>> 17)) >>> 0;
+    s = (s ^ (s << 5)) >>> 0;
+    return s >>> 0;
+  };
+}
+
+// One self-contained, net-zero, trap-free dummy snippet (M33). Each pushes only
+// values it creates, mangles them with non-trapping ops, and DROPs the result,
+// so the operand stack is left EXACTLY as found and nothing below is touched.
+// No DIV/MOD (never traps); transient depth grows by at most ~3 slots. Verified
+// exact and stack-neutral over i32 edge inputs for arbitrary below-stack
+// contents. The ops/operands here are plain instructions, so the later passes
+// (M30 split, M28/M29/M32 substitution, M27 interning/masking) obfuscate them
+// like real code — the filler does not read as a fixed template.
+//
+// Every operand is tagged so the weave snippet is self-descriptive to a reader,
+// but NOT noWeave/noSplit/noSubst: we WANT the later passes to transform these.
+function dummySnippet(r) {
+  const i32 = () => r() | 0;
+  switch (r() % 6) {
+    case 0: // a ; b ; ADD ; DROP
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "PUSHI", i: i32() },
+        { op: "ADD" },
+        { op: "DROP" },
+      ];
+    case 1: // a ; DUP ; MUL ; DROP   (a*a)
+      return [
+        { op: "PUSHI", i: (r() % 4096) | 0 },
+        { op: "DUP" },
+        { op: "MUL" },
+        { op: "DROP" },
+      ];
+    case 2: // a ; b ; BXOR ; c ; BOR ; DROP
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "PUSHI", i: i32() },
+        { op: "BXOR" },
+        { op: "PUSHI", i: i32() },
+        { op: "BOR" },
+        { op: "DROP" },
+      ];
+    case 3: // a ; NEG ; NEG ; DROP
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "NEG" },
+        { op: "NEG" },
+        { op: "DROP" },
+      ];
+    case 4: // a ; b ; SWAP ; SUB ; DROP
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "PUSHI", i: i32() },
+        { op: "SWAP" },
+        { op: "SUB" },
+        { op: "DROP" },
+      ];
+    default: // a ; b ; OVER ; BAND ; DROP ; DROP   (OVER then drain both extras)
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "PUSHI", i: i32() },
+        { op: "OVER" },
+        { op: "BAND" },
+        { op: "DROP" },
+        { op: "DROP" },
+      ];
+  }
 }
