@@ -51,6 +51,7 @@
 import ts from "typescript";
 import { DRAW } from "./opcodes.js";
 import { mayTrapOrEffect } from "./codegen.js";
+import { foldI32Bin, foldI32Unary } from "./i32.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }.
 const DRAW_FNS = {
@@ -1942,43 +1943,18 @@ function foldIr(node) {
   if (node.kind === "num") return node.v | 0;
   if (node.kind === "neg") {
     const v = foldIr(node.expr);
-    return v === undefined ? undefined : -v | 0;
+    return v === undefined ? undefined : foldI32Unary("NEG", v);
   }
   if (node.kind !== "binop") return undefined;
   const a = foldIr(node.left);
   if (a === undefined) return undefined;
   const b = foldIr(node.right);
   if (b === undefined) return undefined;
-  switch (node.op) {
-    case "ADD":
-      return (a + b) | 0;
-    case "SUB":
-      return (a - b) | 0;
-    case "MUL":
-      return Math.imul(a, b);
-    case "DIV":
-      return b === 0 ? undefined : (a / b) | 0;
-    case "MOD":
-      return b === 0 ? undefined : a % b | 0;
-    case "MIN":
-      return Math.min(a, b);
-    case "MAX":
-      return Math.max(a, b);
-    case "BAND":
-      return a & b;
-    case "BOR":
-      return a | b;
-    case "BXOR":
-      return a ^ b;
-    case "SHL":
-      return a << (b & 31);
-    case "SHR":
-      return a >> (b & 31);
-    case "USHR":
-      return (a >>> (b & 31)) | 0;
-    default:
-      return undefined;
-  }
+  // Shared i32 arithmetic (exact VM semantics). A div/mod by a constant zero is
+  // left to run and trap (DIV_BY_ZERO), and any op this evaluator doesn't fold
+  // returns undefined — both map to "not a constant" here.
+  const v = foldI32Bin(node.op, a, b);
+  return typeof v === "number" ? v : undefined;
 }
 
 // Does an IR expression contain a user-function CALL anywhere? Used to reject a

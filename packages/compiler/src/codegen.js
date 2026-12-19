@@ -4,6 +4,8 @@
 // assembler's Pass 0 (M27) then interns every surviving PUSHI into the masked
 // constant pool as PUSHC, so no plaintext immediate reaches the shipped module.
 
+import { foldI32Bin, foldI32Unary } from "./i32.js";
+
 const INT_MIN = -2147483648;
 
 // Unique labels for control flow *inside* one expression (short-circuit &&/||,
@@ -416,61 +418,37 @@ const PEEPHOLE_FOLDABLE = new Set([
 // no-op and can be dropped.
 const PEEPHOLE_BOOL = new Set(["EQ", "NE", "LT", "LE", "GT", "GE", "NOT"]);
 
-// Fold `a OP b` with the VM's exact i32 semantics (vm.rs binop handlers). All
-// results wrap to i32. Returns null when the op must NOT be folded (DIV/MOD by
-// zero: the VM traps, so leaving the instructions preserves that trap).
+// Fold `a OP b` with the VM's exact i32 semantics. Arithmetic/bitwise ops go
+// through the shared i32 evaluator (foldI32Bin); the comparisons (whose result
+// is a 0/1 the IR evaluator never folds) stay here. Returns null when the op
+// must NOT be folded — DIV/MOD by zero (the VM traps, so leaving the
+// instructions preserves that trap), or an op the peephole doesn't fold.
 function foldBinConst(op, a, b) {
-  a |= 0;
-  b |= 0;
   switch (op) {
-    case "ADD":
-      return (a + b) | 0;
-    case "SUB":
-      return (a - b) | 0;
-    case "MUL":
-      return Math.imul(a, b); // exact 32-bit wrapping multiply
-    case "MIN":
-      return a < b ? a : b;
-    case "MAX":
-      return a > b ? a : b;
     case "EQ":
-      return a === b ? 1 : 0;
+      return (a | 0) === (b | 0) ? 1 : 0;
     case "NE":
-      return a !== b ? 1 : 0;
+      return (a | 0) !== (b | 0) ? 1 : 0;
     case "LT":
-      return a < b ? 1 : 0;
+      return (a | 0) < (b | 0) ? 1 : 0;
     case "LE":
-      return a <= b ? 1 : 0;
+      return (a | 0) <= (b | 0) ? 1 : 0;
     case "GT":
-      return a > b ? 1 : 0;
+      return (a | 0) > (b | 0) ? 1 : 0;
     case "GE":
-      return a >= b ? 1 : 0;
-    case "BAND":
-      return (a & b) | 0;
-    case "BOR":
-      return a | b | 0;
-    case "BXOR":
-      return (a ^ b) | 0;
-    case "SHL":
-      return (a << (b & 31)) | 0;
-    case "SHR":
-      return (a >> (b & 31)) | 0; // arithmetic (sign-preserving)
-    case "USHR":
-      return (a >>> (b & 31)) | 0; // logical (zero-fill)
-    case "DIV":
-      return b === 0 ? null : (a / b) | 0; // trunc toward zero; INT_MIN/-1 -> INT_MIN
-    case "MOD":
-      return b === 0 ? null : a % b | 0; // INT_MIN%-1 -> 0
-    default:
-      return null;
+      return (a | 0) >= (b | 0) ? 1 : 0;
+    default: {
+      const v = foldI32Bin(op, a, b);
+      // DIV_BY_ZERO and "unhandled op" both become null (don't fold).
+      return typeof v === "number" ? v : null;
+    }
   }
 }
 
 function foldUnaryConst(op, a) {
-  a |= 0;
-  if (op === "NEG") return -a | 0; // -INT_MIN wraps to INT_MIN
-  if (op === "NOT") return a === 0 ? 1 : 0;
-  return null;
+  if (op === "NOT") return (a | 0) === 0 ? 1 : 0;
+  const v = foldI32Unary(op, a);
+  return v === undefined ? null : v;
 }
 
 // Is `x OP k == x` (a right-operand identity)? Lets `v + 0`, `v * 1`, `v | 0`,
