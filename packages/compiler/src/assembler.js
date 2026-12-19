@@ -72,249 +72,20 @@ export class Assembler {
 
   /** Assemble instructions into a plaintext Uint8Array module. */
   assemble(instrs) {
-    // --- Pass -3: dummy-op weaving (M33) ---
-    // Insert, at a seed-chosen subset of instruction boundaries, a short
-    // sequence of real opcodes that computes nothing the program uses: it
-    // pushes its own operands, mangles them, and DROPs the result, leaving the
-    // operand stack EXACTLY as it found it (net zero). Because the snippet
-    // touches only values it pushed itself — never anything already on the
-    // stack — it is safe at every boundary regardless of the surrounding stack
-    // depth or contents, including right after a label (a jump landing there
-    // runs the harmless snippet, then the real instruction). It uses no
-    // DIV/MOD (so it can never trap) and grows the stack only transiently by a
-    // few slots, well clear of STACK_CAP.
-    //
-    // Purpose: thicken the instruction stream with plausible-looking but inert
-    // computation so a disassembly no longer reads as tight, all-live code —
-    // an analyst must prove each woven run dead (its result is DROPped and
-    // feeds nothing) rather than trust that every instruction matters. This
-    // runs FIRST, before the data/op-substitution passes below, so the dummy
-    // operands get interned+masked (M27) and split (M30), and the dummy
-    // arithmetic itself gets MBA-substituted (M28/M29/M32) — the filler is
-    // therefore obfuscated like real code and does not stand out as a fixed
-    // template. Seeded by layout_seed (distinct avalanche via weaveRng) so it
-    // varies per build and stays reproducible. Each snippet is a self-contained
-    // net-zero sequence (verified exact and trap-free over i32 edge inputs); it
-    // never spans a label, so label offsets stay well-defined.
-    //
-    // We deliberately do NOT entangle the existing top-of-stack value (an
-    // "x -> x+k-k" identity would be harder to prove dead) because the
-    // assembler does not model stack depth, so an identity-on-top could
-    // underflow at a boundary where the stack is empty. Net-zero snippets carry
-    // no such precondition. (Top-value entanglement is a future candidate,
-    // gated on a stack-depth model.)
-    if (this.weaveEnabled) {
-      const r = weaveRng(this.layoutSeed);
-      // Uniform in [0, 1) from the 32-bit PRNG, compared against weaveRate.
-      const chance = () => (r() >>> 0) / 0x100000000 < this.weaveRate;
-      const out = [];
-      for (const ins of instrs) {
-        // Weave before a real instruction (never between a label and nothing;
-        // a `{label}`-only entry just passes through and we may weave before it
-        // too — the snippet then precedes the label's target instruction, which
-        // is still correct since it is stack-neutral and the label resolves to
-        // the snippet's first byte, i.e. the jump runs the inert snippet first).
-        if (!ins.noWeave && chance()) {
-          for (const d of dummySnippet(r)) out.push(d);
-        }
-        out.push(ins);
-      }
-      instrs = out;
-    }
-
-    // --- Pass -2: constant arithmetic-splitting (M30) ---
-    // Even after M27 interns every immediate into the masked constant pool, a
-    // value that survives to the pool is still ONE recoverable i32 once the
-    // at-rest + pool masks are peeled. This pass makes a seed-chosen subset of
-    // immediates computed at runtime instead of stored: rewrite `PUSHI k` into
-    // two addends plus a combining op, so neither the code nor the pool holds
-    // `k` verbatim — only `k1` and `k2`, which carry no obvious meaning.
-    //     k == k1 ^ k2   ->  PUSHI k1 ; PUSHI k2 ; BXOR
-    //     k == k1 + k2   ->  PUSHI k1 ; PUSHI k2 ; ADD    (wrapping)
-    //     k == k1 - k2   ->  PUSHI k1 ; PUSHI k2 ; SUB    (wrapping)
-    // Each is i32-exact and stack-neutral (two pushes consumed by one binary op,
-    // leaving one value), so it composes with flattening/decoys. It runs BEFORE
-    // the M28/M29 op-substitution pass, so the combining op it emits (and the
-    // split addends) then flow through that pass too (a split ADD may become
-    // NEG;SUB, etc.) for extra layering — all still value-preserving. The two
-    // `PUSHI k1`/`PUSHI k2` are interned by Pass 0 like any other immediate, so
-    // the pool holds k1,k2 rather than k. k1 is drawn from splitRng; we reject
-    // degenerate draws that would leave k itself exposed (k2==k or an addend==k).
-    // `noSplit` opts an instruction out (e.g. if a later pass needs the literal).
-    {
-      const r = splitRng(this.layoutSeed);
-      const out = [];
-      for (const ins of instrs) {
-        if (ins.op === "PUSHI" && !ins.noSplit && (r() & 1) === 0) {
-          const k = ins.i | 0;
-          const variant = r() % 3;
-          // pick k1 avoiding a draw that leaves k plainly visible
-          let k1 = 0;
-          let k2 = 0;
-          let ok = false;
-          for (let tries = 0; tries < 4 && !ok; tries++) {
-            k1 = r() | 0;
-            if (variant === 0) k2 = (k ^ k1) | 0; // k = k1 ^ k2
-            else if (variant === 1) k2 = (k - k1) | 0; // k = k1 + k2
-            else k2 = (k1 - k) | 0; // k = k1 - k2
-            // reject if either addend, or the derived one, equals k verbatim
-            ok = k1 !== k && k2 !== k;
-          }
-          if (!ok) {
-            out.push(ins); // couldn't find a clean split; leave it
-            continue;
-          }
-          out.push({ op: "PUSHI", i: k1, noSplit: true });
-          out.push({ op: "PUSHI", i: k2, noSplit: true });
-          out.push({ op: variant === 0 ? "BXOR" : variant === 1 ? "ADD" : "SUB" });
-        } else {
-          out.push(ins);
-        }
-      }
-      instrs = out;
-    }
-
-    // --- Pass -1: instruction substitution / MBA (M28, M29) ---
-    // Obscure WHICH operation runs. Each rewrite is value-identical for every
-    // i32 under the VM's wrapping arithmetic, stack-neutral (consumes exactly the
-    // op's operands, leaves exactly its one result), and purely POSITIONAL (the
-    // operands are already on the stack where codegen left them), so it composes
-    // with flattening/decoys and the PUSHI->PUSHC interning below, and stays
-    // value-preserving even on dispatcher/decoy arithmetic. Seeded by layout_seed
-    // so it varies per build and stays reproducible. A `noSubst` marker opts an
-    // instruction out.
-    //
-    // M28 — add/subtract via operand negation (the opcode no longer reveals
-    // add-vs-subtract):
-    //     a + b  ==  a - (-b)   ->  NEG ; SUB
-    //     a - b  ==  a + (-b)   ->  NEG ; ADD
-    //   (NEG negates the top operand `b` in place.)
-    //
-    // M29 — xor via a mixed boolean-arithmetic identity, using the new OVER/SWAP
-    // stack shuffles so each operand is referenced more than once with no temp
-    // slot (the reason v6 added OVER/SWAP):
-    //     a ^ b  ==  (a + b) - 2*(a & b)
-    //   emitted, with `a b` on the stack, as:
-    //     OVER OVER  -> a b a b
-    //     SWAP       -> a b b a
-    //     BAND       -> a b (a&b)
-    //     DUP        -> a b (a&b) (a&b)
-    //     ADD        -> a b 2*(a&b)
-    //     SUB        -> a (b - 2*(a&b))
-    //     ADD        -> (a + b - 2*(a&b))  == a ^ b
-    //   Exact for every i32 (BAND is bitwise; the adds/subs wrap like the VM).
-    //
-    // M32 — multiply via sign cancellation. A general `a*b` has no cheap
-    // MUL-free MBA (a mul-free exact rewrite needs bit-level decomposition — a
-    // bounded DFS over {ADD,SUB,NEG,BAND,BOR,BXOR,DUP,OVER,SWAP} finds none at
-    // reasonable depth), so instead we keep one MUL but negate operands so the
-    // opcode and its surroundings no longer read as a plain multiply; an analyst
-    // must prove the signs cancel. Both forms exact for every i32 (imul wraps,
-    // and -INT_MIN == INT_MIN wraps consistently, so (-a)*(-b) == a*b even
-    // there). Variant picked per occurrence from the same seed stream:
-    //     v0  a*b == (-a) * (-b)   ->  NEG SWAP NEG MUL
-    //       a b -> NEG a (-b) -> SWAP (-b) a -> NEG (-b) (-a) -> MUL (-a)*(-b)
-    //     v1  a*b == -( a * (-b) ) ->  NEG MUL NEG
-    //       a b -> NEG a (-b) -> MUL a*(-b) -> NEG -(a*(-b))
-    //
-    // M34 — divide/modulo via sign manipulation and the division definition.
-    // Like multiply, division has no cheap DIV-free MBA, and every rewrite must
-    // preserve BOTH the exact truncated-division result (incl. the INT_MIN/-1
-    // wrapping edge) AND the b==0 trap (DivByZero) at the same point. The VM's
-    // DIV is truncating (toward zero) and MOD's remainder takes the dividend's
-    // sign; both trap when the divisor is 0. The rewrites keep one DIV/MOD and
-    // hide its form — each verified exact + trap-preserving over a dense i32 grid:
-    //     DIV v0  a/b == a / (-(-b))   ->  NEG NEG DIV   (divisor double-negate)
-    //     DIV v1  a/b wrapped behind a trap-faithful MOD recombination:
-    //             DUP DUP DUP SWAP MOD MUL SUB DIV  (no bare DIV appears; MOD
-    //             forces the same b==0 trap before the DIV, and its result is
-    //             arithmetically absorbed so the value stays a/b)
-    //     MOD v0  a%b == a % (-b)      ->  NEG MOD   (remainder is divisor-sign
-    //             independent under truncated division)
-    //     MOD v1  a%b == a - (a/b)*b   ->  OVER OVER DIV MUL SUB   (the division
-    //             definition — ELIMINATES the MOD opcode; stream reads DIV;MUL;SUB;
-    //             the inner DIV traps iff b==0 exactly as the MOD would)
-    {
-      const r = substRng(this.layoutSeed);
-      const out = [];
-      for (const ins of instrs) {
-        if ((ins.op === "ADD" || ins.op === "SUB") && !ins.noSubst && (r() & 1) === 0) {
-          out.push({ op: "NEG" });
-          out.push({ op: ins.op === "ADD" ? "SUB" : "ADD" });
-        } else if (ins.op === "BXOR" && !ins.noSubst && (r() & 1) === 0) {
-          out.push({ op: "OVER" });
-          out.push({ op: "OVER" });
-          out.push({ op: "SWAP" });
-          out.push({ op: "BAND" });
-          out.push({ op: "DUP" });
-          out.push({ op: "ADD" });
-          out.push({ op: "SUB" });
-          out.push({ op: "ADD" });
-        } else if (ins.op === "MUL" && !ins.noSubst && (r() & 1) === 0) {
-          if ((r() & 1) === 0) {
-            // v0: (-a)*(-b)
-            out.push({ op: "NEG" });
-            out.push({ op: "SWAP" });
-            out.push({ op: "NEG" });
-            out.push({ op: "MUL" });
-          } else {
-            // v1: -(a*(-b))
-            out.push({ op: "NEG" });
-            out.push({ op: "MUL" });
-            out.push({ op: "NEG" });
-          }
-        } else if (ins.op === "DIV" && !ins.noSubst && (r() & 1) === 0) {
-          if ((r() & 1) === 0) {
-            // v0: a/b == a / (-(-b))  -> NEG NEG DIV. Negating the divisor twice
-            // is the i32 identity (-(-b)==b, wrapping consistently even at
-            // INT_MIN), so the result and the b==0 trap are preserved exactly;
-            // an analyst must prove the two NEGs cancel.
-            out.push({ op: "NEG" });
-            out.push({ op: "NEG" });
-            out.push({ op: "DIV" });
-          } else {
-            // v1: wrap the division so a bare DIV no longer appears, and force
-            // the b==0 trap through a MOD first (same trap, same point):
-            //   DUP DUP DUP SWAP MOD MUL SUB DIV
-            //   [a b] -> ... -> computes b%b(=0)*b(=0), a-0=a, then a/b, so the
-            //   value is exactly a/b and the MOD traps iff b==0 before the DIV.
-            //   The MOD/MUL/SUB read as a remainder recombination around the DIV.
-            out.push({ op: "DUP" });
-            out.push({ op: "DUP" });
-            out.push({ op: "DUP" });
-            out.push({ op: "SWAP" });
-            out.push({ op: "MOD" });
-            out.push({ op: "MUL" });
-            out.push({ op: "SUB" });
-            out.push({ op: "DIV" });
-          }
-        } else if (ins.op === "MOD" && !ins.noSubst && (r() & 1) === 0) {
-          if ((r() & 1) === 0) {
-            // v0: a%b == a%(-b) -> NEG MOD. The truncated remainder's value is
-            // independent of the divisor's sign, and -b is zero iff b is, so the
-            // result and the b==0 trap are preserved exactly.
-            out.push({ op: "NEG" });
-            out.push({ op: "MOD" });
-          } else {
-            // v1: a%b == a - (a/b)*b -> OVER OVER DIV MUL SUB. This ELIMINATES the
-            // MOD opcode (the division definition for truncated division), so the
-            // stream reads as DIV;MUL;SUB with no remainder op at all. The inner
-            // DIV traps iff b==0, exactly as the original MOD would. Exact for
-            // every i32 incl INT_MIN/-1 (DIV/MUL/SUB all wrap like the VM).
-            //   [a b] -> OVER OVER [a b a b] -> DIV [a b (a/b)] -> MUL [a (a/b)*b]
-            //         -> SUB [a - (a/b)*b] == a % b
-            out.push({ op: "OVER" });
-            out.push({ op: "OVER" });
-            out.push({ op: "DIV" });
-            out.push({ op: "MUL" });
-            out.push({ op: "SUB" });
-          }
-        } else {
-          out.push(ins);
-        }
-      }
-      instrs = out;
-    }
+    // Obfuscation passes run in a fixed order; each is value-/stack-preserving
+    // and threads the instruction list. Their full rationale lives on the method
+    // definitions below.
+    //   Pass -3  dummy-op weaving (M33)                 — #weavePass
+    //   Pass -2  constant arithmetic-splitting (M30)    — #splitConstPass
+    //   Pass -1  instruction substitution / MBA         — #substPass
+    //            (M28 add/sub, M29 xor, M32 mul, M34 div/mod)
+    // Order matters: weaving runs first so its filler flows through the split
+    // and substitution passes like real code; splitting runs before substitution
+    // so the combining op it emits is itself substituted. Interning (Pass 0)
+    // then rewrites every surviving PUSHI into a masked PUSHC.
+    if (this.weaveEnabled) instrs = this.#weavePass(instrs);
+    instrs = this.#splitConstPass(instrs);
+    instrs = this.#substPass(instrs);
 
     // --- Pass 0: intern immediates into the (masked) constant pool (M27) ---
     // Every PUSHI immediate is a plaintext i32 sitting in the code region, so
@@ -459,6 +230,202 @@ export class Assembler {
     out.push(...body);
 
     return new Uint8Array(out);
+  }
+
+  // --- Pass -3: dummy-op weaving (M33) ---
+  // Insert, at a seed-chosen subset of instruction boundaries, a short sequence
+  // of real opcodes that computes nothing the program uses: it pushes its own
+  // operands, mangles them, and DROPs the result, leaving the operand stack
+  // EXACTLY as it found it (net zero). Because the snippet touches only values
+  // it pushed itself — never anything already on the stack — it is safe at every
+  // boundary regardless of surrounding stack depth, including right after a
+  // label (a jump landing there runs the harmless snippet, then the real
+  // instruction). It uses no DIV/MOD (so it can never trap) and grows the stack
+  // only transiently by a few slots, well clear of STACK_CAP.
+  //
+  // Runs FIRST, before the data/op-substitution passes, so the dummy operands
+  // get interned+masked (M27) and split (M30), and the dummy arithmetic itself
+  // gets MBA-substituted (M28/M29/M32) — the filler is therefore obfuscated like
+  // real code and does not stand out as a fixed template. Seeded by layout_seed
+  // (distinct avalanche via weaveRng) so it varies per build and stays
+  // reproducible. Each snippet is a self-contained net-zero sequence (verified
+  // exact and trap-free over i32 edge inputs); it never spans a label, so label
+  // offsets stay well-defined.
+  //
+  // We deliberately do NOT entangle the existing top-of-stack value (an
+  // "x -> x+k-k" identity would be harder to prove dead) because the assembler
+  // does not model stack depth, so an identity-on-top could underflow at a
+  // boundary where the stack is empty. Net-zero snippets carry no such
+  // precondition. (Top-value entanglement is a future candidate, gated on a
+  // stack-depth model.)
+  #weavePass(instrs) {
+    const r = weaveRng(this.layoutSeed);
+    // Uniform in [0, 1) from the 32-bit PRNG, compared against weaveRate.
+    const chance = () => (r() >>> 0) / 0x100000000 < this.weaveRate;
+    const out = [];
+    for (const ins of instrs) {
+      // Weave before a real instruction (never between a label and nothing;
+      // a `{label}`-only entry just passes through and we may weave before it
+      // too — the snippet then precedes the label's target instruction, which
+      // is still correct since it is stack-neutral and the label resolves to
+      // the snippet's first byte, i.e. the jump runs the inert snippet first).
+      if (!ins.noWeave && chance()) {
+        for (const d of dummySnippet(r)) out.push(d);
+      }
+      out.push(ins);
+    }
+    return out;
+  }
+
+  // --- Pass -2: constant arithmetic-splitting (M30) ---
+  // Even after M27 interns every immediate into the masked constant pool, a
+  // value that survives to the pool is still ONE recoverable i32 once the
+  // at-rest + pool masks are peeled. This pass makes a seed-chosen subset of
+  // immediates computed at runtime instead of stored: rewrite `PUSHI k` into two
+  // addends plus a combining op, so neither the code nor the pool holds `k`
+  // verbatim — only `k1` and `k2`, which carry no obvious meaning.
+  //     k == k1 ^ k2   ->  PUSHI k1 ; PUSHI k2 ; BXOR
+  //     k == k1 + k2   ->  PUSHI k1 ; PUSHI k2 ; ADD    (wrapping)
+  //     k == k1 - k2   ->  PUSHI k1 ; PUSHI k2 ; SUB    (wrapping)
+  // Each is i32-exact and stack-neutral (two pushes consumed by one binary op,
+  // leaving one value), so it composes with flattening/decoys. It runs BEFORE
+  // the M28/M29 op-substitution pass, so the combining op it emits (and the
+  // split addends) then flow through that pass too (a split ADD may become
+  // NEG;SUB, etc.) for extra layering — all still value-preserving. The two
+  // `PUSHI k1`/`PUSHI k2` are interned by Pass 0 like any other immediate, so
+  // the pool holds k1,k2 rather than k. k1 is drawn from splitRng; we reject
+  // degenerate draws that would leave k itself exposed (k2==k or an addend==k).
+  // `noSplit` opts an instruction out (e.g. if a later pass needs the literal).
+  #splitConstPass(instrs) {
+    const r = splitRng(this.layoutSeed);
+    const out = [];
+    for (const ins of instrs) {
+      if (ins.op === "PUSHI" && !ins.noSplit && (r() & 1) === 0) {
+        const k = ins.i | 0;
+        const variant = r() % 3;
+        // pick k1 avoiding a draw that leaves k plainly visible
+        let k1 = 0;
+        let k2 = 0;
+        let ok = false;
+        for (let tries = 0; tries < 4 && !ok; tries++) {
+          k1 = r() | 0;
+          if (variant === 0) k2 = (k ^ k1) | 0; // k = k1 ^ k2
+          else if (variant === 1) k2 = (k - k1) | 0; // k = k1 + k2
+          else k2 = (k1 - k) | 0; // k = k1 - k2
+          // reject if either addend, or the derived one, equals k verbatim
+          ok = k1 !== k && k2 !== k;
+        }
+        if (!ok) {
+          out.push(ins); // couldn't find a clean split; leave it
+          continue;
+        }
+        out.push({ op: "PUSHI", i: k1, noSplit: true });
+        out.push({ op: "PUSHI", i: k2, noSplit: true });
+        out.push({ op: variant === 0 ? "BXOR" : variant === 1 ? "ADD" : "SUB" });
+      } else {
+        out.push(ins);
+      }
+    }
+    return out;
+  }
+
+  // --- Pass -1: instruction substitution / MBA (M28, M29, M32, M34) ---
+  // Obscure WHICH operation runs. Each rewrite is value-identical for every i32
+  // under the VM's wrapping arithmetic, stack-neutral (consumes exactly the op's
+  // operands, leaves exactly its one result), and purely POSITIONAL (the
+  // operands are already on the stack where codegen left them), so it composes
+  // with flattening/decoys and the PUSHI->PUSHC interning below, and stays
+  // value-preserving even on dispatcher/decoy arithmetic. Seeded by layout_seed
+  // so it varies per build and stays reproducible. A `noSubst` marker opts an
+  // instruction out.
+  //
+  // M28 — add/subtract via operand negation: a+b == a-(-b) (NEG;SUB),
+  //   a-b == a+(-b) (NEG;ADD). M29 — xor via (a+b)-2*(a&b) using OVER/SWAP.
+  //   M32 — multiply via sign cancellation (one MUL kept). M34 — divide/modulo
+  //   via sign manipulation / the division definition, preserving the b==0 trap
+  //   at the same point (one MOD variant removes the MOD opcode entirely). Every
+  //   rewrite is verified exact + trap-preserving over a dense i32 grid incl.
+  //   the INT_MIN/-1 edge; see the ROADMAP (M28/M29/M32/M34) for the identities.
+  #substPass(instrs) {
+    const r = substRng(this.layoutSeed);
+    const out = [];
+    for (const ins of instrs) {
+      if ((ins.op === "ADD" || ins.op === "SUB") && !ins.noSubst && (r() & 1) === 0) {
+        out.push({ op: "NEG" });
+        out.push({ op: ins.op === "ADD" ? "SUB" : "ADD" });
+      } else if (ins.op === "BXOR" && !ins.noSubst && (r() & 1) === 0) {
+        out.push({ op: "OVER" });
+        out.push({ op: "OVER" });
+        out.push({ op: "SWAP" });
+        out.push({ op: "BAND" });
+        out.push({ op: "DUP" });
+        out.push({ op: "ADD" });
+        out.push({ op: "SUB" });
+        out.push({ op: "ADD" });
+      } else if (ins.op === "MUL" && !ins.noSubst && (r() & 1) === 0) {
+        if ((r() & 1) === 0) {
+          // v0: (-a)*(-b)
+          out.push({ op: "NEG" });
+          out.push({ op: "SWAP" });
+          out.push({ op: "NEG" });
+          out.push({ op: "MUL" });
+        } else {
+          // v1: -(a*(-b))
+          out.push({ op: "NEG" });
+          out.push({ op: "MUL" });
+          out.push({ op: "NEG" });
+        }
+      } else if (ins.op === "DIV" && !ins.noSubst && (r() & 1) === 0) {
+        if ((r() & 1) === 0) {
+          // v0: a/b == a / (-(-b))  -> NEG NEG DIV. Negating the divisor twice
+          // is the i32 identity (-(-b)==b, wrapping consistently even at
+          // INT_MIN), so the result and the b==0 trap are preserved exactly;
+          // an analyst must prove the two NEGs cancel.
+          out.push({ op: "NEG" });
+          out.push({ op: "NEG" });
+          out.push({ op: "DIV" });
+        } else {
+          // v1: wrap the division so a bare DIV no longer appears, and force
+          // the b==0 trap through a MOD first (same trap, same point):
+          //   DUP DUP DUP SWAP MOD MUL SUB DIV
+          //   [a b] -> ... -> computes b%b(=0)*b(=0), a-0=a, then a/b, so the
+          //   value is exactly a/b and the MOD traps iff b==0 before the DIV.
+          //   The MOD/MUL/SUB read as a remainder recombination around the DIV.
+          out.push({ op: "DUP" });
+          out.push({ op: "DUP" });
+          out.push({ op: "DUP" });
+          out.push({ op: "SWAP" });
+          out.push({ op: "MOD" });
+          out.push({ op: "MUL" });
+          out.push({ op: "SUB" });
+          out.push({ op: "DIV" });
+        }
+      } else if (ins.op === "MOD" && !ins.noSubst && (r() & 1) === 0) {
+        if ((r() & 1) === 0) {
+          // v0: a%b == a%(-b) -> NEG MOD. The truncated remainder's value is
+          // independent of the divisor's sign, and -b is zero iff b is, so the
+          // result and the b==0 trap are preserved exactly.
+          out.push({ op: "NEG" });
+          out.push({ op: "MOD" });
+        } else {
+          // v1: a%b == a - (a/b)*b -> OVER OVER DIV MUL SUB. This ELIMINATES the
+          // MOD opcode (the division definition for truncated division), so the
+          // stream reads as DIV;MUL;SUB with no remainder op at all. The inner
+          // DIV traps iff b==0, exactly as the original MOD would. Exact for
+          // every i32 incl INT_MIN/-1 (DIV/MUL/SUB all wrap like the VM).
+          //   [a b] -> OVER OVER [a b a b] -> DIV [a b (a/b)] -> MUL [a (a/b)*b]
+          //         -> SUB [a - (a/b)*b] == a % b
+          out.push({ op: "OVER" });
+          out.push({ op: "OVER" });
+          out.push({ op: "DIV" });
+          out.push({ op: "MUL" });
+          out.push({ op: "SUB" });
+        }
+      } else {
+        out.push(ins);
+      }
+    }
+    return out;
   }
 }
 
