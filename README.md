@@ -285,6 +285,12 @@ export default {
 `nonce`（セッション／ビルド単位の鍵ローテーション／M12。既定 `0`＝無効。
 `TS2VAULT_NONCE` env でも可。runtime へ自動伝播）。`.ts2` の保存で HMR 再コンパイル。
 
+`.ts2` にコンパイルエラーがあると、プラグインは Vite/Rollup の構造化エラー
+（`id` / `loc.{file,line,column}` / `frame`）として投げます（M35）。ブラウザの
+エラーオーバーレイとターミナルに **該当ファイルの行・列とキャレット付きコード
+フレーム**が出て、オーバーレイのリンクから直接ジャンプできます（素のメッセージ
+文字列ではなく）。HMR 中に入れたエラーも同じオーバーレイに出ます。
+
 > **分割鍵（M7）の運用**: 復号鍵は `K = key_schedule(seedA, seedB)` に分割され、
 > `seedB` は **VM wasm に焼き込まれ**ます（JS バンドルには出ません）。ハードニング
 > リリースでは、wasm ビルドとプラグインの**双方**に同一の `TS2VAULT_KEY_B`
@@ -742,6 +748,17 @@ const { trap, recover, getStats, canvasRef } = useVaultCanvas(logic, {
       多 layout_seed × 境界入力（INT_MIN/-1・INT_MAX・46341 等）で実 VM == JS 切り捨て除算、かつ `b==0` が依然
       `div-by-zero` trap することを確認。差分ファジング（`/`・`%`・`/=`・`%=` を生成・ref==VM・両コード生成・
       div-by-zero trap も照合）も緑。全テスト（Rust 42・compiler 135・plugin 9・runtime e2e 83・browser e2e 9）緑
+- [x] M35: 開発者体験（DX）— `.ts2` コンパイルエラーの構造化（**Vite プラグインのみ**・コンパイラ/VM 変更なし・v6 互換）。
+      コンパイラの `CompileError` は以前から `line`/`column`/`reason`/`frame`（該当行＋キャレット）を持つが、プラグインの
+      `load()` がこれを**捕捉せず**素の例外として投げていたため、Vite のエラーオーバーレイ／ターミナルには場所情報も
+      コードフレームも出ず、ただのメッセージ文字列だった。M35 は `load()` で `compile()` を try/catch し、`CompileError` を
+      Vite/Rollup が読む形（`message`・`id`＝`.ts2` の絶対パス・`loc.{file,line,column}`・`frame`）へマップして
+      `this.error(obj)` で投げる（`errorFromCompile` ヘルパ）。結果、ブラウザオーバーレイに**ファイル:行:列＋キャレット付き
+      コードフレーム**が出てリンクから飛べる。HMR 中に入れたエラーも同じ経路（`handleHotUpdate`→`load()` 再実行）で同様に
+      出る。非 `CompileError`（想定外）は位置を捏造せずメッセージ＋ファイル id だけで surface。正常な `.ts2` は一切不変
+      （デモビルドで確認）。**検証**: プラグインテストで未宣言変数を含む `.ts2` を `load()` に通し、Rollup 風の `this.error`
+      で投げられた構造化エラーの `id`／`loc.{file,line,column}`／`frame`（offending 行＋`^`）を確認。全テスト
+      （Rust 42・compiler 135・plugin 10・runtime e2e 83・browser e2e 9）緑
 
 詳細は [docs/architecture.md](docs/architecture.md)、[docs/bytecode.md](docs/bytecode.md)、
 [docs/LANGUAGE.md](docs/LANGUAGE.md)。

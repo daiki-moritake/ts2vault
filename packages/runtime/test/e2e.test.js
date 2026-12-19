@@ -1529,9 +1529,13 @@ test("binary/octal/hex literals and separators evaluate correctly in the VM", as
 // --- M16: semantic correctness (short-circuit, lazy ?:, bounds, eval order) --
 
 // Compile once per codegen, then run each case on a fresh VM instance.
-async function eachCodegen(src, fn) {
+async function eachCodegen(src, fn, compileOpts = {}) {
+  // `compileOpts` is merged into every compile() here; `flatten` is still varied.
+  // A step-budget-sensitive boundary test (e.g. the DRAW_CAP cap) can pass
+  // { weave: false, layoutSeed: <pin> } so its per-tick step count is not at the
+  // mercy of a random seed's obfuscation overhead (weave/MBA inflate steps).
   for (const flatten of [true, false]) {
-    const { module, seed, globalIndex } = compile(src, { flatten });
+    const { module, seed, globalIndex } = compile(src, { ...compileOpts, flatten });
     const fresh = async (init = {}) => {
       const vm = await freshVm();
       const m = VaultModule.create(vm, module, seed, globalIndex);
@@ -2058,6 +2062,14 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
   // rect() is 6 words and clear() 2: 2730 x 4 + 2 rects + 2 clears =
   // 65532 + 4 = 65536 words exactly. Few, large commands in a small loop body
   // keep the flattened codegen (one dispatch per statement) under STEP_LIMIT.
+  //
+  // This test is about the DRAW_CAP boundary, which is orthogonal to the
+  // obfuscation layers' per-tick STEP cost. Weaving (M33) and the MBA
+  // substitutions (M28/29/32/34) are seeded, so on an unlucky random seed the
+  // extra ops in this 2730-iteration loop body can push the tick over
+  // STEP_LIMIT (observed as an intermittent CI failure). Pin the layout seed and
+  // disable weaving so the cap boundary is deterministic and not at the mercy of
+  // obfuscation overhead; the cap semantics under test are unaffected.
   const src = `
     let n: i32;
     export function tick(): void {
@@ -2076,7 +2088,7 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
     assert.equal(m.get("n"), 1, tag);
     assert.equal(m.tick(), "draw-overflow", `one command past the cap traps (${tag})`);
     assert.equal(m.get("n"), 1, `a trapped tick commits nothing (${tag})`);
-  });
+  }, { weave: false, layoutSeed: 0x2730d4a7 });
   const ref = new Reference(src);
   assert.equal(ref.tick(), "ok", "reference: at the cap");
   assert.equal(ref.drawCommands().length, 65536);

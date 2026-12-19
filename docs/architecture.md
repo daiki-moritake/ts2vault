@@ -428,6 +428,29 @@ consumer にはわざと誤った呼び出しを `@ts-expect-error` 付きで並
 出ず、未使用の `@ts-expect-error` で tsc が落ちる）を同一ランで担保する。`react`/`vite` は
 実型（`@types/react`・`vite`）へ解決して検査するので、フック・プラグインの署名も本物を見る。
 
+## 開発者体験：コンパイルエラーの構造化（M35）
+
+コンパイラの `CompileError` は以前から `line`/`column`/`reason` と、該当行＋キャレットの
+`frame` を持っていた（`frontend-ts.js` の `positionInfo`）。しかし Vite プラグインの
+`load()` は `compile()` の例外を**捕捉せず**そのまま投げていたため、Vite のエラー
+オーバーレイ／ターミナルには場所情報もコードフレームも渡らず、ただの文字列が出ていた。
+Vite/Rollup はエラーの `message`・`id`・`loc.{file,line,column}`・`frame` を読んで
+オーバーレイ（クリックで該当箇所へジャンプ）とターミナルのコードフレームを描くので、
+その形に載せてやる必要がある。
+
+M35 は `load()` 内で `compile()` を try/catch し、`errorFromCompile(ctx, e, file, source)`
+で `CompileError` を上記フィールドへマップして `this.error(obj)` で投げる（Rollup の
+`this.error` はオブジェクトを受け取りフィールドを付けて throw する）。`id`/`loc.file` は
+`.ts2` の絶対パス、`loc.line`/`loc.column` は 1 始まり、`frame` はコンパイラ生成のまま。
+これで**ファイル:行:列＋キャレット付きコードフレーム**がオーバーレイに出てリンクから飛べる。
+HMR 中に入れたエラーも `handleHotUpdate`→`load()` 再実行の同じ経路を通るので同様に出る。
+非 `CompileError`（想定外）は位置を捏造せず、メッセージとファイル id だけで surface する。
+正常な `.ts2` の出力は一切変わらない（プラグインのみの変更・コンパイラ/VM/ランタイムは不変）。
+
+- 検証: プラグインテストで未宣言変数を含む `.ts2` を `load()` に通し、Rollup 風の
+  `this.error`（オブジェクトのフィールドを付けて throw）で投げられた構造化エラーの
+  `id`・`loc.{file,line,column}`・`frame`（offending 行＋`^`）を確認する。
+
 ## リポジトリ構成
 
 ```
