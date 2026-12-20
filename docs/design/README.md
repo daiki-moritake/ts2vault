@@ -1,0 +1,20 @@
+# 設計メモ（design notes）
+
+English: this index is bilingual; each note has a `*.md`（日本語）/ `*.en.md`（English）pair.
+
+機能拡張・言語拡張の **GO/NO-GO 評価**と、その判断理由（特に**却下した案の却下理由**）を
+残す場所。実装仕様ではなく「なぜそうする／しないと決めたか」の記録。将来同じ案が再提案された
+ときに、ここを読めば結論と根拠がわかる。
+
+A place to record **GO/NO-GO evaluations** of feature/language extensions and the
+rationale — especially **why rejected options were rejected**. Not implementation
+specs, but a record of *why we decided to do / not do* something, so a re-proposal
+of the same idea can be answered from here.
+
+| メモ / note | 対象 | 結論 |
+| --- | --- | --- |
+| [f64-floats.md](f64-floats.md) / [.en](f64-floats.en.md) | 浮動小数 `f64` を載せるか | 拡張として両立可（別スタック案）。実装前に決定性 PoC を要する |
+| [ts-compat-mechanisms.md](ts-compat-mechanisms.md) / [.en](ts-compat-mechanisms.en.md) | 難読化維持で「TS と同じコード」を動かす 3 機構 | ①暗号化ヒープ=却下 ③間接化=条件付き却下 ②コンパイル時封じ込め=部分採用。3 案が「判定を i32 へ還元」に収束 |
+
+関連: [../security.md](../security.md)（難読化 6 層＝核心）・[../language.md](../language.md)・
+[../ROADMAP.md](../ROADMAP.md)。
