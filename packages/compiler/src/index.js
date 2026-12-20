@@ -17,7 +17,8 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  * @param {string} source  ts2vault logic source
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
  *           hashSeed?: number, keyB?: number, nonce?: number, flatten?: boolean,
- *           flattenChunk?: number }} [opts]
+ *           flattenChunk?: number, weave?: boolean, weaveRate?: number,
+ *           splitDepth?: number }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening; `hashSeed` (M43-B) keys the hash() finalizer
@@ -39,7 +40,12 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *   true: it threads inert, net-zero dummy-op snippets through the stream so a
  *   disassembly no longer reads as all-live code. `weaveRate` (in (0,1), default
  *   DEFAULT_WEAVE_RATE) tunes how often; higher means more obfuscation at a
- *   higher per-tick step cost (multiplied inside hot loops).
+ *   higher per-tick step cost (multiplied inside hot loops). `splitDepth` (M44-D,
+ *   §4-4) is how many times a split constant addend may itself be re-split (an
+ *   integer >= 0, default DEFAULT_SPLIT_DEPTH): 0 reproduces M30's single-level
+ *   split, higher turns a split constant into a deeper arithmetic tree whose
+ *   leaves — the only pool entries — carry no obvious relation to the constant,
+ *   at a modest size/step cost.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
  *            globals: string[], globalIndex: Map<string,number>,
@@ -81,6 +87,7 @@ export function compile(source, opts = {}) {
   const asmOpts = {};
   if (opts.weave !== undefined) asmOpts.weave = opts.weave;
   if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
+  if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;
   const asm = new Assembler(program.globals.length, layoutSeed, asmOpts);
   const plaintext = asm.assemble(instrs);
   const plaintextSize = plaintext.length;

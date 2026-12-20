@@ -147,6 +147,34 @@ would make the assembler throw `unknown op` (e.g. a bitwise-NOT term).
   **ASCII-leakage countermeasure learned in M43** ([hash-reduction.en.md]): verify the
   split's intermediates don't form a meaningful pattern.
 
+**Implemented (M44-D, multi-level).** M30's single-level 2-way split (`assembler.js`
+Pass -2 `#splitConstPass`) was extended into a **recursive multi-stage split**. Each
+addend may itself be re-split with probability 1/2 up to `splitDepth` levels (default
+`DEFAULT_SPLIT_DEPTH = 2`), forming an arithmetic tree `k = (k1 op k2)`,
+`k1 = (k11 op k12)`, … . **Only the tree's leaves land in the pool** — neither the
+original `k` nor any intermediate appears there:
+
+- At each node the variant (`BXOR`/`ADD`/`SUB`) and addend `k1` are drawn from
+  `splitRng(layoutSeed)` and reconstruct `k` i32-exactly (`k=k1^k2` / `k1+k2` (wrap) /
+  `k1-k2` (wrap)).
+- **Leak safety generalized to all levels.** M30 only rejected an addend equal to the
+  immediate `k`; M44-D keeps an `ancestors` set of every value on the path to the root
+  (the original `k` and all intermediates) and requires each addend to differ from all
+  of them (and rejects the degenerate `k1==k2`), so no meaningful value shows up
+  verbatim as a leaf.
+- Stack-neutral (two pushes consumed by one binary op, net +1), so it composes with
+  flattening/decoys; it runs before Pass -1 (M28/29/32/34 substitution), so the emitted
+  combiners and addends are **further obfuscated** there. `splitDepth: 0` reproduces
+  M30's single-level behavior (compat; used to isolate step-budget boundary tests).
+
+**Trade-off (recorded).** One constant → up to 2^(depth+1)−1 instructions. Constants in
+a hot loop (loop bounds, `i++`) inflate steps/tick, so depth is capped and the split
+probability decays at deeper nodes. The step-budget boundary tests M20 (DRAW_CAP) and
+M21 (flatten dispatcher cost) are **pinned to `splitDepth: 0`** to isolate them from this
+pass's depth variation (the same way M30 pinned weave off). Mixing MUL/rotate/mask into
+the combiner hits the same VM limits as §4-3 (no bitwise-NOT, two-combiner forms
+inexpressible), so for now the variants stay `BXOR`/`ADD`/`SUB`.
+
 ### 4-5. Stronger opaque predicates (factorization check)
 - Upgrade the CFG-flattening opaque predicates (`flatten.js` M26) to **MBA-based +
   factorization encoding**. Mix in predicates that stall the SMT solver (requiring the

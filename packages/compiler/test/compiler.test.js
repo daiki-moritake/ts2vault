@@ -777,6 +777,45 @@ test("M30: a seed-chosen constant is split into two addends + a combining op", (
   assert.ok(unsplit >= 15, `expected many seeds to leave K unsplit, got ${unsplit}/60`);
 });
 
+test("M44-D: multi-level constant splitting deepens the tree yet stays exact and leak-free", () => {
+  // §4-4: a split addend may itself be re-split up to `splitDepth` levels, so a
+  // split constant becomes a small arithmetic tree whose LEAVES are the only
+  // pool entries. We assert, across seeds, that (a) the stored value is always
+  // K (exact), (b) K never sits verbatim in the pool when split (leak-free at
+  // every level, not just the first), (c) splitDepth:0 reproduces the M30
+  // single-level shape (a split yields exactly 2 pool entries), and (d) a deeper
+  // default depth produces MORE than 2 entries on at least some seeds (the tree
+  // actually recursed), and never fewer leaves than depth 0 for the same seed.
+  const K = 0x0badf00d | 0;
+  let deepMax = 0;
+  let sawDeeperThanTwo = false;
+  for (let layoutSeed = 1; layoutSeed <= 80; layoutSeed++) {
+    const prog = [{ op: "PUSHI", i: K }, { op: "STOREG", g: 0 }, { op: "HALT" }];
+    // depth 0 == M30: a split, if it fires, is exactly two leaves.
+    const flat = new Assembler(1, layoutSeed, { weave: false, splitDepth: 0 }).assemble(prog);
+    const flatDec = decodeModule(flat, layoutSeed);
+    assert.equal(evalStream(flatDec.stream, flatDec.pool), K, `seed ${layoutSeed}: depth0 value`);
+    const flatPushc = flatDec.stream.filter((s) => s.name === "PUSHC").length;
+    if (flatPushc >= 2) {
+      assert.equal(flatPushc, 2, `seed ${layoutSeed}: depth0 split must be exactly 2 leaves`);
+      assert.ok(!flatDec.pool.includes(K), `seed ${layoutSeed}: depth0 split leaked K`);
+    }
+    // default depth: deeper tree, same value, still no K verbatim.
+    const deep = new Assembler(1, layoutSeed, { weave: false }).assemble(prog);
+    const deepDec = decodeModule(deep, layoutSeed);
+    assert.equal(evalStream(deepDec.stream, deepDec.pool), K, `seed ${layoutSeed}: deep value`);
+    const deepPushc = deepDec.stream.filter((s) => s.name === "PUSHC").length;
+    if (deepPushc >= 2) {
+      assert.ok(!deepDec.pool.includes(K), `seed ${layoutSeed}: deep split leaked K`);
+      // a deep split must have at least as many leaves as the depth-0 split.
+      assert.ok(deepPushc >= flatPushc, `seed ${layoutSeed}: deep leaves < depth0 leaves`);
+      if (deepPushc > 2) sawDeeperThanTwo = true;
+    }
+    deepMax = Math.max(deepMax, deepPushc);
+  }
+  assert.ok(sawDeeperThanTwo, `expected some seeds to recurse past 2 leaves; max was ${deepMax}`);
+});
+
 test("if/else compiles", () => {
   const src = `
     let hp: i32;
