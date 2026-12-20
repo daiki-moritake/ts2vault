@@ -116,7 +116,8 @@ pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fp
 パッケージの `wasm/` へコピーし（`files` に含め、`prepack`/`pretest` で実行。コピー自体は
 gitignore＝ビルド成果物）、プラグインは既定 `wasm:"plain"` でこの同梱 wasm を **`import.meta.url`
 相対**で解決する。これによりアプリの cwd や crate チェックアウトに依存せず、
-`npm install @ts2vault/vite` だけで VM が箱出しで動く。モノレポ内で同梱コピーがまだ無いときだけ
+`@ts2vault/vite` を入れるだけ（npm 公開後は `npm install @ts2vault/vite`、現状は
+tarball／workspace）で VM が箱出しで動く。モノレポ内で同梱コピーがまだ無いときだけ
 crate パスへフォールバックする。`obfuscated` は配布物ではない crate/Docker 成果物なので crate
 パス（または明示 `wasmPath`）を使う。
 

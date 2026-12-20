@@ -33,8 +33,10 @@ and a meaningless array of numbers in linear memory.
 - **A type-safe input language** — `.ts2` is a real TypeScript subset. Anything
   outside the subset becomes a compile error with line/column and a caret, and
   editor completion works.
-- **Works out of the box** — `@ts2vault/vite` even wires up serving the VM wasm.
-  Install with `npm i -D @ts2vault/vite`, no Rust build required.
+- **Works out of the box** — `@ts2vault/vite` even wires up serving the VM wasm,
+  no Rust build required. The packages are not on npm yet (`private: true`), so
+  you install via a tarball or an npm workspace ([quickstart.en.md](docs/quickstart.en.md)
+  has three methods). Once published it will be a plain `npm i -D @ts2vault/vite`.
 
 ## Try it in 30 seconds
 

@@ -11,9 +11,14 @@ English: **[getting-started.en.md](getting-started.en.md)**
 npm workspace です。**ルートで一度 `npm install`** すれば全パッケージが連携します。
 
 ```bash
-npm install                  # 依存を一括インストール
-npm i -D @ts2vault/vite       # 既存プロジェクトに追加する場合
+npm install                  # 依存を一括インストール（このリポジトリ内）
 ```
+
+> **自分のアプリに追加する場合:** パッケージは npm 未公開（`private: true`）のため、
+> 公開されるまで `npm i -D @ts2vault/vite` は使えません。現状は tarball か
+> npm workspace で導入します（3 手段は
+> [quickstart.md](quickstart.md#1-インストール)）。公開後は
+> `npm i -D @ts2vault/vite` だけで入ります。
 
 VM の wasm は `@ts2vault/vite` に同梱されて配布されるため、Rust のビルドなしに
 導入できます（`wasm: "obfuscated"` を使うときだけ別途 crate/Docker ビルドが要ります）。

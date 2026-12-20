@@ -75,6 +75,12 @@ Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
 5. Open a PR against `main`. CI (self-hosted) runs gate / lint / test / fuzz /
    browser jobs; all must pass before merge.
 
+> **CI on fork PRs:** CI runs on a self-hosted machine, so for safety it **does
+> not run on pull requests from a fork** — those jobs are skipped entirely, and
+> a maintainer re-runs CI from a branch in this repo before merging. If you are
+> contributing from a fork, run `npm test` and `npm run lint` locally and paste
+> the results in the PR; a skipped CI run is expected, not a failure.
+
 ### Obfuscation changes
 
 Obfuscation passes must be **value-preserving** and **seed-deterministic**. A new

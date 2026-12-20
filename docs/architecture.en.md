@@ -129,7 +129,8 @@ continuously verifying the invariant "preserve the meaning, change only the shap
 the package's `wasm/` (included in `files`, run via `prepack`/`pretest`; the copy itself is gitignored
 as a build artifact), and the plugin resolves this bundled wasm **relative to `import.meta.url`** by
 default (`wasm:"plain"`). This way it does not depend on the app's cwd or a crate checkout, and
-`npm install @ts2vault/vite` alone makes the VM work out of the box. It falls back to the crate path
+installing `@ts2vault/vite` alone (`npm install @ts2vault/vite` once published; a tarball or
+workspace for now) makes the VM work out of the box. It falls back to the crate path
 only when the bundled copy is not yet present inside the monorepo. `obfuscated` is a crate/Docker
 artifact that is not distributed, so it uses the crate path (or an explicit `wasmPath`).
 

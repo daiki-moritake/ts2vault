@@ -29,7 +29,9 @@ English: **[README.en.md](README.en.md)**
 - **型安全な入力言語** — `.ts2` は本物の TypeScript サブセット。サブセット外は行・列・
   キャレット付きのコンパイルエラーになり、エディタ補完も効きます。
 - **箱出しで動く** — `@ts2vault/vite` が独自 VM の wasm 配信まで自動配線。Rust の
-  ビルドなしに `npm i -D @ts2vault/vite` だけで導入できます。
+  ビルドは不要です。現状パッケージは npm 未公開（`private: true`）のため、導入は
+  tarball か npm workspace で行います（[quickstart.md](docs/quickstart.md) に 3 手段）。
+  公開後は `npm i -D @ts2vault/vite` だけで入ります。
 
 ## 30 秒で試す
 
