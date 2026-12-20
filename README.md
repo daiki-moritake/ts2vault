@@ -74,6 +74,7 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | ドキュメント                                  | 内容                                                   |
 | --------------------------------------------- | ------------------------------------------------------ |
 | [concepts.md](docs/concepts.md)               | 何を解決するか・汎用ユースケース・制約・用語           |
+| [quickstart.md](docs/quickstart.md)           | 技術スタック別クイックスタート（React + Vite 中心）    |
 | [getting-started.md](docs/getting-started.md) | インストール → 最小例 → Vite 配線 → フレームワーク連携 |
 | [security.md](docs/security.md)               | 多層難読化・改ざん検知・鍵ローテーション・脅威モデル   |
 | [language.md](docs/language.md)               | `.ts2` 言語リファレンス（許容構文の source of truth）  |

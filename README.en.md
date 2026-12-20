@@ -80,6 +80,7 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | Document                                            | Contents                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------- |
 | [concepts.en.md](docs/concepts.en.md)               | What it solves, general use cases, limits, glossary               |
+| [quickstart.en.md](docs/quickstart.en.md)           | Per-tech-stack quickstart (centered on React + Vite)              |
 | [getting-started.en.md](docs/getting-started.en.md) | Install → minimal example → Vite wiring → framework integration   |
 | [security.en.md](docs/security.en.md)               | Layered obfuscation, tamper detection, key rotation, threat model |
 | [language.en.md](docs/language.en.md)               | `.ts2` language reference (source of truth for allowed syntax)    |
