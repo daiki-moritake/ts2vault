@@ -69,8 +69,10 @@ are wired together.
 
 ```bash
 npm install          # install all dependencies
+npm run build:vm     # build the VM to wasm32 (once, before demo/playground)
 npm test             # build VM wasm → Rust → compiler/plugin/real-wasm E2E
 npm run demo         # the working demo (opens in a browser)
+npm run playground   # write .ts2 in the browser, compile and run it live
 ```
 
 Write the logic you want to protect in `.ts2`. A top-level `let x: i32;` is a
@@ -126,7 +128,8 @@ packages/runtime/       wasm loading / linear-memory boundary / framework integr
 examples/demo-react/    Vite + React working demo (a game application of the toolchain)
 examples/demo-vue/      Vite + Vue working demo (the same game via the official Vue binding)
 examples/demo-svelte/   Vite + Svelte working demo (the same game via the official Svelte binding)
-examples/recipes/       non-game practical recipes (license/grading/rate-limit) + verify scripts
+examples/playground/    in-browser playground: write .ts2, compile and run it live
+examples/recipes/       non-game practical recipes (license/grading/rate-limit/fixed-point) + verify scripts
 tools/                  in-house LLVM pass plugin + Docker (interpreter IR obfuscation)
 docs/                   documentation
 ```

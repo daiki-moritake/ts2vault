@@ -60,8 +60,10 @@ npm workspace です。**ルートで一度 `npm install`** すれば全パッ�
 
 ```bash
 npm install          # 依存を一括インストール
+npm run build:vm     # VM を wasm32 にビルド（demo/playground の前に一度）
 npm test             # VM wasm ビルド → Rust → コンパイラ/プラグイン/実 wasm E2E
 npm run demo         # 動作デモ（ブラウザで開く）
+npm run playground   # ブラウザで .ts2 を書いてその場でコンパイル＆実行
 ```
 
 守りたいロジックを `.ts2` で書く。モジュール直下の `let x: i32;` が状態スロット、
@@ -117,7 +119,8 @@ packages/runtime/       wasm ロード / 線形メモリ境界 / フレームワ
 examples/demo-react/    Vite + React 動作デモ（汎用基盤のゲーム応用例）
 examples/demo-vue/      Vite + Vue 動作デモ（同じゲームを公式 Vue バインディングで）
 examples/demo-svelte/   Vite + Svelte 動作デモ（同じゲームを公式 Svelte バインディングで）
-examples/recipes/       非ゲームの実用レシピ（ライセンス検証・採点・レート制限）+ 検証スクリプト
+examples/playground/    ブラウザで .ts2 を書いてその場でコンパイル＆実行するプレイグラウンド
+examples/recipes/       非ゲームの実用レシピ（ライセンス検証・採点・レート制限・固定小数点）+ 検証スクリプト
 tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
 docs/                   ドキュメント
 ```
