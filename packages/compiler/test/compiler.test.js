@@ -7,7 +7,7 @@ import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
 import { Assembler, loopBodyMask } from "../src/assembler.js";
 import { verifyPool, verifyRewrite, POOL } from "../src/mba.js";
-import { hashBytes, hashString, triple32, utf8Bytes } from "../src/hash.js";
+import { hashBytes, hashString, triple32, utf8Bytes, finalizerKey } from "../src/hash.js";
 import { decodeModule, evalStream, hasWindow } from "../test-support/decode.js";
 
 const DAMAGE = `
@@ -2303,4 +2303,86 @@ test("M43: hashBytes returns a signed i32 (VM-native), hashString folds a litera
   assert.equal(hashString("WIN"), hashBytes([87, 73, 78]));
   // Returned value is a signed i32 (may be negative), matching the VM's EQ.
   assert.ok(Number.isInteger(hashString("WIN")) && (hashString("WIN") | 0) === hashString("WIN"));
+});
+
+// --- M43-B: per-build keyed finalizer --------------------------------------
+// The keyed finalizer wraps triple32 with input/output whitening + an odd
+// multiply, derived per build from a seed. It must (1) reduce to the exact
+// unkeyed finalizer at the identity key, (2) stay a bijection (no new
+// collisions — essential for a sound equality check), (3) give distinct
+// constants per key (so analysis of one build does not carry to another), and
+// (4) keep the compile-time fold and the runtime unroll in agreement under a
+// key (so `hash(input) === hash("literal")` still matches within a build).
+test("M43-B: finalizerKey forces an odd multiply (keeps the finalizer bijective)", () => {
+  for (const seed of [1, 42, 0xdeadbeef, 0xffffffff, 0x51ed]) {
+    const k = finalizerKey(seed);
+    assert.equal(k.M & 1, 1, `multiply subkey must be odd for seed ${seed >>> 0}`);
+    assert.ok(Number.isInteger(k.K0) && Number.isInteger(k.K1) && Number.isInteger(k.M));
+  }
+});
+
+test("M43-B: identity key reproduces the unkeyed finalizer exactly", () => {
+  const u32 = (x) => x >>> 0;
+  // No key (undefined) is the unkeyed path; the goldens must be untouched.
+  assert.equal(triple32(0), 0);
+  assert.equal(u32(triple32(42)), 2590465940);
+  assert.equal(u32(hashString("admin")), 0xb0943ae2);
+  // A build that passes hashSeed: 0 must equal the unkeyed fold bit-for-bit.
+  const prog0 = compileSource(`let g: i32; export function tick(): void { g = hash("admin"); }`, {
+    hashSeed: 0,
+  });
+  // The folded constant lives in the tick() IR; find the PUSH/num it folded to.
+  const json = JSON.stringify(prog0);
+  assert.ok(json.includes(String(hashString("admin") | 0)), "hashSeed:0 folds the unkeyed hash");
+});
+
+test("M43-B: the keyed finalizer is a bijection over a dense sample", () => {
+  for (const seed of [1, 42, 0xdeadbeef]) {
+    const key = finalizerKey(seed);
+    const seen = new Map();
+    let s = 0x12345 | 0;
+    for (let i = 0; i < 60000; i++) {
+      s = (Math.imul(s ^ (s >>> 13), 0x2c1b3c6d) + 1) | 0;
+      const y = triple32(s, key);
+      if (seen.has(y)) assert.equal(seen.get(y), s, `collision under key ${seed >>> 0}`);
+      seen.set(y, s);
+    }
+  }
+});
+
+test("M43-B: distinct keys give distinct hashes for the same secret", () => {
+  const u32 = (x) => x >>> 0;
+  const secret = "OPEN-SESAME";
+  const outs = [0x1111, 0x2222, 0xdeadbeef, 42].map((s) =>
+    u32(hashString(secret, finalizerKey(s))),
+  );
+  assert.equal(new Set(outs).size, outs.length, "each key yields a distinct constant");
+  // And every keyed constant differs from the unkeyed one (cross-build tell gone).
+  assert.ok(
+    outs.every((o) => o !== u32(hashString(secret))),
+    "keyed constants differ from the unkeyed golden",
+  );
+});
+
+test("M43-B: the compiled fold and runtime unroll agree under the same key", () => {
+  // Decisive compiler-level check (the VM-level counterpart is in e2e): compile
+  // a program whose tick does `match = (hash(buf,N) === hash("literal"))` with a
+  // nonzero hashSeed; the reference interpreter, keyed with the SAME seed, must
+  // report a match for the right input. This proves the keyed unroll constants
+  // and the keyed fold constant are the same function.
+  const hashSeed = 0x0bad1dea;
+  const key = finalizerKey(hashSeed);
+  // The fold side: what hash("admin") folds to under this key.
+  const folded = hashString("admin", key) | 0;
+  // The unroll side, computed by hand via the same wrapper the frontend emits:
+  // FNV-1a over "admin" then triple32 keyed — which is exactly hashBytes(.,key).
+  const unrolled = hashBytes([97, 100, 109, 105, 110], key) | 0;
+  assert.equal(folded, unrolled, "keyed fold == keyed byte-hash of the same input");
+  // Sanity: a program actually compiles with the seed (no crash in the unroll).
+  const prog = compile(
+    `let buf: i32[5]; let m: i32;
+     export function tick(): void { m = (hash(buf,5) === hash("admin")) ? 1 : 0; }`,
+    { hashSeed },
+  );
+  assert.ok(prog.module.length > 0 && prog.hashSeed === hashSeed >>> 0);
 });

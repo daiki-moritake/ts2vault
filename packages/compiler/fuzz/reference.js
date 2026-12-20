@@ -18,7 +18,7 @@
 // the gate) and throws a plain Error on anything it does not model.
 
 import ts from "typescript";
-import { hashString, hashBytes } from "../src/hash.js";
+import { hashString, hashBytes, finalizerKey } from "../src/hash.js";
 
 /** A VM-visible trap, named as the runtime names it. */
 export class Trap extends Error {
@@ -137,10 +137,14 @@ function arrayDims(type) {
 export class Reference {
   /**
    * @param {string} source  `.ts2` source
-   * @param {{ budget?: number }} [opts]  max statements executed per tick
+   * @param {{ budget?: number, hashSeed?: number }} [opts]  `budget` is the max
+   *   statements executed per tick; `hashSeed` (M43-B) keys the hash()
+   *   finalizer to match the module under test (undefined/0 => unkeyed).
    */
-  constructor(source, { budget = 200000 } = {}) {
+  constructor(source, { budget = 200000, hashSeed } = {}) {
     this.budget = budget;
+    // M43-B: per-build finalizer key, mirroring frontend-ts.js Builder.hashKey.
+    this.hashKey = hashSeed ? finalizerKey(hashSeed >>> 0) : undefined;
     this.consts = new Map(); // name -> i32
     this.constArrays = new Map(); // name -> i32[]  (M42 const lookup tables)
     this.enums = new Map(); // name -> Map(member -> i32)
@@ -376,14 +380,14 @@ export class Reference {
     if (name === "hash") {
       const a = node.arguments;
       if (a.length === 1 && ts.isStringLiteral(a[0])) {
-        return hashString(a[0].text) | 0; // hash("literal")
+        return hashString(a[0].text, this.hashKey) | 0; // hash("literal")
       }
       // hash(buf, N): read N char codes from the array slot and hash them.
       const slot = this.slots.get(a[0].text);
       const n = this.ev(a[1], env);
       const bytes = [];
       for (let i = 0; i < n; i++) bytes.push(this.globals[slot.base + i]);
-      return hashBytes(bytes) | 0;
+      return hashBytes(bytes, this.hashKey) | 0;
     }
 
     const args = node.arguments.map((a) => this.ev(a, env));

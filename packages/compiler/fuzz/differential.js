@@ -27,7 +27,9 @@ function mulberry(seed) {
 /**
  * @param {string} src  the program
  * @param {() => object | Promise<object>} makeVm  a fresh VaultModule for it
- * @param {{ ticks: number, seed: number }} opts  `seed` drives the slot nudges
+ * @param {{ ticks: number, seed: number, hashSeed?: number }} opts  `seed`
+ *   drives the slot nudges; `hashSeed` (M43-B) keys the reference's hash()
+ *   finalizer to match the module under test (undefined => unkeyed).
  * @returns {Promise<{ ok: true, ticks: number, traps: number, trapCounts: Record<string, number> }
  *   | { ok: false, tick: number, msg: string, trapCounts: Record<string, number> }>}
  *   `ticks` is how many ticks were compared (fewer than asked when a tick ran
@@ -36,9 +38,11 @@ function mulberry(seed) {
  *   by the fuzz CLI to report which trap paths the run actually exercised and
  *   by the CI shrink-guard to assert the generator still reaches them (M31).
  */
-export async function differential(src, makeVm, { ticks, seed }) {
+export async function differential(src, makeVm, { ticks, seed, hashSeed }) {
   const trapCounts = Object.create(null);
-  const ref = new Reference(src);
+  // M43-B: the reference must key its hash() finalizer with the SAME per-build
+  // seed the module was compiled with, or a program using hash() diverges.
+  const ref = new Reference(src, { hashSeed });
   let vm = await makeVm();
   if (ref.numGlobals !== vm.numGlobals) {
     return {

@@ -18,7 +18,14 @@ const WASM = resolve(
   "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
 );
 
-const prog = compile(readFileSync(resolve(here, "code.ts2"), "utf8"), { seed: 5, srcMap: false });
+// Fixed seeds make this proof reproducible; hashSeed keys the hash() finalizer
+// per build (M43-B) — the check still works because both sides of the equality
+// use the same build's key, and the plaintext stays out of the bundle either way.
+const prog = compile(readFileSync(resolve(here, "code.ts2"), "utf8"), {
+  seed: 5,
+  hashSeed: 0x5ec0de,
+  srcMap: false,
+});
 const vm = await loadVm(readFileSync(WASM));
 
 // The secret is known to the test only to construct inputs; it is NOT in the VM.
