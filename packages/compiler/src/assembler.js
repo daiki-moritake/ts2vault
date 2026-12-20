@@ -6,6 +6,15 @@
 
 import { OP, MAGIC, VERSION, deriveLayout, digest } from "./opcodes.js";
 import { constMaskSeedFrom, maskConst } from "./crypto.js";
+import { POOL as MBA_POOL } from "./mba.js";
+
+// M44: how deep the substitution pass recurses. After a base op is replaced by a
+// pool sequence, the ops in that sequence are themselves candidates for
+// substitution, up to this depth. Depth 1 reproduces the old single-pass
+// behavior; >1 nests rewrites so one simplification pass no longer peels them
+// (docs/design/mba-hardening.md §4-2). Kept modest to bound size/speed; the
+// per-op 50% gate means the effective expansion is far below the worst case.
+const MBA_MAX_DEPTH = 3;
 
 // Default probability of weaving a dummy snippet before an instruction boundary
 // (M33). Low by default: enough to break the "every instruction is live"
@@ -388,83 +397,31 @@ export class Assembler {
   #substPass(instrs) {
     const r = substRng(this.layoutSeed);
     const out = [];
-    for (const ins of instrs) {
-      if ((ins.op === "ADD" || ins.op === "SUB") && !ins.noSubst && (r() & 1) === 0) {
-        out.push({ op: "NEG" });
-        out.push({ op: ins.op === "ADD" ? "SUB" : "ADD" });
-      } else if (ins.op === "BXOR" && !ins.noSubst && (r() & 1) === 0) {
-        out.push({ op: "OVER" });
-        out.push({ op: "OVER" });
-        out.push({ op: "SWAP" });
-        out.push({ op: "BAND" });
-        out.push({ op: "DUP" });
-        out.push({ op: "ADD" });
-        out.push({ op: "SUB" });
-        out.push({ op: "ADD" });
-      } else if (ins.op === "MUL" && !ins.noSubst && (r() & 1) === 0) {
-        if ((r() & 1) === 0) {
-          // v0: (-a)*(-b)
-          out.push({ op: "NEG" });
-          out.push({ op: "SWAP" });
-          out.push({ op: "NEG" });
-          out.push({ op: "MUL" });
-        } else {
-          // v1: -(a*(-b))
-          out.push({ op: "NEG" });
-          out.push({ op: "MUL" });
-          out.push({ op: "NEG" });
-        }
-      } else if (ins.op === "DIV" && !ins.noSubst && (r() & 1) === 0) {
-        if ((r() & 1) === 0) {
-          // v0: a/b == a / (-(-b))  -> NEG NEG DIV. Negating the divisor twice
-          // is the i32 identity (-(-b)==b, wrapping consistently even at
-          // INT_MIN), so the result and the b==0 trap are preserved exactly;
-          // an analyst must prove the two NEGs cancel.
-          out.push({ op: "NEG" });
-          out.push({ op: "NEG" });
-          out.push({ op: "DIV" });
-        } else {
-          // v1: wrap the division so a bare DIV no longer appears, and force
-          // the b==0 trap through a MOD first (same trap, same point):
-          //   DUP DUP DUP SWAP MOD MUL SUB DIV
-          //   [a b] -> ... -> computes b%b(=0)*b(=0), a-0=a, then a/b, so the
-          //   value is exactly a/b and the MOD traps iff b==0 before the DIV.
-          //   The MOD/MUL/SUB read as a remainder recombination around the DIV.
-          out.push({ op: "DUP" });
-          out.push({ op: "DUP" });
-          out.push({ op: "DUP" });
-          out.push({ op: "SWAP" });
-          out.push({ op: "MOD" });
-          out.push({ op: "MUL" });
-          out.push({ op: "SUB" });
-          out.push({ op: "DIV" });
-        }
-      } else if (ins.op === "MOD" && !ins.noSubst && (r() & 1) === 0) {
-        if ((r() & 1) === 0) {
-          // v0: a%b == a%(-b) -> NEG MOD. The truncated remainder's value is
-          // independent of the divisor's sign, and -b is zero iff b is, so the
-          // result and the b==0 trap are preserved exactly.
-          out.push({ op: "NEG" });
-          out.push({ op: "MOD" });
-        } else {
-          // v1: a%b == a - (a/b)*b -> OVER OVER DIV MUL SUB. This ELIMINATES the
-          // MOD opcode (the division definition for truncated division), so the
-          // stream reads as DIV;MUL;SUB with no remainder op at all. The inner
-          // DIV traps iff b==0, exactly as the original MOD would. Exact for
-          // every i32 incl INT_MIN/-1 (DIV/MUL/SUB all wrap like the VM).
-          //   [a b] -> OVER OVER [a b a b] -> DIV [a b (a/b)] -> MUL [a (a/b)*b]
-          //         -> SUB [a - (a/b)*b] == a % b
-          out.push({ op: "OVER" });
-          out.push({ op: "OVER" });
-          out.push({ op: "DIV" });
-          out.push({ op: "MUL" });
-          out.push({ op: "SUB" });
-        }
-      } else {
-        out.push(ins);
-      }
-    }
+    for (const ins of instrs) out.push(...this.#substOne(ins, r, MBA_MAX_DEPTH));
     return out;
+  }
+
+  // M44: expand one instruction via the verified MBA pool (docs/design/
+  // mba-hardening.md). With probability 1/2 (per op, as before) and while depth
+  // remains, replace a substitutable op with a seed-chosen NON-identity pool
+  // rewrite, then recurse into the rewrite's ops so nested rewrites appear
+  // (defeating a single simplification pass). Every pool entry is value- and
+  // trap-equivalent to the base op over the i32 sample (mba.js verifyPool, the
+  // M44 test), so this stays exact and trap-preserving for all i32. Ops with no
+  // pool entry, `noSubst`-marked ops, or when the coin/depth says no, pass
+  // through unchanged.
+  #substOne(ins, r, depth) {
+    const variants = MBA_POOL[ins.op];
+    // variants[0] is always the identity [op]; a real rewrite needs ≥2 entries.
+    if (!variants || variants.length < 2 || ins.noSubst || depth <= 0 || (r() & 1) !== 0) {
+      return [ins];
+    }
+    // Pick a non-identity rewrite (index 1..len-1) by the seeded RNG.
+    const choice = 1 + (r() % (variants.length - 1));
+    const seq = variants[choice];
+    const expanded = [];
+    for (const op of seq) expanded.push(...this.#substOne({ op }, r, depth - 1));
+    return expanded;
   }
 }
 

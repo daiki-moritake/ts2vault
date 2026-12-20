@@ -15,6 +15,7 @@ of the same idea can be answered from here.
 | --- | --- | --- |
 | [f64-floats.md](f64-floats.md) / [.en](f64-floats.en.md) | 浮動小数 `f64` を載せるか | 拡張として両立可（別スタック案）。実装前に決定性 PoC を要する |
 | [ts-compat-mechanisms.md](ts-compat-mechanisms.md) / [.en](ts-compat-mechanisms.en.md) | 難読化維持で「TS と同じコード」を動かす 3 機構 | ①暗号化ヒープ=却下 ③間接化=条件付き却下 ②コンパイル時封じ込め=部分採用。3 案が「判定を i32 へ還元」に収束 |
+| [mba-hardening.md](mba-hardening.md) / [.en](mba-hardening.en.md) | MBA/命令置換を最新の自動簡約（GAMBA 等）に耐える厚みへ | **実装着手（M44）**: 固定テーブル→検証済み多様プール + 再帰適用。Loki 式の多様化・深化。不透明述語の因数分解化は後段 |
 
 関連: [../security.md](../security.md)（難読化 6 層＝核心）・[../language.md](../language.md)・
 [../ROADMAP.md](../ROADMAP.md)。
