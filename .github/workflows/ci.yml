@@ -285,5 +285,9 @@ jobs:
         working-directory: examples/demo-react
         run: npx playwright install chromium
 
-      - name: Browser e2e
-        run: npm run test:e2e
+      # All three demos (React/Vue/Svelte) build their production bundle and run
+      # their Playwright suite against it, so a break in any official binding —
+      # including the canvas render loop, which the Node tests can't exercise —
+      # fails CI. Each demo's webServer builds + previews itself.
+      - name: Browser e2e (all demos)
+        run: npm run test:e2e:all
