@@ -115,6 +115,26 @@ function div(a: i32, b: i32): i32 { return divfp(a, b, FP); }  // (a<<FP) / b
 > within i32's range. `divfp` traps `div-by-zero` on `b==0` (recoverable). See
 > `MULFP`/`DIVFP` in [../../docs/bytecode.en.md](../../docs/bytecode.en.md).
 
+### 5. secret-code — matching a hidden passphrase (hash reduction)
+
+Check whether input matches the secret code `"OPEN-SESAME"` **without shipping the
+plaintext in the bundle**. `hash("OPEN-SESAME")` folds to an i32 constant at compile
+time (the string never reaches the bytecode); at runtime the input buffer is hashed
+the same way and compared.
+
+```ts2
+if (len === 11) {
+  good = hash(buf, 11) === hash("OPEN-SESAME") ? 1 : 0;   // reads like ordinary TS
+}
+```
+
+> The idea is to hold no string in the VM and seal only the **decision logic**.
+> `hash()` (FNV-1a + triple32) lowers to existing `MUL`/`XOR`/`SHR` instructions — no
+> new VM opcode — so it melts into the obfuscation layers. **But it is obfuscation,
+> not encryption**: the hash function is visible on the client, so a low-entropy code
+> is brute-forceable. Do real key validation on the server. Full design in
+> [../../docs/design/hash-reduction.en.md](../../docs/design/hash-reduction.en.md).
+
 ## Where these fit
 
 - All of them reduce to integer math (ts2vault's scope — see

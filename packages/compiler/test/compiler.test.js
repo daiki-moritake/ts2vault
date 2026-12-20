@@ -6,6 +6,7 @@ import { MAGIC, VERSION } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
 import { Assembler, loopBodyMask } from "../src/assembler.js";
+import { hashBytes, hashString, triple32, utf8Bytes } from "../src/hash.js";
 import { decodeModule, evalStream, hasWindow } from "../test-support/decode.js";
 
 const DAMAGE = `
@@ -2258,4 +2259,40 @@ test("M42: porting diagnostics teach the fix (float/string/boolean/Math.*)", () 
     () => compile(`let x: i32;\nexport function tick(): void { x = Math.floor(x); }`),
     /no Math\.\*/,
   );
+});
+
+// --- M43: hash reduction (FNV-1a + triple32) -------------------------------
+// Golden values pin the researched constants so an accidental edit to hash.js
+// (a tweaked mixer constant or shift) is caught immediately. The VM-agreement
+// rules live in hash.js; these only fix the JS reference's output. Values are
+// independently verified against Hash Prospector / FNV test vectors
+// (docs/design/hash-reduction.md §3).
+test("M43: hash golden values (triple32 finalizer + FNV-1a body)", () => {
+  const u32 = (x) => x >>> 0;
+  // triple32 known points.
+  assert.equal(triple32(0), 0, "triple32(0) == 0");
+  assert.equal(triple32(1), 69681622, "triple32(1)");
+  assert.equal(u32(triple32(42)), 2590465940, "triple32(42)");
+  assert.equal(u32(triple32(0xdeadbeef)), 153186910, "triple32(0xDEADBEEF)");
+  // Full hash of a sample key: stable across builds, no plaintext retained.
+  assert.equal(u32(hashString("admin")), 0xb0943ae2, "hashString('admin')");
+  // UTF-8 encoding contract: ASCII is one byte per char; non-ASCII expands.
+  assert.deepEqual(utf8Bytes("admin"), [97, 100, 109, 105, 110], "ASCII is code & 0xff");
+  assert.deepEqual(utf8Bytes("café"), [99, 97, 102, 0xc3, 0xa9], "e-acute -> 2 UTF-8 bytes");
+});
+
+test("M43: hash avalanche — a one-char change flips many bits", () => {
+  const u32 = (x) => x >>> 0;
+  const a = u32(hashString("admin"));
+  const b = u32(hashString("admih")); // differs only in the last char
+  let diff = 0;
+  for (let x = a ^ b; x; x >>= 1) diff += x & 1;
+  assert.ok(diff >= 10, `expected a strong avalanche, got ${diff} differing bits`);
+});
+
+test("M43: hashBytes returns a signed i32 (VM-native), hashString folds a literal", () => {
+  // hashBytes and hashString agree for the same bytes.
+  assert.equal(hashString("WIN"), hashBytes([87, 73, 78]));
+  // Returned value is a signed i32 (may be negative), matching the VM's EQ.
+  assert.ok(Number.isInteger(hashString("WIN")) && (hashString("WIN") | 0) === hashString("WIN"));
 });

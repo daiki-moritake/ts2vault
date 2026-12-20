@@ -317,6 +317,19 @@ switch (state) {
   i32. Each argument is evaluated exactly once, so a function call is allowed. `divfp` traps
   `div-by-zero` when `b==0` (like `/`). Neither can be redefined; both fold as constants. See
   `examples/recipes/fixed-point/` for the Q-format convention and idioms.
+- Hash built-in: `hash(...)` (FNV-1a + triple32 → i32; M43). A reduction utility for checking a
+  match against a secret string (an answer key, a license key, a hidden command) **without leaving
+  the plaintext in the bundle**. Two forms:
+  - `hash("WIN")` — a **string-literal constant**. The `hash()` argument position is the only place
+    a multi-char string literal is allowed; it is UTF-8 byte-encoded and **folded entirely to an i32
+    constant at compile time** (the original string never reaches the bytecode).
+  - `hash(buf, N)` — a **runtime hash** of `buf: i32[N]` (char codes). `N` is constant, so the FNV
+    loop **unrolls** at compile time into existing `MUL`/`XOR`/`SHR`/`AND` instructions (no new VM
+    opcode — it melts into the obfuscation layers).
+  - Usage: `if (hash(input, n) === hash("WIN")) { ... }` reads like **ordinary TS**. Not redefinable.
+  - **Important (obfuscation, not encryption)**: the hash function is visible on the client, so a
+    low-entropy secret is breakable by dictionary/brute force; a 32-bit hash has no cryptographic
+    strength. Do real key validation on the server. See `docs/design/hash-reduction.en.md`.
 - User function call: `dmg(atk, def)` (a `void` function is not allowed inside an expression).
 - Array read: `board[i]` / `grid[r][c]`.
 - Integer literals (decimal, `0x` hex, `0b` binary, `0o` octal; `_` separators allowed),

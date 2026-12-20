@@ -109,6 +109,24 @@ function div(a: i32, b: i32): i32 { return divfp(a, b, FP); }  // (a<<FP) / b
 > `divfp` は `b==0` で `div-by-zero` トラップ（復帰可能）。詳細は
 > [../../docs/bytecode.md](../../docs/bytecode.md) の `MULFP`/`DIVFP`。
 
+### 5. secret-code — 隠した合言葉の一致判定（ハッシュ還元）
+
+秘密の合言葉 `"OPEN-SESAME"` を**平文でバンドルに残さず**、入力が一致するか判定します。
+`hash("OPEN-SESAME")` はコンパイル時に i32 定数へ畳み込まれ（元の文字列はバイトコードに
+残らない）、実行時は入力バッファを同じハッシュに通して比較します。
+
+```ts2
+if (len === 11) {
+  good = hash(buf, 11) === hash("OPEN-SESAME") ? 1 : 0;   // 普通の TS として書ける
+}
+```
+
+> 文字列を VM に持たせず**判定ロジックだけ**を封じ込める発想です。`hash()` は FNV-1a +
+> triple32 を既存の `MUL`/`XOR`/`SHR` 命令へ脱糖するので VM 命令追加はなく、難読化層に溶け込みます。
+> **ただし難読化であって暗号ではありません**: クライアントでハッシュ関数が見えるので、低エントロピーの
+> 合言葉は総当たりで破れます。真の鍵判定はサーバーで。設計の全文は
+> [../../docs/design/hash-reduction.md](../../docs/design/hash-reduction.md)。
+
 ## このレシピ群の位置づけ
 
 - どれも「整数演算に落とせるロジック」です（ts2vault の適用範囲。[../../docs/concepts.md](../../docs/concepts.md)）。
