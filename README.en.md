@@ -116,6 +116,7 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | [architecture.en.md](docs/architecture.en.md)       | Internal structure (roles, pipeline, boundary)                    |
 | [ROADMAP.en.md](docs/ROADMAP.en.md)                 | Implementation history (milestones)                               |
 | [CHANGELOG.en.md](CHANGELOG.en.md)                  | Per-release changes (Keep a Changelog)                            |
+| [design/](docs/design/)                             | Design notes (GO/NO-GO evaluations, rejection rationale)          |
 
 Japanese versions are the plain `*.md` files (e.g. [concepts.md](docs/concepts.md)).
 
