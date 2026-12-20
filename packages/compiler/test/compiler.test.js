@@ -5,7 +5,7 @@ import { xorInPlace, keySchedule } from "../src/crypto.js";
 import { MAGIC, VERSION, OP } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
-import { Assembler, loopBodyMask } from "../src/assembler.js";
+import { Assembler, loopBodyMask, dummySnippet, NUM_DUMMY_SNIPPETS } from "../src/assembler.js";
 import { verifyPool, verifyRewrite, POOL } from "../src/mba.js";
 import { hashBytes, hashString, triple32, utf8Bytes, finalizerKey } from "../src/hash.js";
 import { decodeModule, evalStream, hasWindow } from "../test-support/decode.js";
@@ -625,6 +625,128 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
   // stream P(>=1 snippet) ~ 1-(15/16)^3 ~ 0.18, so a handful of 60 seeds grow.
   // (Hot-loop cost is why the default rate is low; see DEFAULT_WEAVE_RATE.)
   assert.ok(grew >= 3, `expected some seeds to weave in a snippet, got ${grew}/60`);
+});
+
+test("M44-F: every dummy snippet is net-zero and trap-free for any below-stack contents", () => {
+  // The weave invariant (M33): each dummy snippet pushes ONLY its own values and
+  // drains them all, so after it runs the operand stack is EXACTLY as it was —
+  // for any contents below, since it never reads below what it pushed. This is
+  // what makes weaving safe at every boundary (including right after a label,
+  // where the stack may be shallow) and value-preserving. M44-F enriched the
+  // pool with deeper/non-linear fillers (a^3, a*a-a, a mixed OVER/MUL/BXOR term);
+  // this gate proves every variant — old and new — still holds the invariant.
+  //
+  // A tiny i32 evaluator mirroring the VM's wrapping ops (no DIV/MOD occurs in a
+  // snippet, so none is needed). We run each snippet on several non-empty base
+  // stacks and assert the final stack equals the base, over many RNG draws (so
+  // every variant and operand range is exercised), and that transient depth is
+  // bounded (well clear of STACK_CAP).
+  const run = (ops, base) => {
+    const st = base.slice();
+    const pop = () => st.pop() | 0;
+    let maxDepth = st.length;
+    for (const ins of ops) {
+      switch (ins.op) {
+        case "PUSHI":
+          st.push(ins.i | 0);
+          break;
+        case "ADD": {
+          const b = pop(),
+            a = pop();
+          st.push((a + b) | 0);
+          break;
+        }
+        case "SUB": {
+          const b = pop(),
+            a = pop();
+          st.push((a - b) | 0);
+          break;
+        }
+        case "MUL": {
+          const b = pop(),
+            a = pop();
+          st.push(Math.imul(a, b));
+          break;
+        }
+        case "NEG":
+          st.push(-pop() | 0);
+          break;
+        case "BAND": {
+          const b = pop(),
+            a = pop();
+          st.push((a & b) | 0);
+          break;
+        }
+        case "BOR": {
+          const b = pop(),
+            a = pop();
+          st.push(a | b | 0);
+          break;
+        }
+        case "BXOR": {
+          const b = pop(),
+            a = pop();
+          st.push((a ^ b) | 0);
+          break;
+        }
+        case "DUP":
+          st.push(st[st.length - 1] | 0);
+          break;
+        case "DROP":
+          st.pop();
+          break;
+        case "OVER":
+          st.push(st[st.length - 2] | 0);
+          break;
+        case "SWAP": {
+          const n = st.length,
+            t = st[n - 1];
+          st[n - 1] = st[n - 2];
+          st[n - 2] = t;
+          break;
+        }
+        default:
+          assert.fail(`dummy snippet used an unexpected/possibly-trapping op '${ins.op}'`);
+      }
+      maxDepth = Math.max(maxDepth, st.length);
+    }
+    return { st, maxDepth };
+  };
+
+  // A deterministic PRNG (any stream suffices; we only need varied draws).
+  let s = 0x1234abcd | 0;
+  const r = () => {
+    s = (s ^ (s << 13)) | 0;
+    s = (s ^ (s >>> 17)) | 0;
+    s = (s ^ (s << 5)) | 0;
+    return s >>> 0;
+  };
+  const bases = [[], [0], [11, 22, 33], [-1, 0x7fffffff, -0x80000000]];
+  const seen = new Set();
+  let globalMaxExtra = 0;
+  for (let i = 0; i < 5000; i++) {
+    const ops = dummySnippet(r);
+    seen.add(ops.map((o) => o.op).join(","));
+    for (const base of bases) {
+      const { st, maxDepth } = run(ops, base);
+      assert.equal(
+        st.length,
+        base.length,
+        `snippet changed stack height: ${ops.map((o) => o.op).join(" ")}`,
+      );
+      for (let k = 0; k < base.length; k++) {
+        assert.equal(st[k] | 0, base[k] | 0, `snippet mutated a below-stack value at ${k}`);
+      }
+      globalMaxExtra = Math.max(globalMaxExtra, maxDepth - base.length);
+    }
+  }
+  // All NUM_DUMMY_SNIPPETS shapes must have been produced (coverage), and the
+  // transient growth must stay small (the pass relies on this to avoid overflow).
+  assert.ok(
+    seen.size >= NUM_DUMMY_SNIPPETS,
+    `expected all ${NUM_DUMMY_SNIPPETS} snippet shapes, saw ${seen.size}`,
+  );
+  assert.ok(globalMaxExtra <= 8, `a snippet grew the stack by ${globalMaxExtra} slots (too deep)`);
 });
 
 test("M38: loopBodyMask marks exactly the span a backward jump closes (incl. nesting)", () => {
