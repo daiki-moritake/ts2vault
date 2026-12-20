@@ -197,6 +197,11 @@ export function generate(seed) {
     // same subscript generator (constant / masked-runtime / risky), so both the
     // const-fold and dynamic-selection paths are exercised and compared.
     if (chance(0.2)) return `LUT[${subscript(6, env, noCall, nested)}]`;
+    // M43: sometimes hash a prefix of the 1-D array `arr` (length 6) over a
+    // CONSTANT length 1..6. The FNV+triple32 unrolls to MUL/XOR/SHR/AND, so the
+    // reference interpreter and real VM must agree bit-for-bit on the result.
+    // Not nested inside a subscript (hash() yields a value, not a subscript).
+    if (!nested && chance(0.08)) return `hash(arr, ${1 + Math.floor(rand() * 6)})`;
     const a = pick(arrays);
     return a.name + a.dims.map((d) => `[${subscript(d, env, noCall, nested)}]`).join("");
   };

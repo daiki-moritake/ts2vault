@@ -2817,6 +2817,41 @@ test("recipe quiz-grading: streak bonus, speed bonus, and misses score as docume
   assert.deepEqual(grade(miss, 20), { correct: 7, score: 700 + 160, perfect: 0 });
 });
 
+test("recipe secret-code: correct unlocks, wrong/short fail, lockout, plaintext absent", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "secret-code/code.ts2"), "utf8");
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 5 });
+  const vm = await freshVm();
+  const SECRET = "OPEN-SESAME";
+  const attempt = (m, text) => {
+    for (let i = 0; i < 16; i++) m.set(`buf[${i}]`, i < text.length ? text.charCodeAt(i) : 0);
+    m.set("len", text.length).set("submit", 1);
+    assert.equal(m.tick(), "ok");
+    return { ok: m.get("ok"), tries: m.get("tries"), locked: m.get("locked") };
+  };
+  const fresh = () => VaultModule.create(vm, module, seed, globalIndex, nonce).set("tries", 3);
+
+  assert.deepEqual(attempt(fresh(), SECRET), { ok: 1, tries: 3, locked: 0 }, "correct unlocks");
+  assert.deepEqual(
+    attempt(fresh(), "OPEN-SESAMX"),
+    { ok: 0, tries: 2, locked: 0 },
+    "wrong code burns a try",
+  );
+  assert.deepEqual(attempt(fresh(), "OPEN"), { ok: 0, tries: 2, locked: 0 }, "short cannot match");
+
+  const m = fresh();
+  attempt(m, "nope-nope-1");
+  attempt(m, "nope-nope-2");
+  assert.deepEqual(attempt(m, "nope-nope-3"), { ok: 0, tries: 0, locked: 1 }, "three misses lock");
+  assert.deepEqual(attempt(m, SECRET), { ok: 0, tries: 0, locked: 1 }, "locked ignores correct");
+
+  // The plaintext secret must not be in the shipped bytecode.
+  assert.equal(
+    Buffer.from(module).includes(Buffer.from(SECRET, "utf8")),
+    false,
+    "plaintext code absent from the bytecode (only its hash is embedded)",
+  );
+});
+
 test("recipe rate-limit: capacity burst, refill, abuse detection, paced client clean", async () => {
   const src = await readFile(resolve(RECIPE_DIR, "rate-limit/rate_limit.ts2"), "utf8");
   const { module, seed, globalIndex, nonce } = compile(src, { seed: 5 });
@@ -2910,4 +2945,42 @@ test("recipe fixed-point: Q8 compound interest, lerp, and a >i32 multiply (mulfp
       "and it differs from the i32-wrapping result",
     );
   }
+});
+
+test('M43: hash(buf,N) on the real VM equals the JS reference, and matches a folded hash("literal")', async () => {
+  // Decisive check: the runtime hash lowered to VM ops and the compile-time
+  // folded hash("admin") agree bit-for-bit with the JS reference (hash.js).
+  // The plaintext "admin" never enters the bytecode — only its i32 hash does.
+  const src = `
+    let buf: i32[5];
+    let out: i32;
+    let match: i32;
+    export function tick(): void {
+      out = hash(buf, 5);
+      match = (hash(buf, 5) === hash("admin")) ? 1 : 0;
+    }
+  `;
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 0xabcdef, layoutSeed: 0x1357 });
+  const vm = await freshVm();
+  const codes = [..."admin"].map((c) => c.charCodeAt(0));
+
+  const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+  codes.forEach((c, i) => m.set(`buf[${i}]`, c));
+  assert.equal(m.tick(), "ok");
+  assert.equal((m.get("out") | 0) >>> 0, 0xb0943ae2, "VM runtime hash == JS reference hash(admin)");
+  assert.equal(m.get("match"), 1, 'hash(buf) === hash("admin") when buf holds "admin"');
+
+  // A one-char-different input must not match (the key is not in the bundle).
+  const m2 = VaultModule.create(vm, module, seed, globalIndex, nonce);
+  [..."admix"].map((c) => c.charCodeAt(0)).forEach((c, i) => m2.set(`buf[${i}]`, c));
+  assert.equal(m2.tick(), "ok");
+  assert.equal(m2.get("match"), 0, 'a different input does not match hash("admin")');
+
+  // The plaintext secret must not appear in the compiled module.
+  const needle = Buffer.from("admin", "utf8");
+  assert.equal(
+    Buffer.from(module).includes(needle),
+    false,
+    'the plaintext "admin" is absent from the bytecode (only its hash is embedded)',
+  );
 });
