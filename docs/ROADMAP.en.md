@@ -43,7 +43,7 @@ runtime-only).
 | M21 | Flattening runtime-cost reduction: binary-search dispatcher (O(log n)), straight-line statement block merging (obfuscation preserved) |
 | M22 | Bytecode peephole optimization (constant folding, redundant-instruction removal; `/0` preserved) |
 
-## Runtime, distribution, obfuscation hardening (M23–M35)
+## Runtime, distribution, obfuscation hardening (M23–M44-B)
 
 | M | Contents |
 | --- | --- |
@@ -66,6 +66,11 @@ runtime-only).
 | M39 | Public hardening: a production build fails closed if `keyB` is left at the public default (`allowDefaultKeyB` to opt out; dev only warns). security.md gains a "does publishing the source weaken it?" note |
 | M40 | Fixed-point ops `MULFP`/`DIVFP` (64-bit intermediate) + built-ins `mulfp`/`divfp`, making fraction math (compound interest, easing, ratios) exact in an i32-only world. Adds a fixed-point recipe. → bytecode **v7** |
 | M41 | In-browser playground (compile and run `.ts2` live — the first path that runs the real compiler in the browser) |
+| M42 | `const` array literals (`const K: i32[] = [...]`) = compile-time lookup tables (no runtime slot, no new VM op) + porting diagnostics (using `float`/`string`/`boolean`/`Math.*` yields an error that teaches the fix). Lets a TS `const [...]` table port as-is |
+| M43 | `hash()` reduction (FNV-1a + triple32): reduce a secret string to an i32 and test `hash(input) === constant`, so no plaintext stays in the bundle or VM memory. `hash("literal")` folds at compile time; `hash(buf, N)` lowers to existing MUL/XOR/SHR (no new VM op). The crypto research is recorded as a design note (naive hash + obfuscation is the practical ceiling) |
+| M43-B | Per-build keyed finalizer: wrap the triple32 core, untouched, in a bijective shell (`(triple32(x^K0)*M)^K1`, M odd) so the same secret hashes to a different i32 per build. Breaks cross-build analysis reuse (does not raise the brute-force unit cost). `hashSeed:0` disables it = the bare triple32 (dev/default and all goldens unchanged) |
+| M44 | Loki-style MBA hardening: replace the fixed 7-identity, depth-1 instruction substitution with a verified diverse pool (`mba.js`, `verifyPool`; each rewrite value/trap/stack-neutral equivalent) applied recursively (depth 3). Thickens resistance to automated simplifiers (GAMBA/MBA-Blast). No new VM op |
+| M44-B | Number-theoretic opaque predicates: add quadratic-residue identities (squares mod 2ᵏ) to the CFG-flattening opaque predicates (3 algebraic + 4 number-theoretic = 7, chosen by seed). Verified exhaustively under the 2³² wrap (only low bits of s*s, which the wrap leaves exact). SMT/Z3-stressing diversity. Implements the PARTIAL lever from the exotic-math evaluation |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 

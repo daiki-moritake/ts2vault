@@ -138,12 +138,15 @@ docs/                   documentation
 
 ## Status
 
-Production-grade (M1–M39 implemented: VM, layered obfuscation, tamper detection,
+Production-grade (M1–M44-B implemented: VM, layered obfuscation, tamper detection,
 key rotation, the `.ts2` language, CI with differential fuzzing, distribution,
 type definitions, DX — M36 resolves a runtime trap to its `.ts2` line/col, M37
 shows a source frame in dev, M38 makes per-tick steps measurable and optimizes
-hot-loop obfuscation cost, M39 adds public-release key hardening). See
-[docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+hot-loop obfuscation cost, M39 adds public-release key hardening, M40 fixed-point
+arithmetic, M41 an in-browser playground, M42 `const` array literals + porting
+diagnostics, M43 the plaintext-free `hash()` reduction + a per-build keyed
+finalizer (M43-B), M44 Loki-style MBA hardening + number-theoretic opaque
+predicates (M44-B)). See [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 > Obfuscation raises the cost of static analysis; it does not make it impossible
 > (dynamic tracing is still possible). Threat model: [docs/security.en.md](docs/security.en.md).
