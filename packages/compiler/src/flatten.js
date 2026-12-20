@@ -321,16 +321,20 @@ function flattenBody(
   // otherwise do. `JZ`/`JNZ` picks the always-taken edge to the real body.
   //
   // The family is DIVERSE on purpose (M44-B adds number-theoretic variants to
-  // M26's algebraic ones): a single pattern-matcher that recognizes one identity
-  // must still prove each of the others, and the harder variants use quadratic
-  // residues, which push an SMT solver toward nonlinear integer arithmetic where
-  // it stalls (docs/design/exotic-math-analogies.md). Variants 3-6 rely ONLY on
-  // the LOW bits of s*s: squares modulo 2^k depend only on s mod 2^k and are
-  // UNAFFECTED by the 32-bit wrap (2^k | 2^32), so each identity proven over the
-  // integers holds bit-for-bit on the VM's wrapping MUL. All six are verified
-  // exhaustively over the residues and a dense i32 sample by the compiler test.
+  // M26's algebraic ones; M44-E adds more, chosen to vary the OP FINGERPRINT —
+  // complement ~s forms and a BXOR equality test, not just subtract-compare): a
+  // single pattern-matcher that recognizes one identity must still prove each of
+  // the others, and the harder variants use quadratic residues, which push an SMT
+  // solver toward nonlinear integer arithmetic where it stalls
+  // (docs/design/exotic-math-analogies.md). The residue variants (3,4,5,6,9,10)
+  // rely ONLY on the LOW bits of s*s: squares modulo 2^k depend only on s mod 2^k
+  // and are UNAFFECTED by the 32-bit wrap (2^k | 2^32), so each identity proven
+  // over the integers holds bit-for-bit on the VM's wrapping MUL; the complement
+  // variants (7,8) are all-bits identities (s|~s==-1, s&~s==0, ~s lowered as
+  // -s-1). All 11 are verified exhaustively over the residues and a dense i32
+  // sample by the compiler test (docs/design/numtheory-opaque-predicates.md).
   const decoyIds = decoys.map((d) => d.id);
-  const NUM_OPAQUE_VARIANTS = 7;
+  const NUM_OPAQUE_VARIANTS = 11;
   const emitOpaqueConsume = (realLabel) => {
     // Precondition: state id `s` is on top of the stack.
     const variant = rng() % NUM_OPAQUE_VARIANTS;
@@ -409,7 +413,7 @@ function flattenBody(
       instrs.push({ op: "DROP" }); // ... p
       instrs.push({ op: "JNZ", label: realLabel });
       pushDead();
-    } else {
+    } else if (variant === 6) {
       // Number-theoretic (affine coefficient): 7*s*s mod 4 is in {0,3} (since
       // s*s mod 4 in {0,1}), so (7*s*s + 3) & 3 is in {3,2}, never 0 -> JNZ real.
       instrs.push({ op: "DUP" });
@@ -417,6 +421,56 @@ function flattenBody(
       instrs.push({ op: "PUSHI", i: 7 });
       instrs.push({ op: "MUL" });
       instrs.push({ op: "PUSHI", i: 3 });
+      instrs.push({ op: "ADD" });
+      instrs.push({ op: "PUSHI", i: 3 });
+      instrs.push({ op: "BAND" });
+      instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
+    } else if (variant === 7) {
+      // Algebraic (complement): s | ~s == -1 for every i32, so (s | ~s) + 1 == 0
+      // -> JZ real. There is no bitwise-NOT opcode, so ~s is formed as -s - 1
+      // (the VM/.ts2 lowering of ~), giving a distinct op fingerprint (NEG + the
+      // BOR of a value with its complement) from the residue variants.
+      instrs.push({ op: "DUP" }); // s s
+      instrs.push({ op: "NEG" }); // s -s
+      instrs.push({ op: "PUSHI", i: 1 });
+      instrs.push({ op: "SUB" }); // s (-s-1) = s ~s
+      instrs.push({ op: "BOR" }); // s | ~s == -1
+      instrs.push({ op: "PUSHI", i: 1 });
+      instrs.push({ op: "ADD" }); // -1 + 1 == 0
+      instrs.push({ op: "JZ", label: realLabel });
+      pushDead();
+    } else if (variant === 8) {
+      // Algebraic (complement): s & ~s == 0 for every i32 -> JZ real. ~s = -s-1.
+      instrs.push({ op: "DUP" }); // s s
+      instrs.push({ op: "NEG" });
+      instrs.push({ op: "PUSHI", i: 1 });
+      instrs.push({ op: "SUB" }); // s ~s
+      instrs.push({ op: "BAND" }); // s & ~s == 0
+      instrs.push({ op: "JZ", label: realLabel });
+      pushDead();
+    } else if (variant === 9) {
+      // Number-theoretic (mod 16, xor-equality test): a square mod 16 is in
+      // {0,1,4,9}, never 8, so (s*s & 15) ^ 8 is never 0 -> JNZ real. The BXOR
+      // equality test is a different shape from the SUB-based residue variants.
+      // Low 4 bits are wrap-exact.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 15 });
+      instrs.push({ op: "BAND" });
+      instrs.push({ op: "PUSHI", i: 8 });
+      instrs.push({ op: "BXOR" });
+      instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
+    } else {
+      // Number-theoretic (affine coefficient 3): 3*s*s mod 4 is in {0,3} (s*s
+      // mod 4 in {0,1}), so (3*s*s + 2) & 3 is in {2,1}, never 0 -> JNZ real. A
+      // distinct coefficient and constant from variant 6's (7, +3).
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 3 });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 2 });
       instrs.push({ op: "ADD" });
       instrs.push({ op: "PUSHI", i: 3 });
       instrs.push({ op: "BAND" });

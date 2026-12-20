@@ -379,6 +379,14 @@ test("M44-B: every opaque-predicate identity is constant for all i32 under 2^32 
       },
     },
     { want: "nz", f: (s) => ((imul(7, imul(s, s)) + 3) & 3) | 0 }, // variant 6
+    // variant 7: s | ~s == -1 -> (s | ~s) + 1 == 0 (~s lowered as -s-1)
+    { want: "z", f: (s) => ((s | ((-s - 1) | 0)) + 1) | 0 },
+    // variant 8: s & ~s == 0 (~s = -s-1)
+    { want: "z", f: (s) => (s & ((-s - 1) | 0)) | 0 },
+    // variant 9: square mod 16 never 8 -> (s*s & 15) ^ 8 != 0
+    { want: "nz", f: (s) => ((imul(s, s) & 15) ^ 8) | 0 },
+    // variant 10: 3*s*s mod 4 in {0,3} -> (3*s*s + 2) & 3 in {2,1}, never 0
+    { want: "nz", f: (s) => ((imul(3, imul(s, s)) + 2) & 3) | 0 },
   ];
   // Dense sweep: every residue mod 8 is hit many times by the small range, plus
   // i32 edges and a pseudo-random spread (catches any wrap/sign surprise).
@@ -814,6 +822,35 @@ test("M44-D: multi-level constant splitting deepens the tree yet stays exact and
     deepMax = Math.max(deepMax, deepPushc);
   }
   assert.ok(sawDeeperThanTwo, `expected some seeds to recurse past 2 leaves; max was ${deepMax}`);
+});
+
+test("assembler: code over the u16 jump-target limit is rejected (not silently truncated)", () => {
+  // Jump/const operands are u16, so the whole code region must fit in 65535
+  // bytes (assembler.js Pass 1). This is a HARD limit — a real game's logic is
+  // nowhere near it, but the differential fuzzer (random generation + the
+  // obfuscation passes, which only ADD bytes) can produce an over-limit program,
+  // and that must be a clean, named error, never a silent u16 wrap that would
+  // miscompile every jump. Pin both sides of the boundary so a future change to
+  // instruction sizing or the limit can't regress it unnoticed.
+  //
+  // Build the body from 1-byte, stack-neutral ops (DUP;DROP pairs) so the
+  // assembled size is predictable and no obfuscation pass transforms it; weave
+  // off and no PUSHI means the stream passes through to byte emission intact.
+  const mk = (n) => {
+    const body = [];
+    for (let i = 0; i < n; i++) body.push({ op: "DUP" }, { op: "DROP" });
+    body.push({ op: "HALT" });
+    return body;
+  };
+  const asm = () => new Assembler(1, 1, { weave: false, splitDepth: 0 });
+  // Just over the limit: 2*33000 + 1 = 66001 bytes > 65535 -> must throw.
+  assert.throws(
+    () => asm().assemble(mk(33000)),
+    /code too large for u16 jump targets/,
+    "an over-limit program must be rejected with the named error",
+  );
+  // Comfortably under the limit: must assemble without throwing.
+  assert.doesNotThrow(() => asm().assemble(mk(1000)), "a small program must assemble fine");
 });
 
 test("if/else compiles", () => {

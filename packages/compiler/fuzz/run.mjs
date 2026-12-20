@@ -64,7 +64,7 @@ let traps = 0;
 /** @type {Record<string, number>} */
 const trapTotals = Object.create(null);
 
-for (let s = START; s < START + COUNT; s++) {
+seedLoop: for (let s = START; s < START + COUNT; s++) {
   const src = generate(s);
 
   // Skip a seed whose source TypeScript itself cannot parse. The generator can
@@ -101,6 +101,17 @@ for (let s = START; s < START + COUNT; s++) {
         flattenChunk: 1 + (s % 6),
       });
     } catch (e) {
+      // The generator can emit a program so large its assembled code exceeds the
+      // u16 jump-target limit (65535 bytes). That is a HARD, documented compiler
+      // constraint (assembler.js Pass 1), not a miscompile — a real game's logic
+      // is nowhere near it, and the obfuscation passes only add to an already
+      // over-limit baseline. Treat it like the tsParseRejects / Reference skips
+      // above: skip this seed rather than crash the whole run. (The rotating
+      // seed window means which seeds hit this varies run to run.)
+      if (/code too large for u16 jump targets/.test(e.message)) {
+        skipped++;
+        continue seedLoop;
+      }
       if (e instanceof CompileError) {
         // The reference accepted a program the compiler rejects: a real gap
         // between the two models worth seeing, but not a miscompile.
