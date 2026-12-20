@@ -14,15 +14,16 @@ ts2vault の `@ts2vault/vite` は **Vite プラグイン**です。したがっ�
 | スタック                         | 対応     | 備考                                                                 |
 | -------------------------------- | -------- | -------------------------------------------------------------------- |
 | **React + Vite**                 | ✅ 公式  | `@ts2vault/runtime/react` の `useVaultCanvas` / `useVault` を同梱     |
-| Vue + Vite                       | ✅       | フレームワーク非依存の `VaultModule` API を使う（[下記](#他スタックへの応用)） |
-| Svelte / SvelteKit               | ✅       | 同上。SvelteKit は VM を **クライアントのみ**で動かす（SSR 不可）     |
+| **Vue + Vite**                   | ✅ 公式  | `@ts2vault/runtime/vue` の `useVaultCanvas` / `useVault` を同梱       |
+| **Svelte / SvelteKit**           | ✅ 公式  | `@ts2vault/runtime/svelte` の `vaultCanvas` / `createVault` を同梱（SvelteKit は VM を**クライアントのみ**で） |
 | バニラ JS + Vite                 | ✅       | `loadVm` + `VaultModule.create` を直接使う最小構成                    |
 | Astro（Vite ベース）             | ✅       | アイランドをクライアントで水和し、その中で VM を動かす               |
 | **Next.js（既定）/ webpack 等**  | ❌       | Vite を使わないため非対応。Vite ベースへ寄せるか別経路が必要         |
 
 > このクイックスタートは **React + Vite** を軸に、最小の手順を示します。
-> 他スタックは同じ VM・同じ runtime を使い、React バインディングの代わりに
-> フレームワーク非依存 API を呼ぶだけです（[他スタックへの応用](#他スタックへの応用)）。
+> Vue・Svelte には公式バインディングがあり（[Vue](#vue-の公式バインディング) /
+> [Svelte](#svelte-の公式バインディング)）、その他のスタックは同じ VM・同じ
+> runtime をフレームワーク非依存 API で使います（[下記](#フレームワーク非依存-apiバニラ-js-など)）。
 
 ## 0. 前提
 
@@ -273,31 +274,93 @@ TS2VAULT_KEY_B=0xＡＢＣＤ... npm run build:vm
 `allowDefaultKeyB: true` を渡してエラーを回避できます（本番では使わないこと）。
 詳細とソース公開時の強度の整理は [security.md](security.md) を参照してください。
 
-## 他スタックへの応用
+## Vue の公式バインディング
 
-React 以外のスタックでも、**同じ VM・同じ runtime** を使います。異なるのは
-React バインディング（`useVault` / `useVaultCanvas`）の代わりに、
-フレームワーク非依存の `VaultModule` API を直接呼ぶ点だけです。
+React と対になる composable を `@ts2vault/runtime/vue` に同梱しています
+（`useVault` / `useVaultCanvas`）。返り値の `ready`/`error`/`trap`/`state` は
+Vue の **ref** なので、テンプレートでそのまま使えます。動くデモは
+[examples/demo-vue](../examples/demo-vue)。
+
+```vue
+<script setup>
+import { useVaultCanvas } from "@ts2vault/runtime/vue";
+import logic from "./game.ts2?vault";
+
+const { ready, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
+  width: 320,
+  height: 180,
+  initial: { lives: 3 },
+  onTrap: (info) => console.warn("[ts2vault]", info.name, info.message),
+});
+</script>
+
+<template>
+  <canvas ref="canvasRef" style="width: 320px; height: 180px" />
+  <p v-if="trap">VM trap: {{ trap }} — <button @click="recover({ lives: 3 })">Reset</button></p>
+</template>
+```
+
+canvas を使わないスカラー計算は `useVault` を使い、`state.value` から結果を読み、
+`tick()` を自分で呼びます（採点・検証・料金計算など）。
+
+## Svelte の公式バインディング
+
+`@ts2vault/runtime/svelte` は **action** `vaultCanvas`（canvas 用）と
+**store** `createVault`（スカラー計算用）を同梱します。このバインディングは
+`svelte` を import しないため **Svelte 3/4/5 すべてで動きます**。動くデモは
+[examples/demo-svelte](../examples/demo-svelte)。
+
+```svelte
+<script>
+  import { vaultCanvas } from "@ts2vault/runtime/svelte";
+  import logic from "./game.ts2?vault";
+
+  let handle = null; // onReady で set/recover を受け取る（action は値を返せないため）
+  const params = {
+    logic, width: 320, height: 180, initial: { lives: 3 },
+    onReady: (h) => (handle = h),
+    onTrap: (info) => console.warn("[ts2vault]", info.name),
+  };
+</script>
+
+<canvas use:vaultCanvas={params} style="width: 320px; height: 180px"></canvas>
+<button on:click={() => handle?.recover({ lives: 3 })}>Reset</button>
+```
+
+スカラー計算は store を使います。`$vault` が `{ ready, error, trap, state }` で、
+`vault.set(...)` / `vault.tick()` をハンドラから呼べます。
+
+```svelte
+<script>
+  import { createVault } from "@ts2vault/runtime/svelte";
+  import logic from "./score.ts2?vault";
+  const vault = createVault(logic, { initial: { answer: 42 } });
+</script>
+
+<button on:click={() => { vault.set("guess", 42); vault.tick(); }}>採点</button>
+<p>score: {$vault.state.score ?? 0}</p>
+```
+
+> **SvelteKit** では VM をクライアントのみで動かします。`vaultCanvas` は
+> `<canvas>` に適用するのでブラウザでのみ走り、`createVault` もブラウザで
+> `loadVm` します（SSR 中は空の初期ビューのまま）。
+
+## フレームワーク非依存 API（バニラ JS など）
+
+バインディングが無いスタックでも、`VaultModule` を直接使えます（React/Vue/Svelte
+のバインディングもこの API の薄いラッパーです）。
 
 ```js
-// どのフレームワークでも共通。Vite プラグインが渡す logic を使う。
 import { loadVm, VaultModule } from "@ts2vault/runtime";
 import logic from "./game.ts2?vault";
 
 const vm = await loadVm(logic.wasm);
-const m = VaultModule.create(
-  vm,
-  logic.module,
-  logic.seed,
-  logic.globalIndex,
-  logic.nonce,
-  logic.srcMap,
-);
+const m = VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce, logic.srcMap);
 
 m.set("lives", 3);
 const result = m.tick(); // "ok" またはトラップ名
 const score = m.get("score");
-const cmds = m.drawCommands(); // 描画コマンド（canvas に流せる）
+const cmds = m.drawCommands(); // 描画コマンド
 ```
 
 canvas 描画は `@ts2vault/runtime/canvas` と `@ts2vault/runtime/backends` の
@@ -308,14 +371,8 @@ import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
 import { createBackend } from "@ts2vault/runtime/backends";
 ```
 
-- **Vue + Vite**：`onMounted` で `loadVm` → `VaultModule.create`、
-  `requestAnimationFrame` ループで `m.tick()` と描画。状態は `ref` に反映。
-- **Svelte / SvelteKit**：`onMount`（クライアントのみ）で同様に初期化。
-  SvelteKit は SSR 中に VM を触らないよう、必ず `onMount` 内で行う。
-- **バニラ JS + Vite**：上記スニペットをそのまま使い、`requestAnimationFrame`
-  で回すだけ。
-
-いずれも `.ts2`・`vite.config.js`・本番の keyB 設定（§2・§3・§5）は共通です。
+いずれのスタックでも `.ts2`・`vite.config.js`・本番の keyB 設定（§2・§3・§5）は
+共通です。
 
 ## 動く実例（レシピ集）
 

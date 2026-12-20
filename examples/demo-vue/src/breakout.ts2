@@ -1,0 +1,256 @@
+// ts2vault flagship demo — a real, real-time game.
+//
+// This is NOT a turn-based toy: tick() runs 60 times a second and advances a
+// continuous physics simulation (ball velocity, wall/paddle reflection), tests
+// collisions against an array of bricks, keeps score and lives, and renders the
+// whole scene with draw commands. Every byte of this logic compiles to
+// encrypted, polymorphic bytecode and runs inside the Wasm VM. React/DOM only
+// ever sees a <canvas> and the host-written input slots below.
+//
+// Coordinates are logical pixels on a 320x180 field. Positions and velocities
+// are kept in 1/256-pixel FIXED POINT so the ball moves smoothly at sub-pixel
+// speeds (there are no floats in the subset — i32 only). `>> 8` (an arithmetic
+// right shift, M10) converts fixed point back to a screen pixel.
+//
+// Language features on show: const folding + bit ops + else-if (M10); 2-D
+// arrays + break/continue + for-loops (M11); the Over enum, `++`/`--`
+// increments, and `+=` compound assignment (M13); and labeled break and the
+// built-in clamp() (M14).
+
+// --- field / object geometry, as named compile-time constants (M10) ------
+// `const` values are folded at compile time and inlined at every use — they
+// take no runtime state slot, so naming the magic numbers costs nothing.
+
+const W: i32 = 320;        // playfield width
+const H: i32 = 180;        // playfield height
+const FP: i32 = 8;         // fixed-point shift: screen px = fixed >> FP (/256)
+
+const PADDLE_W: i32 = 48;
+const PADDLE_Y: i32 = 164;
+const BALL_SZ: i32 = 4;
+
+const COLS: i32 = 10;      // brick columns
+const ROWS: i32 = 4;       // brick rows
+const NBRICK: i32 = COLS * ROWS;   // 40 — const expression over consts
+const BRICK_W: i32 = 28;
+const BRICK_H: i32 = 10;
+const BRICK_GAP: i32 = 2;
+const BRICK_TOP: i32 = 16;
+const BRICK_X0: i32 = 2;
+
+// Colors as 0xRRGGBBAA, composed with bitwise OR + shifts (M10) to show the
+// packing that bit ops make natural. 0x60A5FAFF spelled out: R=0x60 G=0xA5 ...
+const C_BG: i32 = 0x0F172AFF;
+const C_PLAYER: i32 = 0x60A5FAFF;
+const C_RED: i32 = 0xF87171FF;
+const C_AMBER: i32 = 0xFBBF24FF;
+const C_GREEN: i32 = 0x4ADE80FF;
+const C_WHITE: i32 = 0xFFFFFFFF;
+const C_PADDLE: i32 = 0xE2E8F0FF;
+const C_HUD: i32 = 0x94A3B8FF;
+
+// Game outcome as an enum (M13): named states instead of magic 0/1/2. Enum
+// members fold to i32 at compile time and take no runtime slot, exactly like
+// `const`. `over` below holds one of these.
+enum Over {
+  Playing,   // 0
+  Win,       // 1
+  Lose,      // 2
+}
+
+// --- state slots (the ONLY thing the host sees, over linear memory) ------
+
+let ballX: i32;   // fixed point (pixels * 256)
+let ballY: i32;   // fixed point
+let ballVX: i32;  // fixed point per tick
+let ballVY: i32;  // fixed point per tick
+let paddleX: i32; // left edge, screen pixels
+let score: i32;
+let lives: i32;
+let live: i32;    // bricks still standing
+let over: i32;    // one of Over.Playing / Over.Win / Over.Lose (M13 enum)
+
+// Host input slots (set by React from the keyboard each frame):
+let moveL: i32;   // 1 while the left key is held
+let moveR: i32;   // 1 while the right key is held
+let serve: i32;   // host pulses 1 to launch a ball sitting on the paddle
+let docked: i32;  // 1 while the ball rides the paddle waiting to be served
+let started: i32; // 0 until the VM has set up the board on the first tick
+
+// Brick grid as a 2-D array (M11): bricks[row][col], 1 = present, 0 = broken.
+// Row-major; the host sees it flattened (bricks[0]..bricks[39]).
+let bricks: i32[4][10];
+
+// --- helpers (real VM call frames: CALL/RET, frame-local args) -----------
+
+// `clamp(v, lo, hi)` is now a built-in (M14), a pure macro over min/max — no
+// user helper needed. (abs/sign are built in too.)
+
+// Axis-aligned overlap test between the ball (bx,by sized BALL_SZ) and a box
+// (x,y,w,h). Returns 1 on overlap, else 0 (branch-free via && chain).
+function hit(bx: i32, by: i32, x: i32, y: i32, w: i32, h: i32): i32 {
+  return bx + BALL_SZ > x && bx < x + w && by + BALL_SZ > y && by < y + h;
+}
+
+// Dock the ball at rest on the paddle, waiting for a serve. A void helper (M10)
+// called as a statement from two places — no return value, so the subset no
+// longer forces a dummy `return`.
+function dock(): void {
+  docked = 1;
+  ballVX = 0;
+  ballVY = 0;
+  ballX = (paddleX + 22) << FP;
+  ballY = 158 << FP;
+}
+
+// --- the frame ------------------------------------------------------------
+
+export function tick(): void {
+  // ---- first-frame setup: the VM builds its own board ----
+  // The host only seeds scalar slots (paddleX, lives, ...); the brick grid and
+  // the docked ball are set up here, inside the VM, so the whole game state
+  // originates from logic the browser never sees.
+  if (started == 0) {
+    for (let br: i32 = 0; br < ROWS; br++) {        // M13 ++ in the for-update
+      for (let bc: i32 = 0; bc < COLS; bc++) {
+        bricks[br][bc] = 1;
+      }
+    }
+    live = NBRICK;
+    if (lives <= 0) { lives = 3; }
+    paddleX = (W - PADDLE_W) / 2;
+    dock();           // void helper, called as a statement (M10)
+    over = Over.Playing;
+    score = 0;
+    started = 1;
+  }
+
+  // ---- input: move the paddle (screen pixels per frame) ----
+  if (moveL != 0) {
+    paddleX = clamp(paddleX - 4, 0, W - PADDLE_W);
+  }
+  if (moveR != 0) {
+    paddleX = clamp(paddleX + 4, 0, W - PADDLE_W);
+  }
+
+  // ---- serve: launch a docked ball up and to the right ----
+  if (docked != 0) {
+    ballX = (paddleX + 22) << FP;
+    ballY = 158 << FP;
+    if (serve != 0 && over == Over.Playing) {
+      docked = 0;
+      ballVX = 180;
+      ballVY = 0 - 300;
+    }
+  }
+  serve = 0; // consume the pulse
+
+  // ---- physics: integrate + reflect (only while playing & launched) ----
+  if (over == Over.Playing && docked == 0) {
+    ballX = ballX + ballVX;
+    ballY = ballY + ballVY;
+
+    // fixed point -> screen pixels via arithmetic right shift (M10)
+    let px: i32 = ballX >> FP;
+    let py: i32 = ballY >> FP;
+
+    // left / right walls
+    if (px < 0) {
+      ballX = 0;
+      ballVX = 0 - ballVX;
+    }
+    if (px > W - BALL_SZ) {
+      ballX = (W - BALL_SZ) << FP;
+      ballVX = 0 - ballVX;
+    }
+    // top wall
+    if (py < 0) {
+      ballY = 0;
+      ballVY = 0 - ballVY;
+    }
+
+    // recompute after wall clamp
+    px = ballX >> FP;
+    py = ballY >> FP;
+
+    // paddle: reflect up, and steer horizontally by where it struck.
+    if (ballVY > 0 && hit(px, py, paddleX, PADDLE_Y, PADDLE_W, 6) != 0) {
+      ballY = (PADDLE_Y - BALL_SZ) << FP;
+      ballVY = 0 - ballVY;
+      // offset from paddle center in [-24, 24] -> add spin to VX
+      let off: i32 = px + 2 - (paddleX + PADDLE_W / 2);
+      ballVX = clamp(ballVX + off * 6, 0 - 420, 420);
+    }
+
+    // bricks: ROWS x COLS 2-D grid. Break at most one per frame (first overlap).
+    // Nested loops over bricks[row][col] with `continue` (skip broken cells);
+    // on a hit, a single labeled `break scan` (M14) leaves BOTH loops at once —
+    // cleaner than the old `struck` guard that re-checked at the top of each row.
+    scan: for (let row: i32 = 0; row < ROWS; row++) {
+      for (let col: i32 = 0; col < COLS; col++) {
+        if (bricks[row][col] == 0) { continue; }   // already broken
+        const bxp: i32 = BRICK_X0 + col * (BRICK_W + BRICK_GAP);  // M14 local const
+        const byp: i32 = BRICK_TOP + row * (BRICK_H + BRICK_GAP);
+        if (hit(px, py, bxp, byp, BRICK_W, BRICK_H) != 0) {
+          bricks[row][col] = 0;
+          live--;              // M13 decrement
+          score += 10;         // compound assignment
+          ballVY = 0 - ballVY;   // reflect vertically
+          break scan;            // one brick per frame — exit both loops (M14)
+        }
+      }
+    }
+
+    // fell past the bottom: lose a life, re-dock (or game over)
+    if (py > H) {
+      lives--;           // M13 decrement
+      if (lives <= 0) {
+        over = Over.Lose;
+      } else {
+        dock();         // re-dock the ball for the next serve (M10 void call)
+      }
+    }
+
+    // cleared every brick: win
+    if (live <= 0) {
+      over = Over.Win;
+    }
+  }
+
+  // ===================== render the scene =====================
+  clear(C_BG);
+
+  // bricks: nested 2-D loop (M11). Per-row tint via else-if (M10); the 4th row
+  // falls through to C_PLAYER.
+  for (let r: i32 = 0; r < ROWS; r++) {
+    let color: i32 = C_PLAYER;
+    if (r == 0) { color = C_RED; }
+    else if (r == 1) { color = C_AMBER; }
+    else if (r == 2) { color = C_GREEN; }
+    for (let c: i32 = 0; c < COLS; c++) {
+      if (bricks[r][c] == 0) { continue; }  // skip broken cells
+      rect(BRICK_X0 + c * (BRICK_W + BRICK_GAP),
+           BRICK_TOP + r * (BRICK_H + BRICK_GAP),
+           BRICK_W, BRICK_H, color);
+    }
+  }
+
+  // paddle
+  rect(paddleX, PADDLE_Y, PADDLE_W, 6, C_PADDLE);
+
+  // ball
+  rect(ballX >> FP, ballY >> FP, BALL_SZ, BALL_SZ, C_WHITE);
+
+  // HUD: score (top-left) and lives as pips (top-right)
+  number(6, 4, score, C_HUD);
+  for (let k: i32 = 0; k < lives; k++) {
+    rect(W - 20 - k * 8, 5, 5, 5, C_GREEN);
+  }
+
+  // outcome banner — else-if (M10) over the Over enum (M13)
+  if (over == Over.Win) {
+    rect(0, H / 2 - 4, W, 10, C_GREEN); // win: green strip
+  } else if (over == Over.Lose) {
+    rect(0, H / 2 - 4, W, 10, C_RED);   // lose: red strip
+  }
+}

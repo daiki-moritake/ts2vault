@@ -115,6 +115,8 @@ packages/compiler/      TS サブセット → 独自バイトコード（多態
 packages/vite-plugin/   @ts2vault/vite — .ts2 を暗号化バイトコードへ、VM wasm 配信も自動
 packages/runtime/       wasm ロード / 線形メモリ境界 / フレームワーク連携
 examples/demo-react/    Vite + React 動作デモ（汎用基盤のゲーム応用例）
+examples/demo-vue/      Vite + Vue 動作デモ（同じゲームを公式 Vue バインディングで）
+examples/demo-svelte/   Vite + Svelte 動作デモ（同じゲームを公式 Svelte バインディングで）
 examples/recipes/       非ゲームの実用レシピ（ライセンス検証・採点・レート制限）+ 検証スクリプト
 tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
 docs/                   ドキュメント

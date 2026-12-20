@@ -15,15 +15,16 @@ running it inside an existing web app. For the concepts and the big picture see
 | Stack                             | Supported | Notes                                                                 |
 | --------------------------------- | --------- | --------------------------------------------------------------------- |
 | **React + Vite**                  | ✅ first-class | Ships `useVaultCanvas` / `useVault` in `@ts2vault/runtime/react`   |
-| Vue + Vite                        | ✅        | Use the framework-agnostic `VaultModule` API ([below](#other-stacks)) |
-| Svelte / SvelteKit                | ✅        | Same. On SvelteKit run the VM **client-side only** (no SSR)           |
+| **Vue + Vite**                    | ✅ first-class | Ships `useVaultCanvas` / `useVault` in `@ts2vault/runtime/vue`     |
+| **Svelte / SvelteKit**            | ✅ first-class | Ships `vaultCanvas` / `createVault` in `@ts2vault/runtime/svelte` (SvelteKit: VM is **client-side only**) |
 | Vanilla JS + Vite                 | ✅        | Call `loadVm` + `VaultModule.create` directly — the minimal setup     |
 | Astro (Vite-based)                | ✅        | Hydrate an island on the client and run the VM inside it              |
 | **Next.js (default) / webpack**   | ❌        | Not Vite — unsupported. Move to a Vite-based stack or wire separately |
 
-> This quickstart centers on **React + Vite**. Other stacks use the same VM and
-> the same runtime; they just call the framework-agnostic API instead of the
-> React bindings ([Other stacks](#other-stacks)).
+> This quickstart centers on **React + Vite**. Vue and Svelte have first-class
+> bindings too ([Vue](#the-vue-binding) / [Svelte](#the-svelte-binding)); any
+> other Vite stack uses the same VM and runtime through the framework-agnostic
+> API ([below](#framework-agnostic-api-vanilla-js-etc)).
 
 ## 0. Prerequisites
 
@@ -274,48 +275,102 @@ Only for a deliberate validation build at the default may you pass
 For the details and what publishing the source does/doesn't weaken, see
 [security.en.md](security.en.md).
 
-## Other stacks
+## The Vue binding
 
-Other stacks use the **same VM and the same runtime**. The only difference is
-that instead of the React bindings (`useVault` / `useVaultCanvas`) you call the
-framework-agnostic `VaultModule` API directly.
+The React counterpart composables ship in `@ts2vault/runtime/vue` (`useVault` /
+`useVaultCanvas`). The returned `ready`/`error`/`trap`/`state` are Vue **refs**,
+so they work directly in a template. Working demo:
+[examples/demo-vue](../examples/demo-vue).
+
+```vue
+<script setup>
+import { useVaultCanvas } from "@ts2vault/runtime/vue";
+import logic from "./game.ts2?vault";
+
+const { ready, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
+  width: 320,
+  height: 180,
+  initial: { lives: 3 },
+  onTrap: (info) => console.warn("[ts2vault]", info.name, info.message),
+});
+</script>
+
+<template>
+  <canvas ref="canvasRef" style="width: 320px; height: 180px" />
+  <p v-if="trap">VM trap: {{ trap }} — <button @click="recover({ lives: 3 })">Reset</button></p>
+</template>
+```
+
+For non-canvas scalar logic use `useVault`: read the result from `state.value`
+and call `tick()` yourself (grading, validation, pricing).
+
+## The Svelte binding
+
+`@ts2vault/runtime/svelte` ships an **action** `vaultCanvas` (for a canvas) and
+a **store** `createVault` (for scalar logic). The binding does not import
+`svelte`, so it works across **Svelte 3/4/5**. Working demo:
+[examples/demo-svelte](../examples/demo-svelte).
+
+```svelte
+<script>
+  import { vaultCanvas } from "@ts2vault/runtime/svelte";
+  import logic from "./game.ts2?vault";
+
+  let handle = null; // onReady hands back set/recover (an action can't return values)
+  const params = {
+    logic, width: 320, height: 180, initial: { lives: 3 },
+    onReady: (h) => (handle = h),
+    onTrap: (info) => console.warn("[ts2vault]", info.name),
+  };
+</script>
+
+<canvas use:vaultCanvas={params} style="width: 320px; height: 180px"></canvas>
+<button on:click={() => handle?.recover({ lives: 3 })}>Reset</button>
+```
+
+For scalar logic use the store: `$vault` is `{ ready, error, trap, state }`, and
+`vault.set(...)` / `vault.tick()` work in a handler.
+
+```svelte
+<script>
+  import { createVault } from "@ts2vault/runtime/svelte";
+  import logic from "./score.ts2?vault";
+  const vault = createVault(logic, { initial: { answer: 42 } });
+</script>
+
+<button on:click={() => { vault.set("guess", 42); vault.tick(); }}>grade</button>
+<p>score: {$vault.state.score ?? 0}</p>
+```
+
+> **SvelteKit:** run the VM client-side only. `vaultCanvas` applies to a
+> `<canvas>` so it runs only in the browser, and `createVault` calls `loadVm` in
+> the browser too (during SSR it stays at the empty initial view).
+
+## Framework-agnostic API (vanilla JS, etc.)
+
+Stacks without a binding use `VaultModule` directly (the React/Vue/Svelte
+bindings are thin wrappers over this API).
 
 ```js
-// Same in any framework — use the logic the Vite plugin hands you.
 import { loadVm, VaultModule } from "@ts2vault/runtime";
 import logic from "./game.ts2?vault";
 
 const vm = await loadVm(logic.wasm);
-const m = VaultModule.create(
-  vm,
-  logic.module,
-  logic.seed,
-  logic.globalIndex,
-  logic.nonce,
-  logic.srcMap,
-);
+const m = VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce, logic.srcMap);
 
 m.set("lives", 3);
 const result = m.tick(); // "ok" or a trap name
 const score = m.get("score");
-const cmds = m.drawCommands(); // draw commands you can render to a canvas
+const cmds = m.drawCommands(); // draw commands
 ```
 
-Canvas rendering is done with the helpers in `@ts2vault/runtime/canvas` and
+Canvas rendering uses the helpers in `@ts2vault/runtime/canvas` and
 `@ts2vault/runtime/backends`.
 
 ```js
 import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
 import { createBackend } from "@ts2vault/runtime/backends";
 ```
-
-- **Vue + Vite:** `loadVm` → `VaultModule.create` in `onMounted`, then a
-  `requestAnimationFrame` loop calling `m.tick()` and rendering; reflect state
-  into a `ref`.
-- **Svelte / SvelteKit:** initialize the same way in `onMount` (client-side
-  only). On SvelteKit, never touch the VM during SSR — always do it in `onMount`.
-- **Vanilla JS + Vite:** use the snippet above and drive it with
-  `requestAnimationFrame`.
 
 In every case the `.ts2`, `vite.config.js`, and the production keyB setup
 (§2, §3, §5) are the same.
