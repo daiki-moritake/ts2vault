@@ -7,7 +7,7 @@ of each layer, see [security.en.md](security.en.md) (obfuscation / defense),
 [bytecode.en.md](bytecode.en.md) (VM spec), and [language.en.md](language.en.md)
 (`.ts2`).
 
-The bytecode is currently at **v6**. Many milestones add obfuscation or language
+The bytecode is currently at **v7**. Many milestones add obfuscation or language
 features without changing the VM or the bytecode format (compiler- or
 runtime-only).
 
@@ -60,3 +60,21 @@ runtime-only).
 | M33 | Dummy-op weaving: insert net-zero short sequences at instruction boundaries (breaking the disassembler's "every instruction is live" assumption) |
 | M34 | Division/modulo MBA: hide the shape of `/` and `%` while preserving the divide-by-zero trap (one variant removes the MOD opcode) |
 | M35 | DX: surface `.ts2` compile errors as structured Vite/Rollup errors (file:line:column + code frame) |
+| M36 | DX: resolve a runtime trap's faulting pc to a `.ts2` line/column (compiler pc→source table + VM `j()` export + a runtime binary search). Module bytes are unchanged; only line/column reach the client |
+| M37 | DX: trap source frames (a dev build attaches the source line to the srcMap and `formatTrapFrame` renders a code frame, with an automatic `console.error` in dev). Production ships no source and is behavior-identical |
+| M38 | Performance: expose the real per-tick step count via the VM `k()` export (`lastTickSteps`) + a benchmark. Using it, suppress weaving inside hot loops (loop bodies weave at rate/8, cutting hot-loop weave cost ~80% while keeping obfuscation) |
+| M39 | Public hardening: a production build fails closed if `keyB` is left at the public default (`allowDefaultKeyB` to opt out; dev only warns). security.md gains a "does publishing the source weaken it?" note |
+| M40 | Fixed-point ops `MULFP`/`DIVFP` (64-bit intermediate) + built-ins `mulfp`/`divfp`, making fraction math (compound interest, easing, ratios) exact in an i32-only world. Adds a fixed-point recipe. → bytecode **v7** |
+| M41 | In-browser playground (compile and run `.ts2` live — the first path that runs the real compiler in the browser) |
+
+## Public prep & ecosystem (in parallel with M40 onward)
+
+Non-milestone-numbered tracks toward a public release:
+
+| Track | What |
+| --- | --- |
+| Code quality | lint CI (JS: Prettier + ESLint; Rust: fmt + clippy `-D warnings`), repo-wide Prettier formatting, safe React/VM cleanups |
+| Docs | all docs rewritten for general (non-game) use in English + Japanese, per-stack quickstart, an "AI-era VM protection" repositioning |
+| Bindings | official Vue / Svelte bindings alongside React (one shared core), real-browser E2E for every demo |
+| Examples | non-game recipes (license-check, quiz-grading, rate-limit, fixed-point) |
+| Release | CHANGELOG (Keep a Changelog), packages at 0.1.0, bytecode VERSION vs npm version made explicit |
