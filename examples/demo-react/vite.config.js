@@ -14,6 +14,10 @@ export default defineConfig({
     ts2vault({
       wasm: "plain",
       wasmPath: "../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
+      // This is a demo, not a release: the built-in default keyB is fine here.
+      // A real app would set TS2VAULT_KEY_B (for both this plugin and the wasm
+      // build) instead and omit this flag — see M39 / README security notes.
+      allowDefaultKeyB: true,
     }),
     react(),
   ],

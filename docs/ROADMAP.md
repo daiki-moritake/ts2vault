@@ -61,3 +61,4 @@ ts2vault の実装マイルストーン一覧。すべて実装済みです。�
 | M36 | DX: 実行時トラップの faulting pc を `.ts2` の行・桁へ解決（コンパイラの pc→source 表 + VM `j()` export + ランタイム二分探索。モジュールのバイト列は不変、クライアントへは行・桁のみ） |
 | M37 | DX: トラップのソースフレーム表示（dev ビルドのみ srcMap に行テキストを添付し `formatTrapFrame` でコードフレーム生成＋dev は自動 `console.error`。本番はソース非送出・挙動不変） |
 | M38 | パフォーマンス: tick あたりの実ステップ数を VM `k()` export で公開（`lastTickSteps`）＋計測ベンチ。計測を元にホットループの weave を抑制（ループ本体は rate/8 で挿入、難読化は維持しつつホットループの weave コストを約 8 割削減） |
+| M39 | 公開向けハードニング: 本番ビルドで `keyB` が公開既定値のままだと fail-closed（`allowDefaultKeyB` で opt-out、dev は警告のみ）。security.md に「ソースを公開しても強度は下がるか」を追記 |

@@ -38,8 +38,9 @@ async function compileVia(plugin, srcPath, command = "build") {
   plugin.configResolved({ root: process.cwd(), command });
   const ctx = {
     emitFile: () => "REF",
+    warn: () => {},
     error: (m) => {
-      throw new Error(m);
+      throw new Error(typeof m === "string" ? m : m.message);
     },
   };
   await plugin.buildStart.call(ctx);
@@ -57,7 +58,7 @@ test("load() compiles a ?vault import to encrypted bytes + wasm handle", async (
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
-    const out = await compileVia(ts2vault({ wasmPath: WASM }), src);
+    const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), src);
 
     assert.match(out, /export const module = _bin;/);
     assert.match(out, /export const seed = \d+;/);
@@ -83,7 +84,7 @@ export function tick(): void {
 }`;
     const srcPath = join(dir, "game.ts2");
     await writeFile(srcPath, src);
-    const out = await compileVia(ts2vault({ wasmPath: WASM }), srcPath);
+    const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath);
 
     // Pull the literal array out of the `export const srcMap = [...]` line.
     const srcMap = parseEmittedSrcMap(out);
@@ -128,7 +129,7 @@ export function tick(): void {
 
     // DEV (command: "serve"): each entry carries `text`, the raw source line.
     const dev = parseEmittedSrcMap(
-      await compileVia(ts2vault({ wasmPath: WASM }), srcPath, "serve"),
+      await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath, "serve"),
     );
     assert.ok(dev.length > 0, "dev srcMap is non-empty");
     for (const e of dev) {
@@ -144,7 +145,7 @@ export function tick(): void {
     // PRODUCTION (command: "build"): NO entry carries any source text — the
     // shipped table stays {pc, line, col} exactly as M36 decided.
     const prod = parseEmittedSrcMap(
-      await compileVia(ts2vault({ wasmPath: WASM }), srcPath, "build"),
+      await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath, "build"),
     );
     assert.ok(prod.length > 0, "prod srcMap is non-empty");
     for (const e of prod) {
@@ -152,8 +153,73 @@ export function tick(): void {
       assert.deepEqual(Object.keys(e).sort(), ["col", "line", "pc"], "prod entry is {pc,line,col}");
     }
     // And the production module source never contains the source line as text.
-    const prodOut = await compileVia(ts2vault({ wasmPath: WASM }), srcPath, "build");
+    const prodOut = await compileVia(
+      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }),
+      srcPath,
+      "build",
+    );
     assert.ok(!prodOut.includes("a = a / b"), "no .ts2 source text leaks into a production build");
+  });
+});
+
+test("M39: a production build fails closed when keyB is left at the public default", async () => {
+  await withTmp(async (dir) => {
+    const srcPath = join(dir, "game.ts2");
+    await writeFile(srcPath, SRC);
+
+    // A production build with NO keyB and NO opt-out must refuse to emit: the
+    // default keyB is public, so the split-key protection would be disabled.
+    const build = (opts) => {
+      const plugin = ts2vault({ wasmPath: WASM, ...opts });
+      plugin.configResolved({ root: process.cwd(), command: "build" });
+      const warnings = [];
+      const ctx = {
+        emitFile: () => "REF",
+        warn: (m) => warnings.push(typeof m === "string" ? m : m.message),
+        error: (m) => {
+          throw new Error(typeof m === "string" ? m : m.message);
+        },
+      };
+      return { run: () => plugin.buildStart.call(ctx), warnings };
+    };
+
+    // (a) default keyB + production + no opt-out => buildStart throws.
+    await assert.rejects(
+      build({}).run(),
+      /keyB is left at the built-in default/,
+      "a release must not silently ship with the default keyB",
+    );
+
+    // (b) allowDefaultKeyB: true opts out — buildStart resolves, no throw.
+    await build({ allowDefaultKeyB: true }).run();
+
+    // (c) an explicit keyB satisfies the check without the opt-out.
+    await build({ keyB: 0x1234abcd }).run();
+  });
+});
+
+test("M39: dev (serve) only warns about the default keyB, never blocks", async () => {
+  await withTmp(async (dir) => {
+    const srcPath = join(dir, "game.ts2");
+    await writeFile(srcPath, SRC);
+
+    const plugin = ts2vault({ wasmPath: WASM }); // no keyB, no opt-out
+    plugin.configResolved({ root: process.cwd(), command: "serve" });
+    const warnings = [];
+    const ctx = {
+      emitFile: () => "REF",
+      warn: (m) => warnings.push(typeof m === "string" ? m : m.message),
+      error: (m) => {
+        throw new Error(typeof m === "string" ? m : m.message);
+      },
+    };
+    // Must NOT throw in dev — the inner loop is never blocked.
+    await plugin.buildStart.call(ctx);
+    assert.equal(warnings.length, 1, "dev emits exactly one keyB warning");
+    assert.match(warnings[0], /keyB is left at the built-in default/);
+    // And load() still produces a module (dev is fully functional).
+    const out = await plugin.load.call(ctx, srcPath + "?import&vault");
+    assert.match(out, /export const module = _bin;/);
   });
 });
 
@@ -174,7 +240,7 @@ test("M35: a .ts2 compile error surfaces as a structured Vite error (id/loc/fram
       }
     `,
     );
-    const plugin = ts2vault({ wasmPath: WASM });
+    const plugin = ts2vault({ wasmPath: WASM, allowDefaultKeyB: true });
     plugin.configResolved({ root: process.cwd(), command: "serve" });
     const ctx = {
       emitFile: () => "REF",
@@ -210,7 +276,7 @@ test("no plaintext logic leaks into the emitted module", async () => {
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
-    const out = await compileVia(ts2vault({ wasmPath: WASM }), src);
+    const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), src);
 
     // The source's structure/keywords must be gone (only state-slot NAMES,
     // which are host-side by design, may appear).
@@ -228,7 +294,7 @@ test("vaultTarget matches ?vault and Vite's ?import&vault, ignores others", asyn
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
-    const plugin = ts2vault({ wasmPath: WASM });
+    const plugin = ts2vault({ wasmPath: WASM, allowDefaultKeyB: true });
     plugin.configResolved({ root: process.cwd(), command: "serve" });
     const ctx = {
       emitFile: () => "REF",
@@ -264,7 +330,7 @@ test("rotateSeed varies seeds per compile and writes a manifest", async () => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
     const manifest = join(dir, "manifest.json");
-    const plugin = ts2vault({ wasmPath: WASM, rotateSeed: true, manifest });
+    const plugin = ts2vault({ wasmPath: WASM, rotateSeed: true, manifest, allowDefaultKeyB: true });
 
     const a = await compileVia(plugin, src);
     const b = await plugin.load.call({ emitFile: () => "REF" }, src + "?import&vault");
@@ -287,7 +353,7 @@ test("build mode emits the wasm as a Rollup asset reference", async () => {
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
-    const plugin = ts2vault({ wasmPath: WASM });
+    const plugin = ts2vault({ wasmPath: WASM, allowDefaultKeyB: true });
     plugin.configResolved({ root: process.cwd(), command: "build" });
 
     let emitted = null;
@@ -327,7 +393,7 @@ test("M24: wasm:'plain' resolves the package-bundled wasm, independent of the ap
     // `root` is a throwaway dir with NO crate inside it, and we pass no wasmPath.
     // If buildStart succeeds, the plugin must have found its OWN bundled wasm
     // (resolve(root, DEFAULT_WASM_REL) would be <tmp>/crates/... which is absent).
-    const plugin = ts2vault({ wasm: "plain" });
+    const plugin = ts2vault({ wasm: "plain", allowDefaultKeyB: true });
     plugin.configResolved({ root: dir, command: "build" });
     const ctx = {
       emitFile: () => "REF",
