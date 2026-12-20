@@ -1,0 +1,94 @@
+import { test, expect } from "@playwright/test";
+
+// Drive the playground in a real browser: the compiler runs client-side on the
+// user's source, the VM wasm is fetched and instantiated, and ticks run.
+
+const pgState = (page) => page.evaluate(() => window.__ts2vaultPlayground.getState());
+
+async function compileRun(page) {
+  await page.getByRole("button", { name: /Compile & Run/ }).click();
+}
+
+test("boots with the first example and a source editor", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#src")).toBeVisible();
+  const src = await page.locator("#src").inputValue();
+  expect(src).toContain("export function tick");
+  // Starts in the ready (not-yet-compiled) state.
+  await expect(page.locator("#status")).toContainText(/Ready/i);
+  const s = await pgState(page);
+  expect(s.ticks).toBe(0);
+});
+
+test("compiles the Calculator example in-browser and computes outputs", async ({ page }) => {
+  await page.goto("/");
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compiled/i);
+  const s = await pgState(page);
+  expect(s.ticks).toBeGreaterThan(0);
+  expect(s.trap).toBeNull();
+  // initial a=6, b=7, divisor=3 -> sum 13, product 42, quotient 2.
+  expect(s.slots.sum).toBe(13);
+  expect(s.slots.product).toBe(42);
+  expect(s.slots.quotient).toBe(2);
+  // Q8 300.0 * 200.0 == 60000.0 == 15360000 — proves mulfp's 64-bit intermediate.
+  expect(s.slots.bigMul).toBe(15360000);
+});
+
+test("the Counter example advances state across ticks", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Counter" }).click();
+  await compileRun(page);
+  const before = (await pgState(page)).slots.n;
+  // Tick a few times via the Tick button.
+  for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "Tick ×1" }).click();
+  const s = await pgState(page);
+  expect(s.slots.n).toBe(before + 5);
+  // Fibonacci grows.
+  expect(s.slots.fib).toBeGreaterThan(1);
+});
+
+test("a draw() program paints the canvas", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Bouncing box" }).click();
+  await compileRun(page);
+  // Advance several frames so the box has moved.
+  for (let i = 0; i < 8; i++) await page.getByRole("button", { name: "Tick ×1" }).click();
+  const nonBg = await page.evaluate(() => {
+    const c = document.querySelector("canvas");
+    const scratch = document.createElement("canvas");
+    scratch.width = c.width;
+    scratch.height = c.height;
+    const ctx = scratch.getContext("2d");
+    ctx.drawImage(c, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 40 || d[i + 1] > 60 || d[i + 2] > 90) n++;
+    return n;
+  });
+  expect(nonBg).toBeGreaterThan(100); // the box (and HUD number) are painted
+});
+
+test("a compile error shows a framed message and does not run", async ({ page }) => {
+  await page.goto("/");
+  // Break the source: an array literal is rejected by the subset.
+  await page.locator("#src").fill(`let x: i32;\nexport function tick(): void { x = ; }`);
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compile error/i);
+  await expect(page.locator(".error-frame")).toBeVisible();
+  const s = await pgState(page);
+  expect(s.ticks).toBe(0); // nothing ran
+});
+
+test("built-ins and bitwise ops compute correctly (Clamp & bits)", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Clamp & bits" }).click();
+  await compileRun(page);
+  const s = await pgState(page);
+  // input=130 clamped to [0,100] == 100; abs(0-130)==130.
+  expect(s.slots.clamped).toBe(100);
+  expect(s.slots.absVal).toBe(130);
+  // packed = (130<<8)|(0&0xFF) == 33280; hiByte == 130.
+  expect(s.slots.packed).toBe(33280);
+  expect(s.slots.hiByte).toBe(130);
+});

@@ -1,0 +1,393 @@
+// ts2vault playground — write a `.ts2` program, compile it to encrypted custom
+// bytecode, and run it on the Wasm VM, all in the browser. This is the only
+// place the compiler runs client-side: the Vite plugin normally compiles at
+// build time, but here the source is whatever the user just typed, so we call
+// `compile()` live and feed the module straight to the runtime.
+//
+// Vanilla JS on purpose: it doubles as the reference for the framework-agnostic
+// API (loadVm + VaultModule), the same core the React/Vue/Svelte bindings wrap.
+
+import "./style.css";
+import { compile, CompileError } from "@ts2vault/compiler";
+import { loadVm, VaultModule } from "@ts2vault/runtime";
+import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
+import { EXAMPLES } from "./examples.js";
+
+const WASM_URL = "/ts2vault_vm.wasm";
+
+// --- one-time VM wasm load (shared by every compile) ------------------------
+let vmPromise = null;
+function getVm() {
+  if (!vmPromise) vmPromise = loadVm(fetch(WASM_URL));
+  return vmPromise;
+}
+
+// --- app state --------------------------------------------------------------
+const state = {
+  example: EXAMPLES[0],
+  module: null, // last successful compile result
+  vm: null, // VaultModule instance
+  raf: 0, // rAF handle when the loop is running
+  running: false,
+  ticks: 0,
+  lastSteps: 0,
+  trap: null,
+};
+
+// --- DOM --------------------------------------------------------------------
+const $app = document.getElementById("app");
+$app.innerHTML = `
+  <header>
+    <div class="brand">
+      <strong>ts2vault</strong><span class="muted">playground</span>
+    </div>
+    <p class="tagline">
+      A strict-TypeScript-subset <code>.ts2</code> program compiled to encrypted
+      custom bytecode and run on the Wasm VM — in your browser.
+    </p>
+    <div class="examples" id="examples"></div>
+  </header>
+
+  <main>
+    <section class="pane editor-pane">
+      <div class="pane-head">
+        <span>source<span class="muted"> · .ts2</span></span>
+        <button id="run" class="btn">Compile &amp; Run ▶</button>
+      </div>
+      <div class="editor-wrap">
+        <pre class="gutter" id="gutter" aria-hidden="true"></pre>
+        <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </div>
+    </section>
+
+    <section class="pane out-pane">
+      <div class="pane-head tabs" id="tabs">
+        <button data-tab="run" class="tab active">Run</button>
+        <button data-tab="bytecode" class="tab">Bytecode</button>
+        <button data-tab="state" class="tab">State</button>
+      </div>
+
+      <div class="tab-body" id="tab-run">
+        <div class="run-controls">
+          <button id="tick" class="btn small" disabled>Tick ×1</button>
+          <button id="loop" class="btn small" disabled>Loop ▶</button>
+          <button id="reset" class="btn small ghost" disabled>Reset</button>
+          <span class="run-stats" id="run-stats"></span>
+        </div>
+        <canvas id="screen" class="screen"></canvas>
+        <p class="hint" id="run-hint">Compile a program to run it.</p>
+      </div>
+
+      <div class="tab-body hidden" id="tab-bytecode">
+        <div id="bytecode"></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-state">
+        <div id="state-table"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="status" id="status"></div>
+`;
+
+const $src = document.getElementById("src");
+const $gutter = document.getElementById("gutter");
+const $status = document.getElementById("status");
+const $run = document.getElementById("run");
+const $tick = document.getElementById("tick");
+const $loop = document.getElementById("loop");
+const $reset = document.getElementById("reset");
+const $runStats = document.getElementById("run-stats");
+const $runHint = document.getElementById("run-hint");
+const $canvas = document.getElementById("screen");
+const $bytecode = document.getElementById("bytecode");
+const $stateTable = document.getElementById("state-table");
+
+let ctx = null; // 2D context, set up on first compile with a size
+
+// --- editor: line-number gutter + tab-to-indent -----------------------------
+function syncGutter() {
+  const lines = $src.value.split("\n").length;
+  let s = "";
+  for (let i = 1; i <= lines; i++) s += i + "\n";
+  $gutter.textContent = s;
+}
+$src.addEventListener("input", syncGutter);
+$src.addEventListener("scroll", () => {
+  $gutter.scrollTop = $src.scrollTop;
+});
+$src.addEventListener("keydown", (e) => {
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const s = $src.selectionStart;
+    const end = $src.selectionEnd;
+    $src.value = $src.value.slice(0, s) + "  " + $src.value.slice(end);
+    $src.selectionStart = $src.selectionEnd = s + 2;
+  }
+});
+
+// --- examples row -----------------------------------------------------------
+const $examples = document.getElementById("examples");
+EXAMPLES.forEach((ex, i) => {
+  const b = document.createElement("button");
+  b.className = "chip" + (i === 0 ? " active" : "");
+  b.textContent = ex.name;
+  b.title = ex.blurb;
+  b.addEventListener("click", () => loadExample(ex, b));
+  $examples.appendChild(b);
+});
+function loadExample(ex, btn) {
+  state.example = ex;
+  $src.value = ex.source;
+  syncGutter();
+  document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+  btn.classList.add("active");
+  stopLoop();
+  setStatus("", "");
+}
+
+// --- tabs -------------------------------------------------------------------
+document.getElementById("tabs").addEventListener("click", (e) => {
+  const tab = e.target.dataset.tab;
+  if (!tab) return;
+  document
+    .querySelectorAll(".tab")
+    .forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
+  for (const name of ["run", "bytecode", "state"]) {
+    document.getElementById("tab-" + name).classList.toggle("hidden", name !== tab);
+  }
+});
+
+// --- status bar -------------------------------------------------------------
+function setStatus(msg, kind) {
+  $status.textContent = msg;
+  $status.className = "status" + (kind ? " " + kind : "");
+}
+
+// --- compile + run ----------------------------------------------------------
+async function compileAndRun() {
+  stopLoop();
+  state.trap = null;
+  let result;
+  try {
+    // srcMap on so a runtime trap maps back to the .ts2 line.
+    result = compile($src.value, { srcMap: true });
+  } catch (err) {
+    showCompileError(err);
+    return;
+  }
+  state.module = result;
+  renderBytecode(result);
+
+  // Load the module into a fresh VM instance.
+  let vm;
+  try {
+    vm = await getVm();
+  } catch (err) {
+    setStatus(String(err.message || err), "err");
+    return;
+  }
+  try {
+    state.vm = VaultModule.create(
+      vm,
+      result.module,
+      result.seed,
+      result.globalIndex,
+      result.nonce,
+      result.srcMap,
+    );
+  } catch (err) {
+    setStatus("load failed: " + String(err.message || err), "err");
+    return;
+  }
+
+  // Apply the example's initial slot values, if any.
+  const init = state.example.initial || {};
+  for (const [k, v] of Object.entries(init)) {
+    if (result.globalIndex.has(k)) state.vm.set(k, v);
+  }
+
+  state.ticks = 0;
+  state.lastSteps = 0;
+
+  // Size the canvas from the example (draw-based programs) or hide it.
+  const size = state.example.screen;
+  if (size) {
+    $canvas.style.display = "block";
+    $canvas.style.width = size.w + "px";
+    $canvas.style.height = size.h + "px";
+    ctx = setupCanvas($canvas, size.w, size.h);
+    $runHint.textContent = "Running. Use Tick / Loop to advance frames.";
+  } else {
+    $canvas.style.display = "none";
+    $runHint.textContent = "This program has no draw() output — watch the State tab.";
+  }
+
+  $tick.disabled = false;
+  $loop.disabled = false;
+  $reset.disabled = false;
+
+  setStatus(
+    `compiled ✓  ${result.globals.length} state slot(s), ${result.plaintextSize} bytecode bytes` +
+      ` (VERSION ${BYTECODE_VERSION})`,
+    "ok",
+  );
+
+  // One tick immediately so there is something to see.
+  doTick();
+}
+
+function doTick() {
+  if (!state.vm) return;
+  const trap = state.vm.tick();
+  state.ticks++;
+  state.lastSteps = state.vm.lastTickSteps;
+  if (trap !== "ok") {
+    state.trap = trap;
+    stopLoop();
+    const line = state.vm.lastTrapLine;
+    setStatus(
+      `VM trap: ${trap}${line > 0 ? ` at .ts2:${line}` : ""} — loop stopped. Reset to recover.`,
+      "warn",
+    );
+  }
+  if (ctx) renderDrawBuffer(ctx, state.vm.drawCommands());
+  renderState();
+  renderRunStats();
+}
+
+function loopFrame() {
+  doTick();
+  if (state.running && !state.trap) state.raf = requestAnimationFrame(loopFrame);
+}
+function startLoop() {
+  if (state.running || !state.vm || state.trap) return;
+  state.running = true;
+  $loop.textContent = "Pause ⏸";
+  state.raf = requestAnimationFrame(loopFrame);
+}
+function stopLoop() {
+  if (state.raf) cancelAnimationFrame(state.raf);
+  state.raf = 0;
+  state.running = false;
+  $loop.textContent = "Loop ▶";
+}
+
+function resetRun() {
+  if (!state.module) return;
+  stopLoop();
+  state.trap = null;
+  compileAndRun();
+}
+
+$run.addEventListener("click", compileAndRun);
+$tick.addEventListener("click", doTick);
+$loop.addEventListener("click", () => (state.running ? stopLoop() : startLoop()));
+$reset.addEventListener("click", resetRun);
+
+// --- renderers --------------------------------------------------------------
+const BYTECODE_VERSION = 7; // informational; matches opcodes.js VERSION
+
+function renderRunStats() {
+  $runStats.textContent = `ticks ${state.ticks} · ${state.lastSteps} VM steps/tick`;
+}
+
+function renderState() {
+  const m = state.module;
+  if (!m || !state.vm) {
+    $stateTable.innerHTML = "";
+    return;
+  }
+  const rows = m.globals
+    .map((name) => {
+      const v = state.vm.get(name);
+      return `<tr><td class="k">${escapeHtml(name)}</td><td class="v">${v}</td></tr>`;
+    })
+    .join("");
+  $stateTable.innerHTML = `
+    <p class="hint">Every state slot (declared <code>let x: i32;</code>), read back live from the VM.</p>
+    <table class="slots"><thead><tr><th>slot</th><th>i32 value</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function renderBytecode(result) {
+  // Show the shape of the shipped module — what a reverse engineer would face —
+  // not a plaintext disassembly (there is none at rest: it is encrypted).
+  const hex = Array.from(result.module.slice(0, 64))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join(" ");
+  $bytecode.innerHTML = `
+    <p class="hint">
+      The module is <strong>encrypted at rest</strong> (XOR keystream from a
+      split key) and uses a <strong>per-build opcode permutation</strong>, so the
+      bytes below differ every compile and reveal no opcodes. This is what ships
+      to the client.
+    </p>
+    <dl class="facts">
+      <div><dt>bytecode VERSION</dt><dd>${BYTECODE_VERSION}</dd></div>
+      <div><dt>module size</dt><dd>${result.module.length} bytes</dd></div>
+      <div><dt>plaintext size</dt><dd>${result.plaintextSize} bytes</dd></div>
+      <div><dt>state slots</dt><dd>${result.globals.length}</dd></div>
+      <div><dt>at-rest seed</dt><dd>0x${(result.seed >>> 0).toString(16)}</dd></div>
+      <div><dt>layout seed</dt><dd>0x${(result.layoutSeed >>> 0).toString(16)}</dd></div>
+      <div><dt>flatten seed</dt><dd>0x${(result.flattenSeed >>> 0).toString(16)}</dd></div>
+    </dl>
+    <p class="hint">first 64 bytes of the encrypted module:</p>
+    <pre class="hex">${hex}</pre>`;
+}
+
+function showCompileError(err) {
+  state.module = null;
+  state.vm = null;
+  $tick.disabled = $loop.disabled = $reset.disabled = true;
+  stopLoop();
+  // Switch to a clear error view in the Bytecode pane area is wrong; show it in
+  // the status bar + a framed block in the Run tab.
+  if (err instanceof CompileError) {
+    const loc = err.line ? `line ${err.line}:${err.column}` : "";
+    setStatus(`compile error${loc ? " (" + loc + ")" : ""}: ${err.reason}`, "err");
+    $runHint.innerHTML = `<div class="error-frame"><div class="error-msg">${escapeHtml(
+      err.reason,
+    )}${loc ? ` <span class="muted">(${loc})</span>` : ""}</div>${
+      err.frame ? `<pre class="frame">${escapeHtml(err.frame)}</pre>` : ""
+    }</div>`;
+  } else {
+    setStatus("compile error: " + String(err.message || err), "err");
+    $runHint.textContent = String(err.message || err);
+  }
+  // Make sure the Run tab is visible so the error shows.
+  document.querySelector('.tab[data-tab="run"]').click();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[c],
+  );
+}
+
+// --- boot -------------------------------------------------------------------
+$src.value = state.example.source;
+syncGutter();
+renderRunStats();
+setStatus("Ready. Press Compile & Run.", "");
+
+// Expose a couple of hooks for the e2e suite (mirrors the demos).
+window.__ts2vaultPlayground = {
+  compileAndRun,
+  doTick,
+  getState: () => ({ ticks: state.ticks, trap: state.trap, slots: readAllSlots() }),
+};
+function readAllSlots() {
+  if (!state.module || !state.vm) return {};
+  const out = {};
+  for (const name of state.module.globals) out[name] = state.vm.get(name);
+  return out;
+}
