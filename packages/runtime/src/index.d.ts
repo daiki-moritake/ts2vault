@@ -162,6 +162,13 @@ export class VaultModule {
   lastTrapPos: SrcPos | null;
   /** M36: the 1-based `.ts2` source line of the most recent trap, or `-1`. */
   readonly lastTrapLine: number;
+  /**
+   * M38: number of interpreter steps (dispatched instructions) the most recent
+   * {@link tick} executed, from the VM's `k()` export — a deterministic,
+   * platform-independent cost measure. `0` before the first tick, and `0`
+   * against a VM built before M38 (the export is optional and guarded).
+   */
+  lastTickSteps: number;
 
   /** Number of state slots in the module. */
   readonly numGlobals: number;

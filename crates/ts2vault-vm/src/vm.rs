@@ -264,6 +264,12 @@ pub struct Vm {
     /// position via a build-time pc→source table (M36). Purely diagnostic: it
     /// is not part of the module wire format and does not affect execution.
     last_trap_pc: usize,
+    /// Number of interpreter steps (handler dispatches) the most recent tick
+    /// executed — a deterministic, platform-independent cost measure for the
+    /// last `tick()` (M38). 0 before the first tick. Counts every dispatched
+    /// instruction whether the tick ended in HALT, a trap, or the step limit.
+    /// Purely diagnostic: not part of the wire format, does not affect execution.
+    last_tick_steps: u32,
 }
 
 impl Vm {
@@ -300,6 +306,7 @@ impl Vm {
             code_scratch: Vec::new(),
             handlers,
             last_trap_pc: usize::MAX,
+            last_tick_steps: 0,
         }
     }
 
@@ -397,11 +404,15 @@ impl Vm {
                 // StepLimit isn't tied to one instruction; point at where
                 // execution stood when the budget ran out.
                 self.last_trap_pc = pc;
+                // M38: `steps` has just crossed STEP_LIMIT; record the budget as
+                // the cost (this tick did all STEP_LIMIT of its allowed work).
+                self.last_tick_steps = STEP_LIMIT;
                 return Err(Trap::StepLimit);
             }
             let code_len = self.code_scratch.len();
             if pc >= code_len {
                 self.last_trap_pc = pc;
+                self.last_tick_steps = steps; // M38
                 return Err(Trap::Truncated);
             }
             // Start offset of THIS instruction's opcode byte. Captured before pc
@@ -415,6 +426,7 @@ impl Vm {
                 Some(logical_op) => logical_op as usize,
                 None => {
                     self.last_trap_pc = op_pc;
+                    self.last_tick_steps = steps; // M38
                     return Err(Trap::UnknownOpcode(raw));
                 }
             };
@@ -422,9 +434,13 @@ impl Vm {
             let handler = self.handlers[idx]; // fn pointer (Copy), borrow ends here
             match handler(self, &mut pc) {
                 Ok(Cont::Go) => {}
-                Ok(Cont::Halt) => return Ok(()),
+                Ok(Cont::Halt) => {
+                    self.last_tick_steps = steps; // M38
+                    return Ok(());
+                }
                 Err(e) => {
                     self.last_trap_pc = op_pc;
+                    self.last_tick_steps = steps; // M38
                     return Err(e);
                 }
             }
@@ -435,6 +451,12 @@ impl Vm {
     /// `usize::MAX` if none has occurred. See the `last_trap_pc` field.
     pub fn last_trap_pc(&self) -> usize {
         self.last_trap_pc
+    }
+
+    /// Number of interpreter steps the most recent tick executed (M38), or 0
+    /// before any tick. See the `last_tick_steps` field.
+    pub fn last_tick_steps(&self) -> u32 {
+        self.last_tick_steps
     }
 }
 
@@ -1505,6 +1527,52 @@ mod tests {
             vm.last_trap_pc(),
             div_at,
             "pc points at the DIV, not past it"
+        );
+    }
+
+    #[test]
+    fn last_tick_steps_counts_dispatched_instructions() {
+        // M38: `last_tick_steps` is 0 before the first tick, then the number of
+        // dispatched instructions the last tick ran. PUSHI 1; PUSHI 2; ADD; HALT
+        // dispatches 4 instructions before HALT ends the loop.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 2);
+        code.push(b(&l, Op::Add));
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.last_tick_steps(), 0, "no steps before any tick");
+        assert_eq!(vm.tick(), Ok(()));
+        assert_eq!(
+            vm.last_tick_steps(),
+            4,
+            "PUSHI, PUSHI, ADD, HALT = 4 dispatched steps"
+        );
+    }
+
+    #[test]
+    fn last_tick_steps_records_the_cost_up_to_a_trap() {
+        // A trap records the steps run up to and including the faulting opcode.
+        // PUSHI 1; PUSHI 0; DIV -> DivByZero on the 3rd dispatched instruction.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 1);
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 0);
+        code.push(b(&l, Op::Div));
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::DivByZero);
+        assert_eq!(
+            vm.last_tick_steps(),
+            3,
+            "PUSHI, PUSHI, DIV = 3 steps to the trap"
         );
     }
 
