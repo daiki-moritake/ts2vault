@@ -1,6 +1,6 @@
 {
   "name": "@ts2vault/compiler",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Compiles a TypeScript-subset logic module into encrypted ts2vault bytecode (.b2v)",
   "keywords": [
     "ts2vault",

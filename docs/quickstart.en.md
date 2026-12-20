@@ -36,7 +36,7 @@ running it inside an existing web app. For the concepts and the big picture see
 ## 1. Install
 
 > ⚠️ **The packages are not published to npm yet** (`private: true`, version
-> `0.0.1`), so `npm install @ts2vault/vite` does not work yet. Until they are
+> `0.1.0`), so `npm install @ts2vault/vite` does not work yet. Until they are
 > published, use one of the three methods below. Once published, method A
 > becomes plain `npm i -D @ts2vault/vite`.
 
@@ -61,8 +61,8 @@ Install the two `.tgz` files in your app.
 
 ```bash
 # In your Vite app
-npm i -D /tmp/ts2vault-pkgs/ts2vault-vite-0.0.1.tgz
-npm i    /tmp/ts2vault-pkgs/ts2vault-runtime-0.0.1.tgz
+npm i -D /tmp/ts2vault-pkgs/ts2vault-vite-0.1.0.tgz
+npm i    /tmp/ts2vault-pkgs/ts2vault-runtime-0.1.0.tgz
 ```
 
 ### Method B — clone the repo and add it as an npm workspace

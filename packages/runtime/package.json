@@ -1,6 +1,6 @@
 {
   "name": "@ts2vault/runtime",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Loads the ts2vault VM wasm and bridges React/Vue/Svelte to it over raw linear memory",
   "keywords": [
     "ts2vault",

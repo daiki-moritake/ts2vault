@@ -34,7 +34,7 @@ ts2vault の `@ts2vault/vite` は **Vite プラグイン**です。したがっ�
 
 ## 1. インストール
 
-> ⚠️ **現状、パッケージは npm に未公開です**（`private: true` / version `0.0.1`）。
+> ⚠️ **現状、パッケージは npm に未公開です**（`private: true` / version `0.1.0`）。
 > そのため `npm install @ts2vault/vite` はまだ使えません。公開前の現時点で
 > 組み込むには、次の 3 手段のいずれかを使ってください。公開後は手段 A が
 > `npm i -D @ts2vault/vite` に置き換わります。
@@ -61,8 +61,8 @@ npm pack -w @ts2vault/vite -w @ts2vault/runtime --pack-destination /tmp/ts2vault
 
 ```bash
 # あなたの Vite アプリで
-npm i -D /tmp/ts2vault-pkgs/ts2vault-vite-0.0.1.tgz
-npm i    /tmp/ts2vault-pkgs/ts2vault-runtime-0.0.1.tgz
+npm i -D /tmp/ts2vault-pkgs/ts2vault-vite-0.1.0.tgz
+npm i    /tmp/ts2vault-pkgs/ts2vault-runtime-0.1.0.tgz
 ```
 
 ### 手段 B — リポジトリを clone して npm workspace に入れる

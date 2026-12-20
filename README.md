@@ -106,6 +106,7 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | [bytecode.md](docs/bytecode.md)               | 独自バイトコード／VM 仕様                              |
 | [architecture.md](docs/architecture.md)       | 内部構成（役割分担・パイプライン・境界）               |
 | [ROADMAP.md](docs/ROADMAP.md)                 | 実装履歴（マイルストーン）                             |
+| [CHANGELOG.md](CHANGELOG.md)                  | リリースごとの変更（Keep a Changelog）                 |
 
 英語版は各ファイルの `*.en.md`（例: [concepts.en.md](docs/concepts.en.md)）。
 
