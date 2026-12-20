@@ -319,21 +319,41 @@ function flattenBody(
   // Each variant CONSUMES the one `s` on top and leaves the stack clean above
   // fp, so a guard is a drop-in replacement for the plain `DROP` the arm would
   // otherwise do. `JZ`/`JNZ` picks the always-taken edge to the real body.
+  //
+  // The family is DIVERSE on purpose (M44-B adds number-theoretic variants to
+  // M26's algebraic ones): a single pattern-matcher that recognizes one identity
+  // must still prove each of the others, and the harder variants use quadratic
+  // residues, which push an SMT solver toward nonlinear integer arithmetic where
+  // it stalls (docs/design/exotic-math-analogies.md). Variants 3-6 rely ONLY on
+  // the LOW bits of s*s: squares modulo 2^k depend only on s mod 2^k and are
+  // UNAFFECTED by the 32-bit wrap (2^k | 2^32), so each identity proven over the
+  // integers holds bit-for-bit on the VM's wrapping MUL. All six are verified
+  // exhaustively over the residues and a dense i32 sample by the compiler test.
   const decoyIds = decoys.map((d) => d.id);
+  const NUM_OPAQUE_VARIANTS = 7;
   const emitOpaqueConsume = (realLabel) => {
     // Precondition: state id `s` is on top of the stack.
-    const variant = rng() % 3;
+    const variant = rng() % NUM_OPAQUE_VARIANTS;
+    const pushDead = () => {
+      // The dead edge: never executed (the predicate is constant), but
+      // statically reachable. Push a decoy id and loop back to the dispatcher
+      // so it reads as a live transition that reachability-pruning can't drop.
+      instrs.push({ op: "PUSHI", i: decoyIds[rng() % decoyIds.length] });
+      instrs.push({ op: "JMP", label: DISPATCH });
+    };
     if (variant === 0) {
       // (s | 1) is always nonzero -> JNZ real.
       instrs.push({ op: "PUSHI", i: 1 });
       instrs.push({ op: "BOR" });
       instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
     } else if (variant === 1) {
       // (s ^ s) is always zero -> JZ real.
       instrs.push({ op: "DUP" });
       instrs.push({ op: "BXOR" });
       instrs.push({ op: "JZ", label: realLabel });
-    } else {
+      pushDead();
+    } else if (variant === 2) {
       // (s - s*s) & 1 is always 0: s - s^2 = -s(s-1), and s(s-1) is even for
       // every i32 (consecutive integers); 32-bit wrapping preserves the low
       // bit, so MUL (Math.imul) is fine -> JZ real.
@@ -344,11 +364,65 @@ function flattenBody(
       instrs.push({ op: "PUSHI", i: 1 });
       instrs.push({ op: "BAND" });
       instrs.push({ op: "JZ", label: realLabel });
+      pushDead();
+    } else if (variant === 3) {
+      // Number-theoretic: a square mod 4 is 0 or 1, never 2, so (s*s & 3) - 2 is
+      // always nonzero -> JNZ real. Low 2 bits are wrap-exact.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 3 });
+      instrs.push({ op: "BAND" });
+      instrs.push({ op: "PUSHI", i: 2 });
+      instrs.push({ op: "SUB" });
+      instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
+    } else if (variant === 4) {
+      // Number-theoretic: a square mod 8 is in {0,1,4}, never 5, so (s*s & 7) - 5
+      // is always nonzero -> JNZ real. Low 3 bits are wrap-exact.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 7 });
+      instrs.push({ op: "BAND" });
+      instrs.push({ op: "PUSHI", i: 5 });
+      instrs.push({ op: "SUB" });
+      instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
+    } else if (variant === 5) {
+      // Number-theoretic (product form, harder to pattern-match): with r = s*s&7
+      // in {0,1,4}, the product of distances to the forbidden residues
+      // {2,3,5,6,7} is a product of nonzero factors -> always nonzero -> JNZ
+      // real. Each factor and the running product use wrapping MUL; only the
+      // final nonzero-ness matters.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 7 });
+      instrs.push({ op: "BAND" }); // r = s*s & 7
+      instrs.push({ op: "PUSHI", i: 1 }); // running product p = 1
+      for (const bad of [2, 3, 5, 6, 7]) {
+        // p = p * (r - bad); r is kept underneath via OVER.
+        instrs.push({ op: "OVER" }); // ... r p r
+        instrs.push({ op: "PUSHI", i: bad });
+        instrs.push({ op: "SUB" }); // ... r p (r-bad)
+        instrs.push({ op: "MUL" }); // ... r p'
+      }
+      instrs.push({ op: "SWAP" }); // ... p r
+      instrs.push({ op: "DROP" }); // ... p
+      instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
+    } else {
+      // Number-theoretic (affine coefficient): 7*s*s mod 4 is in {0,3} (since
+      // s*s mod 4 in {0,1}), so (7*s*s + 3) & 3 is in {3,2}, never 0 -> JNZ real.
+      instrs.push({ op: "DUP" });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 7 });
+      instrs.push({ op: "MUL" });
+      instrs.push({ op: "PUSHI", i: 3 });
+      instrs.push({ op: "ADD" });
+      instrs.push({ op: "PUSHI", i: 3 });
+      instrs.push({ op: "BAND" });
+      instrs.push({ op: "JNZ", label: realLabel });
+      pushDead();
     }
-    // The dead edge: never executed (predicate is constant), but statically
-    // reachable. Push a decoy id and loop back so it reads as a live transition.
-    instrs.push({ op: "PUSHI", i: decoyIds[rng() % decoyIds.length] });
-    instrs.push({ op: "JMP", label: DISPATCH });
     instrs.push({ label: realLabel });
     // stack is now clean above fp (the guard consumed `s`).
   };
