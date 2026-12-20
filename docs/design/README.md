@@ -16,6 +16,7 @@ of the same idea can be answered from here.
 | [f64-floats.md](f64-floats.md) / [.en](f64-floats.en.md) | 浮動小数 `f64` を載せるか | 拡張として両立可（別スタック案）。実装前に決定性 PoC を要する |
 | [ts-compat-mechanisms.md](ts-compat-mechanisms.md) / [.en](ts-compat-mechanisms.en.md) | 難読化維持で「TS と同じコード」を動かす 3 機構 | ①暗号化ヒープ=却下 ③間接化=条件付き却下 ②コンパイル時封じ込め=部分採用。3 案が「判定を i32 へ還元」に収束 |
 | [hash-reduction.md](hash-reduction.md) / [.en](hash-reduction.en.md) | 秘密文字列を平文で持たない一致判定 | **実装済み（M43）**。上の収束結論を具体化：`hash()`（FNV-1a + triple32）。暗号学調査で「素朴 hash + 難読化が現実的上限」を裏付け |
+| [numtheory-opaque-predicates.md](numtheory-opaque-predicates.md) / [.en](numtheory-opaque-predicates.en.md) | 数論オパーク述語（M44-B） | **実装済み**。二次剰余の恒等式（平方数 mod 2ᵏ）で不透明述語を多様化。2³² ラップ下で網羅検証。SMT 失速型のコスト増（保証ではない）。exotic-math 評価の PARTIAL レバーを具体化 |
 
 関連: [../security.md](../security.md)（難読化 6 層＝核心）・[../language.md](../language.md)・
 [../ROADMAP.md](../ROADMAP.md)。

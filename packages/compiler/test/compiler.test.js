@@ -351,6 +351,53 @@ test("M26: opaque-predicate guards make decoy ids statically reachable", () => {
   );
 });
 
+test("M44-B: every opaque-predicate identity is constant for all i32 under 2^32 wrap", () => {
+  // The opaque guards (M26 algebraic + M44-B number-theoretic) are only sound if
+  // each predicate is TRULY constant for every i32 `s` under the VM's wrapping
+  // MUL — otherwise a real dispatcher arm would occasionally be skipped. The
+  // number-theoretic variants (squares mod 2^k) touch only the low bits of s*s,
+  // which the 32-bit wrap leaves exact (2^k | 2^32). We re-express each variant's
+  // branch value here EXACTLY as flatten.js lowers it (Math.imul for MUL) and
+  // assert the branch is always taken: JNZ variants => value != 0, JZ => == 0.
+  const imul = Math.imul;
+  // `want` is what makes the REAL (always-taken) edge fire: "nz" => JNZ (value
+  // must be nonzero for every s), "z" => JZ (value must be zero for every s).
+  const predicates = [
+    { want: "nz", f: (s) => s | 1 | 0 }, // variant 0
+    { want: "z", f: (s) => (s ^ s) | 0 }, // variant 1
+    { want: "z", f: (s) => ((s - imul(s, s)) & 1) | 0 }, // variant 2
+    { want: "nz", f: (s) => ((imul(s, s) & 3) - 2) | 0 }, // variant 3: sq mod 4 != 2
+    { want: "nz", f: (s) => ((imul(s, s) & 7) - 5) | 0 }, // variant 4: sq mod 8 != 5
+    {
+      want: "nz", // variant 5: product of distances from r=s*s&7 to {2,3,5,6,7}
+      f: (s) => {
+        const r = imul(s, s) & 7;
+        let p = 1;
+        for (const bad of [2, 3, 5, 6, 7]) p = imul(p, (r - bad) | 0);
+        return p | 0;
+      },
+    },
+    { want: "nz", f: (s) => ((imul(7, imul(s, s)) + 3) & 3) | 0 }, // variant 6
+  ];
+  // Dense sweep: every residue mod 8 is hit many times by the small range, plus
+  // i32 edges and a pseudo-random spread (catches any wrap/sign surprise).
+  const vals = [];
+  for (let s = -4096; s <= 4096; s++) vals.push(s | 0);
+  vals.push(0, 1, -1, 0x7fffffff, -0x80000000, 0x40000000, -0x40000000);
+  let st = 0x9e3779b9 | 0;
+  for (let i = 0; i < 100000; i++) {
+    st = (imul(st ^ (st >>> 15), 0x2c1b3c6d) + 0x1b873593) | 0;
+    vals.push(st);
+  }
+  predicates.forEach((p, idx) => {
+    for (const s of vals) {
+      const v = p.f(s) | 0;
+      const taken = p.want === "nz" ? v !== 0 : v === 0;
+      assert.ok(taken, `opaque variant ${idx}: real edge NOT taken at s=${s} (branch value ${v})`);
+    }
+  });
+});
+
 test("M29: a seed-chosen BXOR is rewritten to the OVER/SWAP MBA sequence", () => {
   // M29's assembler Pass -1 rewrites a seed-chosen subset of BXOR into the
   // i32-exact MBA identity a^b == (a+b) - 2*(a&b), emitted stack-locally with
