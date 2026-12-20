@@ -9,8 +9,9 @@
 // avoid bundling a second copy.
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { loadVm, VaultModule, classifyTrap, formatTrapFrame } from "./index.js";
+import { loadVm, VaultModule, classifyTrap } from "./index.js";
 import { createBackend } from "./backends/index.js";
+import { normalize, readState, enrichTrap as withSrc } from "./binding-shared.js";
 
 // Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
 // (which carries module/seed/globalIndex/wasm together), with per-call extras
@@ -21,16 +22,10 @@ import { createBackend } from "./backends/index.js";
 //     const vm = useVaultCanvas(logic, { width, height, initial });
 //
 // The legacy single-object form `useVault({ wasm, module, seed, ... })` still
-// works: `normalize` detects which shape it was given. `wasm` may be a fetch
-// Response/Promise (what the plugin emits) or raw bytes — loadVm handles both.
-function normalize(logicOrOpts, extra) {
-  const o = logicOrOpts || {};
-  // Legacy call style: everything in one object, no separate `extra`.
-  if (extra === undefined && ("initial" in o || "width" in o || "loop" in o)) {
-    return o;
-  }
-  return { ...o, ...(extra || {}) };
-}
+// works: `normalize` (from binding-shared) detects which shape it was given.
+// `wasm` may be a fetch Response/Promise (what the plugin emits) or raw bytes —
+// loadVm handles both. `normalize`, `readState`, and `withSrc` (= enrichTrap)
+// are shared with the Vue/Svelte bindings so all three behave identically.
 
 /**
  * @param {object} logic  the plugin's logic object (module/seed/globalIndex/
@@ -199,50 +194,6 @@ export function useVault(logic, extra) {
   );
 
   return { ready, error, trap, state, tick, set, recover, getStats };
-}
-
-function readState(m, globalIndex) {
-  const snap = m.snapshot();
-  if (!globalIndex) return snap;
-  const obj = {};
-  for (const [name, idx] of globalIndex) obj[name] = snap[idx];
-  return obj;
-}
-
-// M36: enrich a classified trap with the `.ts2` source position the module
-// resolved for the faulting pc, so onTrap/getStats can show WHERE a tick failed.
-// classifyTrap() returns a frozen record; this returns a new object that adds
-// `pc` (the faulting VM code offset, or -1) and, when the build shipped a
-// pc→source table that mapped it, `line`/`col` (1-based) and `src`
-// (`{line, col}`). Fields are absent — never null — when nothing mapped, so
-// existing `onTrap` consumers that ignore them are unaffected.
-//
-// M37: it also adds `frame`, a ready-to-print diagnostic (header + `at
-// file:line:col` + a code frame WHEN the dev build attached the source line).
-// In DEV — detected by the resolved position carrying `text`, which only a dev
-// build's srcMap does — it ALSO logs that frame via console.error, so a trap is
-// visible in the console without any app wiring (the runtime analogue of the
-// M35 compile-error overlay). A production build resolves no `text`, so nothing
-// is logged and `frame` is header + `at …` only (never any source text).
-function withSrc(info, m) {
-  const pos = m && m.lastTrapPos;
-  const pc = m ? m.lastTrapPc : -1;
-  if (!pos) return { ...info, pc };
-  const frame = formatTrapFrame(info.name, pos);
-  // Dev-only console surfacing: `text` is present iff the plugin ran in dev.
-  if (typeof pos.text === "string" && typeof console !== "undefined" && console.error) {
-    console.error(frame);
-  }
-  const out = {
-    ...info,
-    pc,
-    line: pos.line,
-    col: pos.col,
-    src: { line: pos.line, col: pos.col },
-    frame,
-  };
-  if (typeof pos.text === "string") out.srcText = pos.text;
-  return out;
 }
 
 /**

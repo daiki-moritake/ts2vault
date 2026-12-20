@@ -124,6 +124,8 @@ packages/compiler/      TS subset → custom bytecode (polymorphism + encryption
 packages/vite-plugin/   @ts2vault/vite — .ts2 → encrypted bytecode, auto-serves VM wasm
 packages/runtime/       wasm loading / linear-memory boundary / framework integration
 examples/demo-react/    Vite + React working demo (a game application of the toolchain)
+examples/demo-vue/      Vite + Vue working demo (the same game via the official Vue binding)
+examples/demo-svelte/   Vite + Svelte working demo (the same game via the official Svelte binding)
 examples/recipes/       non-game practical recipes (license/grading/rate-limit) + verify scripts
 tools/                  in-house LLVM pass plugin + Docker (interpreter IR obfuscation)
 docs/                   documentation
