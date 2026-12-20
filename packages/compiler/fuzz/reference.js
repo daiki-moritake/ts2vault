@@ -367,6 +367,19 @@ export class Reference {
         return (args[0] > 0 ? 1 : 0) - (args[0] < 0 ? 1 : 0);
       case "clamp":
         return Math.min(Math.max(args[0], args[1]), args[2]);
+      case "mulfp": {
+        // Mirror the VM's MULFP handler bit-for-bit: 64-bit intermediate (via
+        // BigInt), arithmetic right shift by (s & 31), narrowed to i32.
+        const s = BigInt(args[2] & 31);
+        return Number(BigInt.asIntN(32, (BigInt(args[0] | 0) * BigInt(args[1] | 0)) >> s));
+      }
+      case "divfp": {
+        // Mirror the VM's DIVFP handler: pre-scale the numerator in 64 bits,
+        // then integer-divide. Traps on a zero divisor exactly like `/`.
+        if ((args[1] | 0) === 0) throw new Trap("div-by-zero");
+        const s = BigInt(args[2] & 31);
+        return Number(BigInt.asIntN(32, (BigInt(args[0] | 0) << s) / BigInt(args[1] | 0)));
+      }
     }
     const fn = this.fns.get(name);
     if (!fn) throw new Error(`reference: unknown function '${name}'`);

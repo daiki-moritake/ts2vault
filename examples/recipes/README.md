@@ -26,6 +26,7 @@ npm run build:vm   # VM を wasm32 にビルド
 node examples/recipes/license-check/verify.mjs
 node examples/recipes/quiz-grading/verify.mjs
 node examples/recipes/rate-limit/verify.mjs
+node examples/recipes/fixed-point/verify.mjs
 ```
 
 各スクリプトは成功時に `OK` の 1 行を出力します（`assert` で検証）。
@@ -37,6 +38,7 @@ node examples/recipes/rate-limit/verify.mjs
 | [license-check](license-check/) | ライセンスキーのチェックサム・有効期限・ティア別機能フラグ | ステートレス |
 | [quiz-grading](quiz-grading/) | 正解データと採点アルゴリズム（ストリーク・速度ボーナス） | ステートレス |
 | [rate-limit](rate-limit/) | トークンバケットの容量・補充レート・不正検知のしきい値 | **ステートフル** |
+| [fixed-point](fixed-point/) | 小数が要る計算（複利・イージング・比率）の固定小数点テクニック | ステートレス |
 
 ---
 
@@ -86,9 +88,28 @@ VM 内に封じ込めます。クライアントは回答（`answers[0..7]`）�
 > 保持されるので、**1 つの `VaultModule` インスタンス = 1 セッション**です。開始時に
 > ホストが `tokens` を容量までシードします。
 
+### 4. fixed-point — 小数を使う計算（固定小数点）
+
+`.ts2` は `i32` のみで浮動小数はありません。複利・イージング・比率など**小数が要る
+計算**の定石が固定小数点（値を `値 * 2^FP` で保持し、下位 FP ビットを小数部とする）です。
+乗除は専用 VM 命令 `mulfp(a, b, s)` / `divfp(a, b, s)` を使います。
+
+```ts2
+const FP: i32 = 8;              // Q8。1.0 == 256
+function mul(a: i32, b: i32): i32 { return mulfp(a, b, FP); }  // (a*b) >> FP
+function div(a: i32, b: i32): i32 { return divfp(a, b, FP); }  // (a<<FP) / b
+```
+
+> なぜ専用命令か: 固定小数点の乗算 `(a*b) >> FP` は、現実的な大きさの値でも中間積
+> `a*b` が 32bit を溢れて壊れます（例: Q8 で 300.0 × 200.0 は 42bit 必要）。`mulfp`/`divfp`
+> は中間を **64bit** で計算してから i32 へ戻すので、i32 の範囲内なら小数まで正確です。
+> `divfp` は `b==0` で `div-by-zero` トラップ（復帰可能）。詳細は
+> [../../docs/bytecode.md](../../docs/bytecode.md) の `MULFP`/`DIVFP`。
+
 ## このレシピ群の位置づけ
 
 - どれも「整数演算に落とせるロジック」です（ts2vault の適用範囲。[../../docs/concepts.md](../../docs/concepts.md)）。
-- 配列リテラル・文字列・浮動小数は使えません。金額などは最小単位の i32 で扱います。
+- 配列リテラル・文字列・浮動小数は使えません。金額などは最小単位の i32 で扱うか、小数が
+  要るなら固定小数点（[fixed-point](fixed-point/) レシピ）を使います。
 - 難読化は**不可能化ではなく解析コストの引き上げ**です。脅威モデルは
   [../../docs/security.md](../../docs/security.md)。

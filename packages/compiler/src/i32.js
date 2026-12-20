@@ -70,3 +70,23 @@ export function foldI32Unary(op, a) {
   if (op === "NEG") return -a | 0; // -INT_MIN wraps to INT_MIN
   return undefined;
 }
+
+// Fold a fixed-point `MULFP`/`DIVFP` with the VM's exact 64-bit-intermediate
+// semantics (vm.rs h_mulfp/h_divfp), via BigInt so the intermediate is a true
+// 64-bit value and the shift/narrow match bit-for-bit. `s` is masked to 5 bits
+// like the VM. Returns the wrapped i32 result, DIV_BY_ZERO for DIVFP with
+// b === 0 (the caller maps that to its own "leave unfolded"/error policy), or
+// undefined for an op this function does not handle. BigInt `>>` is an
+// arithmetic (sign-propagating) shift, matching Rust's `>>` on i64; BigInt `/`
+// truncates toward zero, matching Rust integer division.
+export function foldFixedPointBin(op, a, b, s) {
+  const ba = BigInt(a | 0);
+  const bb = BigInt(b | 0);
+  const bs = BigInt(s & 31);
+  if (op === "MULFP") return Number(BigInt.asIntN(32, (ba * bb) >> bs));
+  if (op === "DIVFP") {
+    if ((b | 0) === 0) return DIV_BY_ZERO;
+    return Number(BigInt.asIntN(32, (ba << bs) / bb));
+  }
+  return undefined;
+}

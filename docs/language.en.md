@@ -65,8 +65,8 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 
 - `const NAME: i32 = <const-expr>;`. The initializer must be a **constant expression foldable at
   compile time** (integer literals, earlier-declared consts, `+ - * / % & | ^ << >> >>>`, `**`,
-  comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`). Runtime values
-  (state, locals, arrays, function calls) are not allowed.
+  comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `mulfp`/`divfp`).
+  Runtime values (state, locals, arrays, function calls) are not allowed.
 - **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
   costs nothing.
 - No reassignment. A constant expression containing `/0` or `%0` is a compile error.
@@ -287,6 +287,14 @@ switch (state) {
   `min3`→`min(min(a,b),c)`). `abs`/`sign`/`clamp` may evaluate an argument more than once, so a
   **function call is not allowed** as an argument. `min`/`max`/`min3`/`max3` evaluate each argument
   exactly once, so a function call is allowed. None can be redefined; all fold as constants.
+- Fixed-point built-ins: `mulfp(a, b, s)` `divfp(a, b, s)` (`s` = fractional-bit count). The
+  standard way to handle fractions in an i32-only world is *fixed-point* (store `value * 2^s`);
+  these are its multiply and divide. `mulfp` ≡ `(a*b) >> s` and `divfp` ≡ `(a<<s) / b`, but where a
+  plain `*`/`/` would overflow the 32-bit intermediate and corrupt the result, the dedicated VM
+  opcodes `MULFP`/`DIVFP` (v7) compute it with a **64-bit intermediate** and then narrow back to
+  i32. Each argument is evaluated exactly once, so a function call is allowed. `divfp` traps
+  `div-by-zero` when `b==0` (like `/`). Neither can be redefined; both fold as constants. See
+  `examples/recipes/fixed-point/` for the Q-format convention and idioms.
 - User function call: `dmg(atk, def)` (a `void` function is not allowed inside an expression).
 - Array read: `board[i]` / `grid[r][c]`.
 - Integer literals (decimal, `0x` hex, `0b` binary, `0o` octal; `_` separators allowed),

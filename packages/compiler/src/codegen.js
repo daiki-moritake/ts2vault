@@ -4,7 +4,7 @@
 // assembler's Pass 0 (M27) then interns every surviving PUSHI into the masked
 // constant pool as PUSHC, so no plaintext immediate reaches the shipped module.
 
-import { foldI32Bin, foldI32Unary } from "./i32.js";
+import { foldI32Bin, foldI32Unary, foldFixedPointBin } from "./i32.js";
 
 const INT_MIN = -2147483648;
 
@@ -21,17 +21,26 @@ const exprLabel = (p) => `x$${p}${exprLabelSeq++}`;
 
 /**
  * Can evaluating this IR expression trap or have a side effect? True for a
- * user-function call, a bounds-checked subscript, and a division/modulo whose
- * divisor is not a nonzero constant (the VM traps on /0; INT_MIN / -1 wraps).
- * Where it is false, evaluating the expression eagerly is observably identical
- * to skipping it, so &&/|| and ?: may keep their branch-free lowering; where it
- * is true they must really skip it (M16).
+ * user-function call, a bounds-checked subscript, a division/modulo whose
+ * divisor is not a nonzero constant, and a fixed-point DIVFP whose divisor is
+ * not a nonzero constant (the VM traps on /0; INT_MIN / -1 wraps). Where it is
+ * false, evaluating the expression eagerly is observably identical to skipping
+ * it, so &&/|| and ?: may keep their branch-free lowering; where it is true
+ * they must really skip it (M16).
  */
 export function mayTrapOrEffect(node) {
   if (!node || typeof node !== "object") return false;
   if (node.kind === "call" || node.kind === "bounds") return true;
   if (node.kind === "binop" && (node.op === "DIV" || node.op === "MOD")) {
     if (!(node.right.kind === "num" && node.right.v !== 0)) return true;
+  }
+  // fpop: MULFP never traps; DIVFP traps on a zero divisor (its `b`), exactly
+  // like DIV. Its operand keys are a/b/shift, so recurse into them explicitly.
+  if (node.kind === "fpop") {
+    if (node.op === "DIVFP" && !(node.b.kind === "num" && node.b.v !== 0)) return true;
+    for (const k of ["a", "b", "shift"]) {
+      if (node[k] && mayTrapOrEffect(node[k])) return true;
+    }
   }
   for (const k of ["expr", "left", "right", "index", "cond", "whenTrue", "whenFalse"]) {
     if (node[k] && mayTrapOrEffect(node[k])) return true;
@@ -179,6 +188,16 @@ export function emitExpr(instrs, node) {
       emitExpr(instrs, node.left);
       emitExpr(instrs, node.right);
       instrs.push({ op: node.op }); // ADD/SUB/.../MIN/MAX/EQ/...
+      break;
+    case "fpop":
+      // Fixed-point mulfp/divfp (M40): push a, b, shift, then the single
+      // MULFP/DIVFP opcode (it pops shift, b, a and uses a 64-bit intermediate).
+      // A fully-constant call folds in the bytecode peephole below (the
+      // `PUSHI PUSHI PUSHI MULFP/DIVFP` window), matching the VM bit-for-bit.
+      emitExpr(instrs, node.a);
+      emitExpr(instrs, node.b);
+      emitExpr(instrs, node.shift);
+      instrs.push({ op: node.op }); // MULFP / DIVFP
       break;
     case "ternary": {
       if (mayTrapOrEffect(node.whenTrue) || mayTrapOrEffect(node.whenFalse)) {
@@ -534,8 +553,20 @@ function reducePeepholeTail(out) {
   const t1 = out[n - 1];
   const t2 = out[n - 2];
   const t3 = out[n - 3];
+  const t4 = out[n - 4];
   if (!t1 || t1.op === undefined) return false;
 
+  // PUSHI a; PUSHI b; PUSHI s; MULFP|DIVFP  ->  PUSHI fold(a,b,s)
+  // (3-wide: the fixed-point ops take value, value, shift.) A constant DIVFP /0
+  // yields DIV_BY_ZERO (not a number), so it is left unfolded to trap at runtime
+  // — exactly as the 2-wide DIV/0 fold below is.
+  if ((t1.op === "MULFP" || t1.op === "DIVFP") && isPushi(t2) && isPushi(t3) && isPushi(t4)) {
+    const v = foldFixedPointBin(t1.op, t4.i, t3.i, t2.i);
+    if (typeof v === "number") {
+      out.splice(n - 4, 4, { op: "PUSHI", i: v | 0 });
+      return true;
+    }
+  }
   // PUSHI a; PUSHI b; OP  ->  PUSHI fold(a,b)
   if (PEEPHOLE_FOLDABLE.has(t1.op) && isPushi(t2) && isPushi(t3)) {
     const v = foldBinConst(t1.op, t3.i, t2.i);

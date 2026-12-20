@@ -1,4 +1,4 @@
-# 独自バイトコード／VM 仕様 (v6)
+# 独自バイトコード／VM 仕様 (v7)
 
 English: **[bytecode.en.md](bytecode.en.md)**
 
@@ -104,6 +104,10 @@ offset  size   field
 | `USHR`    | 37 | —        | a b → a>>>(b&31) | 論理右シフト（0 埋め） |
 | `OVER`    | 38 | —        | a b → a b a    | 2 番目を top へ複製（スタックシャッフル） |
 | `SWAP`    | 39 | —        | a b → b a      | top 2 を入れ替え（スタックシャッフル） |
+| `MULFP`   | 40 | —        | a b s → ((a*b)>>(s&31)) | 固定小数点乗算。**64bit 中間**で計算してから i32 へ narrow（素の `MUL`＋`SHR` では積が 32bit を溢れて壊れる） |
+| `DIVFP`   | 41 | —        | a b s → ((a<<(s&31))/b) | 固定小数点除算。分子を 64bit に先行スケール。`b==0` で `div-by-zero` トラップ（`DIV` と同じ） |
+
+`MULFP`/`DIVFP`（v7 で追加）はコンパイラの `mulfp(a, b, s)` / `divfp(a, b, s)` 組み込みが生成する。`s`（小数ビット数）はスタックから取るので実行時に変えられ、`& 31` でマスクされる。固定小数点の解説と定石は `examples/recipes/fixed-point/` を参照。
 
 ## 固定長配列（LOADI / STOREI）
 

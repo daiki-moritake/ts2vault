@@ -26,6 +26,7 @@ npm run build:vm   # build the VM to wasm32
 node examples/recipes/license-check/verify.mjs
 node examples/recipes/quiz-grading/verify.mjs
 node examples/recipes/rate-limit/verify.mjs
+node examples/recipes/fixed-point/verify.mjs
 ```
 
 Each prints a single `OK` line on success (enforced by `assert`).
@@ -37,6 +38,7 @@ Each prints a single `OK` line on success (enforced by `assert`).
 | [license-check](license-check/) | A license key's checksum, expiry, and per-tier feature flags | stateless |
 | [quiz-grading](quiz-grading/) | The answer key and the scoring algorithm (streak + speed bonus) | stateless |
 | [rate-limit](rate-limit/) | A token bucket's capacity, refill rate, and abuse thresholds | **stateful** |
+| [fixed-point](fixed-point/) | Fixed-point technique for fraction-needing math (compound interest, easing, ratios) | stateless |
 
 ---
 
@@ -89,10 +91,31 @@ aren't in the JS, a user can't read off the exact limit or patch the threshold.
 > timestamps carry across ticks, so **one `VaultModule` instance is one
 > session**. The host seeds `tokens` to capacity at the start.
 
+### 4. fixed-point — fraction-needing math (fixed-point)
+
+`.ts2` is i32-only — there is no float. The standard way to do fractions
+(compound interest, easing, ratios) is *fixed-point*: store `value * 2^FP` and
+treat the low FP bits as the fraction. Multiply and divide use the dedicated VM
+ops `mulfp(a, b, s)` / `divfp(a, b, s)`.
+
+```ts2
+const FP: i32 = 8;              // Q8. 1.0 == 256
+function mul(a: i32, b: i32): i32 { return mulfp(a, b, FP); }  // (a*b) >> FP
+function div(a: i32, b: i32): i32 { return divfp(a, b, FP); }  // (a<<FP) / b
+```
+
+> Why dedicated ops: a fixed-point multiply `(a*b) >> FP` overflows the 32-bit
+> intermediate product `a*b` for realistically large values and corrupts the
+> result (e.g. 300.0 × 200.0 in Q8 needs 42 bits). `mulfp`/`divfp` compute the
+> intermediate in **64 bits** before narrowing to i32, so the fraction is exact
+> within i32's range. `divfp` traps `div-by-zero` on `b==0` (recoverable). See
+> `MULFP`/`DIVFP` in [../../docs/bytecode.en.md](../../docs/bytecode.en.md).
+
 ## Where these fit
 
 - All of them reduce to integer math (ts2vault's scope — see
   [../../docs/concepts.en.md](../../docs/concepts.en.md)).
-- No array literals, strings, or floats. Represent money as i32 minor units.
+- No array literals, strings, or floats. Represent money as i32 minor units, or
+  use fixed-point (the [fixed-point](fixed-point/) recipe) when you need fractions.
 - Obfuscation **raises the cost of analysis; it does not make it impossible.**
   Threat model: [../../docs/security.en.md](../../docs/security.en.md).

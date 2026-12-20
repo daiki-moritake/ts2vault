@@ -72,10 +72,17 @@ pub enum Op {
     // layout permutation depends on slot order).
     Over, // [.. a b] -> [.. a b a]   (copy second-from-top over the top)
     Swap, // [.. a b] -> [.. b a]     (exchange the top two)
+    // Fixed-point arithmetic (M40). Each evaluates a 64-bit intermediate so a
+    // Q(shift) fixed-point multiply/divide keeps the high bits a plain i32
+    // Mul/Div would drop, then narrows back to i32. The fractional-bit count is
+    // popped from the stack and masked to 5 bits like the bitwise shifts.
+    // Appended at the end so every existing opcode keeps its canonical slot.
+    MulFP, // [.. a b s] -> ((a*b) >> (s & 31))      (i64 intermediate)
+    DivFP, // [.. a b s] -> ((a << (s & 31)) / b)    (i64 intermediate; traps on b==0)
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 40;
+pub const NUM_OPS: usize = 42;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 // rustfmt::skip keeps this as a hand-aligned table (opcodes grouped by role,
@@ -91,12 +98,14 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::LoadL, Op::StoreL, Op::Call, Op::Ret,
     Op::BAnd, Op::BOr, Op::BXor, Op::Shl, Op::Shr, Op::UShr,
     Op::Over, Op::Swap,
+    Op::MulFP, Op::DivFP,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-// v6: OVER stack shuffle; v5 = bitwise ops; v4 = call frames; v3 = digest
-pub const VERSION: u16 = 6;
+// v7: MulFP/DivFP fixed-point ops; v6 = OVER/SWAP stack shuffles; v5 = bitwise
+// ops; v4 = call frames; v3 = digest
+pub const VERSION: u16 = 7;
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS

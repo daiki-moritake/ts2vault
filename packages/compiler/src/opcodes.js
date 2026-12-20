@@ -56,9 +56,18 @@ export const OP = {
   // MBA identity that uses each operand more than once, stack-locally.
   OVER: 38, // [a b] -> [a b a]   (copy second-from-top over the top)
   SWAP: 39, // [a b] -> [b a]     (exchange the top two)
+  // Fixed-point arithmetic (M40). Both evaluate a 64-bit intermediate so a
+  // Q(shift) fixed-point multiply/divide does not lose the high bits the way a
+  // plain i32 MUL/DIV would, then narrow back to i32. The shift is taken from
+  // the stack (so the fractional-bit count can be a runtime value) and masked
+  // to 5 bits like the bitwise shifts. Appended at the end so every existing
+  // opcode keeps its canonical slot index (the layout permutation depends on
+  // slot order).
+  MULFP: 40, // [a b s] -> ((a*b) >> (s & 31))            (i64 intermediate)
+  DIVFP: 41, // [a b s] -> ((a << (s & 31)) / b)          (i64 intermediate; traps on b==0)
 };
 
-export const NUM_OPS = 40;
+export const NUM_OPS = 42;
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.
@@ -69,8 +78,9 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-// v6: OVER/SWAP stack shuffles; v5 = bitwise ops; v4 = call frames; v3 = digest
-export const VERSION = 6;
+// v7: MULFP/DIVFP fixed-point ops; v6 = OVER/SWAP stack shuffles; v5 = bitwise
+// ops; v4 = call frames; v3 = digest
+export const VERSION = 7;
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust

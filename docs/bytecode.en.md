@@ -1,4 +1,4 @@
-# Custom Bytecode / VM Specification (v6)
+# Custom Bytecode / VM Specification (v7)
 
 日本語: **[bytecode.md](bytecode.md)**
 
@@ -109,6 +109,10 @@ Each instruction is a 1-byte (physical) opcode plus variable-length operands. Op
 | `USHR`    | 37 | —        | a b → a>>>(b&31) | logical right shift (zero fill) |
 | `OVER`    | 38 | —        | a b → a b a    | copy the second element to top (stack shuffle) |
 | `SWAP`    | 39 | —        | a b → b a      | swap the top two (stack shuffle) |
+| `MULFP`   | 40 | —        | a b s → ((a*b)>>(s&31)) | fixed-point multiply. Computed with a **64-bit intermediate**, then narrowed to i32 (a plain `MUL`+`SHR` overflows the 32-bit product and corrupts the result) |
+| `DIVFP`   | 41 | —        | a b s → ((a<<(s&31))/b) | fixed-point divide. The numerator is pre-scaled in 64 bits. Traps `div-by-zero` when `b==0` (like `DIV`) |
+
+`MULFP`/`DIVFP` (added in v7) are emitted by the compiler's `mulfp(a, b, s)` / `divfp(a, b, s)` built-ins. `s` (the fractional-bit count) is taken from the stack, so it can be a runtime value, and is masked to `& 31`. See `examples/recipes/fixed-point/` for the fixed-point convention and idioms.
 
 ## Fixed-length arrays (LOADI / STOREI)
 

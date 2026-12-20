@@ -51,7 +51,7 @@
 import ts from "typescript";
 import { DRAW } from "./opcodes.js";
 import { mayTrapOrEffect } from "./codegen.js";
-import { foldI32Bin, foldI32Unary } from "./i32.js";
+import { foldI32Bin, foldI32Unary, foldFixedPointBin, DIV_BY_ZERO } from "./i32.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }.
 const DRAW_FNS = {
@@ -60,11 +60,26 @@ const DRAW_FNS = {
   number: { tag: DRAW.NUMBER, argc: 4 }, // number(x, y, value, color)
 };
 
-// Built-in pure helper functions. These are compile-time macros over existing
-// IR (min/max/compare), not real call frames, so they cannot be redefined by a
-// user function and may be used in constant expressions. abs/sign take 1 arg,
-// clamp takes 3; min/max take 2 (handled alongside these in call()/evalConst()).
-const BUILTIN_PURE = new Set(["min", "max", "min3", "max3", "abs", "sign", "clamp"]);
+// Built-in pure helper functions. These cannot be redefined by a user function
+// and may be used in constant expressions. abs/sign take 1 arg, clamp takes 3;
+// min/max take 2 (handled alongside these in call()/evalConst()). Most lower to
+// existing IR (min/max/compare) as compile-time macros, not real call frames.
+// The fixed-point pair mulfp/divfp (M40) are the exception: they take 3 args
+// and lower to a single dedicated VM opcode (MULFP/DIVFP) with a 64-bit
+// intermediate, so a Q(shift) multiply/divide keeps the high bits a plain i32
+// MUL/DIV would drop. They are still pure (divfp traps on /0, like DIV) and so
+// constant-foldable. See docs/bytecode.md and examples/recipes/fixed-point/.
+const BUILTIN_PURE = new Set([
+  "min",
+  "max",
+  "min3",
+  "max3",
+  "abs",
+  "sign",
+  "clamp",
+  "mulfp",
+  "divfp",
+]);
 
 // A user function's frame size beyond its params: CALL's `nlocals` operand is
 // one byte (docs/bytecode.md).
@@ -592,9 +607,23 @@ class Builder {
         const xs = node.arguments.map((a) => this.evalConst(a));
         return (fn === "min3" ? Math.min(...xs) : Math.max(...xs)) | 0;
       }
+      if ((fn === "mulfp" || fn === "divfp") && node.arguments.length === 3) {
+        const a = this.evalConst(node.arguments[0]);
+        const b = this.evalConst(node.arguments[1]);
+        const s = this.evalConst(node.arguments[2]);
+        // Mirror the VM's MULFP/DIVFP handlers bit-for-bit (64-bit intermediate).
+        const op = fn === "mulfp" ? "MULFP" : "DIVFP";
+        const r = foldFixedPointBin(op, a, b, s);
+        // A constant divfp by zero: evalConst only sees true constants, so this
+        // is a genuine compile-time error (unlike a runtime /0, left to trap).
+        if (r === DIV_BY_ZERO) {
+          throw this.err(node.arguments[1], "fixed-point divide by constant zero");
+        }
+        return r;
+      }
       throw this.err(
         node,
-        "only min()/max()/min3()/max3()/abs()/sign()/clamp() may be called in a constant expression",
+        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/mulfp()/divfp() may be called in a constant expression",
       );
     }
     if (ts.isBinaryExpression(node)) {
@@ -1750,6 +1779,20 @@ class Builder {
       const op = fn === "min3" ? "MIN" : "MAX";
       const [a, b, c] = node.arguments.map((x) => this.expr(x));
       return { kind: "binop", op, left: { kind: "binop", op, left: a, right: b }, right: c };
+    }
+
+    // Fixed-point mulfp/divfp (M40) lower to a single dedicated VM opcode with a
+    // 64-bit intermediate. Each argument is evaluated exactly once and in order
+    // (a, b, shift), so — like min3/max3 and unlike the abs/clamp macros — a
+    // function-call argument is safe here and allowed. The dedicated `fpop` IR
+    // node pushes all three operands then emits MULFP/DIVFP (codegen.js), which
+    // pops shift, b, a. divfp can trap (/0), tracked by mayTrapOrEffect.
+    if (fn === "mulfp" || fn === "divfp") {
+      if (node.arguments.length !== 3) {
+        throw this.err(node, `${fn}() takes exactly 3 arguments (value, value, shift)`);
+      }
+      const [a, b, s] = node.arguments.map((x) => this.expr(x));
+      return { kind: "fpop", op: fn === "mulfp" ? "MULFP" : "DIVFP", a, b, shift: s };
     }
 
     // Built-in pure helpers that lower to existing IR (no new VM op, no call
