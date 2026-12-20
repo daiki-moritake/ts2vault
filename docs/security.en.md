@@ -50,7 +50,10 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
   state variable, with block IDs/placement shuffled by seed. **Decoy arms** (fake
   paths dressed up as real computation) and **opaque predicates** (branches that
   always take the real path at runtime but cannot be stripped without proving
-  them constant) are woven in.
+  them constant) are woven in. Besides algebraic identities, the opaque
+  predicates include **number-theoretic ones** (quadratic-residue identities on
+  squares mod 2ᵏ, verified exhaustively under the 2³² wrap) that stall an SMT
+  solver (M44-B; [design/numtheory-opaque-predicates.en.md](design/numtheory-opaque-predicates.en.md)).
 - **Interpreter IR obfuscation** — a custom LLVM New-PassManager plugin
   (`tools/obfuscator-pass/`) applies control-flow flattening, bogus control flow,
   and instruction substitution to the IR as the VM crate is compiled to wasm,
@@ -63,9 +66,21 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
 - **MBA / instruction substitution** — add/subtract, XOR, multiply, divide, and
   modulo are substituted by seed into other instruction sequences that are
   exactly i32-equivalent, so "which operation is this" is no longer one-to-one.
+  Substitutions are drawn from a **verified diverse pool** (each rewrite auto-
+  checked for value/trap/stack equivalence) and applied **recursively** (nested),
+  so they do not peel in a single simplification pass (M44;
+  [design/mba-hardening.en.md](design/mba-hardening.en.md)).
 - **Dummy-op weaving** — short, self-contained, net-zero, non-trapping sequences
   are inserted at seed-chosen instruction boundaries, breaking the reader's
   assumption that "every instruction is live".
+- **Hash reduction of secret strings** (`hash()`) — a passphrase or answer key is
+  reduced to an i32 hash and checked as `hash(input) === constant`, so **no
+  plaintext string sits in the bundle or in VM memory**. The finalizer is **keyed
+  per build** (M43-B), breaking cross-build analysis reuse. But this is
+  **obfuscation, not encryption** (low-entropy secrets fall to dictionary/brute
+  force, and the brute-force unit cost does not rise); real secret protection
+  belongs on the server. (M43/M43-B;
+  [design/hash-reduction.en.md](design/hash-reduction.en.md))
 
 ## 4. Tamper detection
 

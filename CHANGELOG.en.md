@@ -22,7 +22,55 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-(Changes toward the next release go here.)
+Changes since the 0.1.0 snapshot (M1–M41). Bytecode VERSION stays **7** (none of
+these add a VM opcode). The npm packages are unpublished, so the next versioning
+promotes this section.
+
+### Added — language (`.ts2`)
+
+- **`const` array literals** `const K: i32[] = [...]` (length inferred;
+  `const K: i32[N] = [...]` also works) = compile-time lookup tables. A constant
+  index folds; a dynamic index lowers to a bounds-checked selection (no runtime
+  slot, no new VM op). A TS `const [...]` table ports as-is. (M42)
+- **`hash()` built-in** (FNV-1a + triple32). Reduce a secret string to an i32 and
+  test `hash(input) === hash("literal")`, so no plaintext stays in the bundle or
+  VM memory. `hash("literal")` folds at compile time; `hash(buf, N)` lowers to
+  existing MUL/XOR/SHR. (M43)
+
+### Added — obfuscation & protection
+
+- **Per-build keyed hash finalizer (M43-B).** Wrap the triple32 core, untouched,
+  in a bijective shell `(triple32(x^K0)*M)^K1` (M odd) so the same secret hashes
+  to a different i32 per build, breaking cross-build analysis reuse (constant
+  identification, precomputed tables). `compile()` gains a `hashSeed` option
+  (random per build by default; `hashSeed: 0` disables it = the bare triple32).
+  It does **not** raise the brute-force unit cost (the ceiling on a client-only
+  i32 VM; see `docs/security.md`).
+- **Loki-style MBA hardening (M44).** Replace the fixed 7-identity, depth-1
+  instruction substitution with a verified diverse pool (`src/mba.js`) applied
+  recursively (depth 3), thickening resistance to automated simplifiers
+  (GAMBA/MBA-Blast).
+- **Number-theoretic opaque predicates (M44-B).** Add quadratic-residue
+  identities (squares mod 2ᵏ) to the CFG-flattening opaque predicates
+  (3 algebraic + 4 number-theoretic = 7, chosen by seed). Verified exhaustively
+  under the 2³² wrap. SMT/Z3-stressing diversity.
+
+### Added — diagnostics & design notes
+
+- **Porting diagnostics** (M42): using `float`/`string`/`boolean`/`Math.*` in
+  `.ts2` yields a compile error that teaches the fix.
+- Design notes (GO/NO-GO with rationale): `docs/design/hash-reduction.md`,
+  `mba-hardening.md`, `exotic-math-analogies.md` (applicability of inverse
+  scattering and the Riemann Hypothesis), `numtheory-opaque-predicates.md`,
+  `ts-compat-mechanisms.md`, `f64-floats.md`.
+
+### Notes
+
+- Every change is **value- and behavior-preserving** (obfuscation preserves
+  values; `hash()` is deterministic); bytecode VERSION stays 7 with no new VM op.
+- `hash()` is **obfuscation, not encryption**. Low-entropy secrets are breakable
+  by dictionary/brute force. Real secret protection belongs on the server
+  (`docs/design/hash-reduction.md` §6–§7).
 
 ## [0.1.0] - 2026-12-20
 
