@@ -13,9 +13,14 @@ This is an npm workspace. Run **`npm install` once at the root** and all package
 work together.
 
 ```bash
-npm install                  # install all dependencies
-npm i -D @ts2vault/vite       # to add it to an existing project
+npm install                  # install all dependencies (inside this repo)
 ```
+
+> **Adding it to your own app:** the packages are not on npm yet
+> (`private: true`), so `npm i -D @ts2vault/vite` does not work until they are
+> published. For now, install via a tarball or an npm workspace — the three
+> methods are in [quickstart.en.md](quickstart.en.md#1-install). Once published
+> it becomes a plain `npm i -D @ts2vault/vite`.
 
 The VM wasm ships inside `@ts2vault/vite`, so you can adopt it without a Rust
 build (you only need a separate crate/Docker build when using `wasm: "obfuscated"`).
