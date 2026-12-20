@@ -18,6 +18,7 @@
 // the gate) and throws a plain Error on anything it does not model.
 
 import ts from "typescript";
+import { hashString, hashBytes } from "../src/hash.js";
 
 /** A VM-visible trap, named as the runtime names it. */
 export class Trap extends Error {
@@ -368,6 +369,23 @@ export class Reference {
 
   call(node, env) {
     const name = node.expression.text;
+
+    // hash() (M43): mirror the compiler's lowering (frontend-ts.js hashCall).
+    // Handled before the generic arg eval because its arguments are a string
+    // literal or an array name + constant length, not plain i32 values.
+    if (name === "hash") {
+      const a = node.arguments;
+      if (a.length === 1 && ts.isStringLiteral(a[0])) {
+        return hashString(a[0].text) | 0; // hash("literal")
+      }
+      // hash(buf, N): read N char codes from the array slot and hash them.
+      const slot = this.slots.get(a[0].text);
+      const n = this.ev(a[1], env);
+      const bytes = [];
+      for (let i = 0; i < n; i++) bytes.push(this.globals[slot.base + i]);
+      return hashBytes(bytes) | 0;
+    }
+
     const args = node.arguments.map((a) => this.ev(a, env));
     switch (name) {
       case "min":

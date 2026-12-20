@@ -1,0 +1,56 @@
+// Recipe: a hidden passphrase / cheat-code check
+// ------------------------------------------------------------------
+// The host types characters into a fixed-length buffer (their char codes) and
+// a length, and reads back only whether the code was right and how many tries
+// are left. The secret code "OPEN-SESAME" is NEVER shipped as plaintext: the
+// compiler hashes the string literal at build time (hash("..."), M43), so the
+// bytecode holds only a 32-bit hash. The runtime hashes the typed buffer the
+// same way and compares. In devtools the page sees the input buffer it wrote
+// and the ok/tries it reads back — not the code, not the hash algorithm.
+//
+// This is obfuscation, not a lock: a determined attacker can brute-force a
+// low-entropy code (the hash runs on the client). Keep anything that truly
+// gates value on your server; use this to keep a secret string out of the
+// bundle and make casual extraction and forgery expensive. (docs: hash-reduction.)
+
+const MAX: i32 = 16; // buffer capacity (max code length we accept)
+const START_TRIES: i32 = 3; // attempts allowed before lockout
+
+// --- inputs (host writes these) -----------------------------------
+let buf: i32[16]; // typed characters as i32 char codes
+let len: i32; // how many chars were typed (0..MAX)
+let submit: i32; // 1 = evaluate this tick, 0 = idle
+
+// --- outputs (host reads these) -----------------------------------
+let ok: i32; // 1 once the correct code has been entered
+let tries: i32; // attempts remaining (host seeds this to START_TRIES)
+let locked: i32; // 1 when tries hit 0 without success
+
+export function tick(): void {
+  if (ok === 1 || locked === 1) {
+    return; // already resolved; ignore further input
+  }
+  if (submit !== 1) {
+    return; // nothing submitted this tick
+  }
+
+  // Compare the typed buffer against the secret — written exactly as in TS.
+  // The right side folds to a compile-time hash constant; "OPEN-SESAME" is not
+  // in the bytecode. A wrong length can never match (length is part of the input
+  // to the hash via how many chars we feed), so we hash `len` chars and compare.
+  let good: i32 = 0;
+  if (len === 11) {
+    // the code is 11 chars; only then can it match
+    good = hash(buf, 11) === hash("OPEN-SESAME") ? 1 : 0;
+  }
+
+  if (good === 1) {
+    ok = 1;
+  } else {
+    tries = tries - 1;
+    if (tries <= 0) {
+      tries = 0;
+      locked = 1;
+    }
+  }
+}

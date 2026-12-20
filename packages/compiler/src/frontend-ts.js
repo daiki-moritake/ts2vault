@@ -52,6 +52,7 @@ import ts from "typescript";
 import { DRAW } from "./opcodes.js";
 import { mayTrapOrEffect } from "./codegen.js";
 import { foldI32Bin, foldI32Unary, foldFixedPointBin, DIV_BY_ZERO } from "./i32.js";
+import { hashString } from "./hash.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }.
 const DRAW_FNS = {
@@ -79,6 +80,12 @@ const BUILTIN_PURE = new Set([
   "clamp",
   "mulfp",
   "divfp",
+  // hash() reduces a string/char-code sequence to an i32 (FNV-1a + triple32,
+  // M43). It is pure and foldable but handled specially in call() because a
+  // `hash("literal")` form accepts a multi-char string literal (which the
+  // subset otherwise rejects) and folds entirely at compile time — no plaintext
+  // string reaches the bytecode. See src/hash.js and docs/design/hash-reduction.md.
+  "hash",
 ]);
 
 // A user function's frame size beyond its params: CALL's `nlocals` operand is
@@ -1917,6 +1924,26 @@ class Builder {
     }
     const fn = node.expression.text;
 
+    // hash() — reduce a string/char-code sequence to an i32 (FNV-1a + triple32,
+    // M43; src/hash.js, docs/design/hash-reduction.md). Two forms:
+    //
+    //   hash("literal")   folds ENTIRELY at compile time to the i32 constant.
+    //                     The literal is UTF-8 byte-encoded and hashed here, so
+    //                     the plaintext string never reaches the bytecode. This
+    //                     is the only place the subset accepts a multi-char
+    //                     string literal.
+    //   hash(buf, N)      runtime hash of a fixed-length array `buf: i32[N]` of
+    //                     char codes. N must be a constant (the array's length
+    //                     or a smaller constant), so the FNV loop fully UNROLLS
+    //                     into existing MUL/XOR/SHR IR — no new VM opcode, and
+    //                     the hash melts into ordinary instructions (good for
+    //                     obfuscation). Each element is read 0..255 (& 0xff).
+    //
+    // Reads like ordinary TS: `if (hash(input, n) === hash("WIN")) { ... }`.
+    if (fn === "hash") {
+      return this.hashCall(node);
+    }
+
     // Built-in min/max lower to pure binops (no call frame).
     if (fn === "min" || fn === "max") {
       if (node.arguments.length !== 2) {
@@ -2025,6 +2052,81 @@ class Builder {
       name: fn,
       args: node.arguments.map((a) => this.expr(a)),
     };
+  }
+
+  // M43: lower a hash() call. See the comment at its call() dispatch for the two
+  // forms. Both compute FNV-1a + triple32 (src/hash.js) — the literal form folds
+  // to a constant in JS; the runtime form unrolls to IR that computes the SAME
+  // function, so the two agree bit-for-bit (compiler fold vs VM run), just like
+  // mulfp/divfp. No new VM opcode: it lowers to existing MUL/XOR/SHR/AND.
+  hashCall(node) {
+    const args = node.arguments;
+    if (args.length === 0) {
+      throw this.err(node, "hash() takes a string literal, or an array and a length");
+    }
+
+    // Form 1: hash("literal") — fold entirely at compile time.
+    if (ts.isStringLiteral(args[0])) {
+      if (args.length !== 1) {
+        throw this.err(node, 'hash("literal") takes exactly one argument (the string)');
+      }
+      // The whole point: the plaintext string is consumed here and only its i32
+      // hash survives into the IR/bytecode.
+      return { kind: "num", v: hashString(args[0].text) | 0 };
+    }
+
+    // Form 2: hash(buf, N) — runtime hash of a fixed-length char-code array.
+    if (args.length !== 2) {
+      throw this.err(
+        node,
+        'hash() takes either a string literal, or an array and a constant length: hash("WIN") or hash(buf, N)',
+      );
+    }
+    if (!ts.isIdentifier(args[0]) || !this.arrays.has(args[0].text)) {
+      throw this.err(
+        node,
+        "hash(buf, N): the first argument must be the name of a fixed-length array of char codes",
+      );
+    }
+    const arr = this.arrays.get(args[0].text);
+    if (arr.dims && arr.dims.length !== 1) {
+      throw this.err(node, "hash(buf, N): the array must be one-dimensional");
+    }
+    const lenExpr = this.expr(args[1]);
+    const n = foldIr(lenExpr);
+    if (n === undefined) {
+      throw this.err(
+        node,
+        "hash(buf, N): the length N must be a constant (the FNV loop is unrolled at compile time)",
+      );
+    }
+    if (n < 0 || n > arr.len) {
+      throw this.err(
+        node,
+        `hash(buf, N): length ${n} is out of range for an array of ${arr.len} element(s)`,
+      );
+    }
+
+    // Build the FNV-1a loop as unrolled IR, then triple32. Mirrors
+    // hash.js/hashBytes bit-for-bit: 0x811c9dc5 start, XOR each (elem & 0xff),
+    // MUL by the FNV prime; then the three triple32 rounds. MUL is the VM's
+    // wrapping (Math.imul) multiply, and each XOR-fed shift is logical (USHR).
+    const num = (v) => ({ kind: "num", v: v | 0 });
+    const binop = (op, left, right) => ({ kind: "binop", op, left, right });
+    let h = num(0x811c9dc5);
+    for (let i = 0; i < n; i++) {
+      const elem = { kind: "index", base: arr.base, len: arr.len, index: num(i) };
+      const byte = binop("BAND", elem, num(0xff));
+      h = binop("MUL", binop("BXOR", h, byte), num(0x01000193));
+    }
+    // triple32 finalizer (constants/shifts fixed — see hash.js).
+    const mix = (x, shift, mul) =>
+      binop("MUL", binop("BXOR", x, binop("USHR", x, num(shift))), num(mul));
+    h = mix(h, 17, 0xed5ad4bb);
+    h = mix(h, 11, 0xac4c1b51);
+    h = mix(h, 15, 0x31848bab);
+    h = binop("BXOR", h, binop("USHR", h, num(14)));
+    return h;
   }
 
   intLiteral(node) {
