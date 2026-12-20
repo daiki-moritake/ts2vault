@@ -2747,3 +2747,106 @@ test("M38: weaving a hot loop costs far fewer steps than a uniform weave rate wo
       `(on=${onTotal} off=${offTotal})`,
   );
 });
+
+// --- Recipes: the non-game examples/recipes/ must keep working in the real VM.
+// These read the SHIPPED .ts2 files (not copies), so a break in a recipe fails
+// CI. The recipe READMEs document these exact numbers.
+
+const RECIPE_DIR = resolve(here, "../../../examples/recipes");
+
+test("recipe license-check: valid accepted, expired/forged/over-tier denied", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "license-check/license.ts2"), "utf8");
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 7 });
+  const vm = await freshVm();
+  const check = (inputs) => {
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    for (const [k, v] of Object.entries(inputs)) m.set(k, v);
+    assert.equal(m.tick(), "ok");
+    return { ok: m.get("ok"), tier: m.get("tier"), allowed: m.get("allowed") };
+  };
+  // Reproduce license.ts2's mix() to forge a valid key (i32-wrapping math).
+  const mix = (a, b, c) => {
+    let h = 0x5bd1e995 | 0;
+    h = Math.imul(h ^ a, 0x9e3779b1 | 0);
+    h = ((h << 13) | (h >>> 19)) ^ b;
+    h = Math.imul(h, 0x85ebca77 | 0) ^ c;
+    h = h ^ (h >>> 16);
+    return h & 0xffff;
+  };
+  const key0 = (2 << 14) | 0x0001; // pro tier
+  const key1 = 0;
+  const key2 = 1000; // expiry day 1000
+  const key3 = mix(key0, key1, key2);
+  const pro = { key0, key1, key2, key3 };
+  assert.deepEqual(check({ ...pro, today: 500, wantFeature: 1 << 2 }), {
+    ok: 1,
+    tier: 2,
+    allowed: 1,
+  });
+  assert.deepEqual(check({ ...pro, today: 2000, wantFeature: 1 << 2 }), {
+    ok: 0,
+    tier: 0,
+    allowed: 0,
+  });
+  assert.equal(
+    check({ ...pro, key3: (key3 + 1) & 0xffff, today: 500, wantFeature: 1 }).ok,
+    0,
+    "a forged checksum is rejected",
+  );
+});
+
+test("recipe quiz-grading: streak bonus, speed bonus, and misses score as documented", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "quiz-grading/quiz.ts2"), "utf8");
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 3 });
+  const vm = await freshVm();
+  const KEY = [2, 0, 3, 1, 1, 2, 0, 3];
+  const grade = (answers, elapsed) => {
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    for (let i = 0; i < 8; i++) m.set(`answers[${i}]`, answers[i]);
+    m.set("elapsed", elapsed);
+    assert.equal(m.tick(), "ok");
+    return { correct: m.get("correct"), score: m.get("score"), perfect: m.get("perfect") };
+  };
+  // 8*100 + streak (1+..+8)*10 = 360 + fast bonus 250.
+  assert.deepEqual(grade(KEY, 20), { correct: 8, score: 800 + 360 + 250, perfect: 1 });
+  // Perfect but slow: no speed bonus.
+  assert.deepEqual(grade(KEY, 60), { correct: 8, score: 800 + 360, perfect: 1 });
+  // One wrong at index 4: 7*100 + (100 + 60) = 860, not perfect.
+  const miss = KEY.slice();
+  miss[4] = (miss[4] + 1) % 4;
+  assert.deepEqual(grade(miss, 20), { correct: 7, score: 700 + 160, perfect: 0 });
+});
+
+test("recipe rate-limit: capacity burst, refill, abuse detection, paced client clean", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "rate-limit/rate_limit.ts2"), "utf8");
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 5 });
+  const vm = await freshVm();
+  const newSession = () => {
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    m.set("tokens", 10).set("lastRefill", 0).set("windowStart", 0);
+    m.set("windowCount", 0).set("strikes", 0);
+    return m;
+  };
+  const act = (m, now) => {
+    m.set("now", now);
+    assert.equal(m.tick(), "ok");
+    return { allow: m.get("allow"), remaining: m.get("remaining"), abuse: m.get("abuse") };
+  };
+  // Full bucket allows its capacity, then throttles.
+  const m = newSession();
+  let allowed = 0;
+  for (let i = 0; i < 10; i++) if (act(m, 0).allow === 1) allowed++;
+  assert.equal(allowed, 10);
+  assert.equal(act(m, 0).allow, 0, "throttles once empty");
+  // Refills over time.
+  assert.equal(act(m, 5).allow, 1, "allows again after a 5s refill");
+  // Sustained bursting trips abuse; a paced client never does.
+  const b = newSession();
+  let abuse = 0;
+  for (let w = 0; w < 3; w++) for (let i = 0; i < 6; i++) abuse = act(b, 0).abuse;
+  assert.equal(abuse, 1, "three burst windows flag abuse");
+  const paced = newSession();
+  let ever = false;
+  for (let t = 0; t < 30; t++) if (act(paced, t).abuse === 1) ever = true;
+  assert.equal(ever, false, "one action per second is never abusive");
+});

@@ -1,0 +1,98 @@
+# ts2vault recipes (non-game, practical examples)
+
+Copy-pasteable, runnable examples that seal **computation logic** inside `.ts2`.
+The bundled [demo-react](../demo-react) is a real-time game, but ts2vault is a
+**logic-protection toolkit** at heart, so these cover the non-game use cases.
+
+Each recipe ships a Node verification script (`verify.mjs`) as a proof of
+correctness: it builds with the real compiler, loads into the real VM, and
+`assert`s that the decisions come out as documented.
+
+日本語: **[README.md](README.md)** / for the big picture see
+[../../docs/quickstart.en.md](../../docs/quickstart.en.md).
+
+## Build the VM wasm first
+
+The recipes load a prebuilt VM wasm. Once:
+
+```bash
+npm install        # at the repo root
+npm run build:vm   # build the VM to wasm32
+```
+
+## Run a recipe
+
+```bash
+node examples/recipes/license-check/verify.mjs
+node examples/recipes/quiz-grading/verify.mjs
+node examples/recipes/rate-limit/verify.mjs
+```
+
+Each prints a single `OK` line on success (enforced by `assert`).
+
+## Index
+
+| Recipe | What it hides | State |
+| --- | --- | --- |
+| [license-check](license-check/) | A license key's checksum, expiry, and per-tier feature flags | stateless |
+| [quiz-grading](quiz-grading/) | The answer key and the scoring algorithm (streak + speed bonus) | stateless |
+| [rate-limit](rate-limit/) | A token bucket's capacity, refill rate, and abuse thresholds | **stateful** |
+
+---
+
+### 1. license-check — license / entitlement validation
+
+The host passes a license key (four words packed into i32 slots), the current
+day, and the requested feature; the VM decides **checksum validity, expiry, and
+which tier's features are unlocked**. The checksum algorithm, the thresholds,
+and the "secret pepper" never appear in the client as plaintext.
+
+Host side (excerpt):
+
+```js
+import { loadVm, VaultModule } from "@ts2vault/runtime";
+import logic from "./license.ts2?vault"; // via the Vite plugin
+
+const vm = await loadVm(logic.wasm);
+const m = VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce, logic.srcMap);
+
+m.set("key0", key0); m.set("key1", key1); m.set("key2", key2); m.set("key3", key3);
+m.set("today", currentDay);
+m.set("wantFeature", FEAT_API);
+m.tick();
+if (m.get("ok") && m.get("allowed")) unlock();
+```
+
+> ⚠️ This is **one layer of defense in depth**. Keep the authoritative check on
+> your server; client-side protection only makes key forgery and patching
+> expensive.
+
+### 2. quiz-grading — grading with a hidden answer key
+
+The answer key (the `keyAt` function) and the scoring formula (a streak
+multiplier and a perfect-run speed bonus) are sealed inside the VM. The client
+submits its answers (`answers[0..7]`) and elapsed time, and reads back **only
+the score** — neither the key nor the formula is exposed.
+
+> The language subset has **no array literals**, so the key is a `keyAt(i)`
+> function (a `switch`) rather than `const KEY = [...]`, and `answers` is a
+> fixed-length array the host fills slot by slot (`answers[0]`, `answers[1]`, …).
+
+### 3. rate-limit — rate limiting / abuse detection (token bucket)
+
+A token bucket whose capacity, refill rate, and burst thresholds are hidden.
+Call it once per action attempt with the current time; the VM refills, decides
+whether to allow, and flags suspicious bursts (`abuse`). Because the parameters
+aren't in the JS, a user can't read off the exact limit or patch the threshold.
+
+> Unlike the other two this recipe is **stateful**: the bucket level and
+> timestamps carry across ticks, so **one `VaultModule` instance is one
+> session**. The host seeds `tokens` to capacity at the start.
+
+## Where these fit
+
+- All of them reduce to integer math (ts2vault's scope — see
+  [../../docs/concepts.en.md](../../docs/concepts.en.md)).
+- No array literals, strings, or floats. Represent money as i32 minor units.
+- Obfuscation **raises the cost of analysis; it does not make it impossible.**
+  Threat model: [../../docs/security.en.md](../../docs/security.en.md).
