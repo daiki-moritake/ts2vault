@@ -379,6 +379,14 @@ test("M44-B: every opaque-predicate identity is constant for all i32 under 2^32 
       },
     },
     { want: "nz", f: (s) => ((imul(7, imul(s, s)) + 3) & 3) | 0 }, // variant 6
+    // variant 7: s | ~s == -1 -> (s | ~s) + 1 == 0 (~s lowered as -s-1)
+    { want: "z", f: (s) => ((s | ((-s - 1) | 0)) + 1) | 0 },
+    // variant 8: s & ~s == 0 (~s = -s-1)
+    { want: "z", f: (s) => (s & ((-s - 1) | 0)) | 0 },
+    // variant 9: square mod 16 never 8 -> (s*s & 15) ^ 8 != 0
+    { want: "nz", f: (s) => ((imul(s, s) & 15) ^ 8) | 0 },
+    // variant 10: 3*s*s mod 4 in {0,3} -> (3*s*s + 2) & 3 in {2,1}, never 0
+    { want: "nz", f: (s) => ((imul(3, imul(s, s)) + 2) & 3) | 0 },
   ];
   // Dense sweep: every residue mod 8 is hit many times by the small range, plus
   // i32 edges and a pseudo-random spread (catches any wrap/sign surprise).
