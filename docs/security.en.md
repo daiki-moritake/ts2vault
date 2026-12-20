@@ -106,7 +106,45 @@ If unset, both sides use a shared default (development and tests just work). A
 module encrypted with a `keyB` that does not match the wasm side fails to load
 with `bad-digest`.
 
-## 6. Limits (stated honestly)
+> ⚠️ **The default `seedB` (`keyB`) is not a secret.** The default value lives in
+> the source tree in the clear (`DEFAULT_KEY_B`), so **in a public repository
+> anyone can read it**. Shipping a release with the default effectively disables
+> the split-key defense. For this reason a **production build (`vite build`)
+> fails closed when `keyB` is left at the default (M39)**. For a release, always
+> set `TS2VAULT_KEY_B` to your own secret value (only a demo / CI / learning
+> build that intentionally uses the default may opt out with
+> `ts2vault({ allowDefaultKeyB: true })`). The dev server (`vite` / serve) only
+> warns and never blocks.
+
+## 6. Does publishing the source weaken it? (open-sourcing)
+
+**In short: most of the design does not lose strength when the source is public.**
+ts2vault relies not on *hiding the algorithm* but on a structure that cannot be
+solved without the per-build random seeds and keys (the same stance as Kerckhoffs's
+principle in cryptography). Even with the algorithm in the README, what an attacker
+must recover from an artifact is **that build's seeds/keys**, and those appear in
+the clear neither in the encrypted bytecode nor in the wasm.
+
+| Element | Easier to break if public? | Secret it depends on |
+| --- | --- | --- |
+| Opcode polymorphism / control-flow flattening shape | No | `layout_seed` / `flatten_seed` |
+| Encryption & key schedule | No | `seedA` + `seedB` (`keyB`) + `nonce` |
+| Constant masking & constant splitting | No | `const_mask_seed` (from `layout_seed`) |
+| MBA / opaque predicates / dummy ops | **Somewhat** (a known algorithm makes an auto-deobfuscator easier to write) | — |
+| **The default `keyB`** | **Yes (fatal)** | Require `TS2VAULT_KEY_B` in production |
+
+The MBA / opaque-predicate / dummy-op families get easier to strip once an
+analyst knows *which* transforms are present. But that is an **inherent limit
+regardless of publishing** (a skilled analyst can infer them from the disassembly
+even when the source is closed); publishing only saves the inference effort.
+Obfuscation remains cost-raising, not impossibility — the stance of §1 and the end
+of this section is unchanged.
+
+**The one practical caveat is `keyB`.** Its default is in the source in the clear,
+so publishing exposes it to everyone. Set `TS2VAULT_KEY_B` to your own secret for
+releases (§5; a production build fails closed on the default).
+
+## 7. Limits (stated honestly)
 
 Obfuscation **raises the cost** of static analysis and tampering; it does **not
 make analysis impossible**. Runtime dynamic tracing (observing instruction by

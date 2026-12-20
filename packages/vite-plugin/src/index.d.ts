@@ -54,6 +54,15 @@ export interface Ts2VaultOptions {
    * (decimal or 0x-hex), else `0`.
    */
   nonce?: number;
+  /**
+   * The built-in default `keyB` is PUBLIC (it ships in the source tree), so a
+   * production build that leaves `keyB` at the default fails closed (M39) — the
+   * split-key protection would otherwise be disabled. Set this to `true` to
+   * acknowledge the default is acceptable for a demo / CI / learning build. In
+   * dev (serve) the default `keyB` only warns, never blocks, regardless of this
+   * flag. Default `false`.
+   */
+  allowDefaultKeyB?: boolean;
 }
 
 /**

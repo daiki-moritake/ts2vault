@@ -124,12 +124,18 @@ function parseKeyB(s) {
  *   flatten?: boolean,
  *   keyB?: number,
  *   nonce?: number,
+ *   allowDefaultKeyB?: boolean,
  * }} [opts]
  *   `keyB` is the split-key secret (M7-A) that must match the value baked into
  *   the VM wasm (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option,
  *   else `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
  *   shared default. For a hardened release, set the SAME value in the env for
  *   both the wasm build and this plugin.
+ *   `allowDefaultKeyB` (default false): the built-in default keyB is PUBLIC, so
+ *   a production build that leaves keyB at the default fails closed (M39) — the
+ *   split-key protection would otherwise be disabled. Set this to `true` to
+ *   acknowledge the default is fine for a demo / CI / learning build. In dev
+ *   (serve) the default keyB only warns, never blocks, regardless of this flag.
  *   `nonce` is the per-session key rotation (M12); it is baked into the module
  *   here and emitted on the `logic` object so the runtime applies it
  *   automatically. Default 0 (no rotation). A true per-session scheme needs a
@@ -146,6 +152,7 @@ export default function ts2vault(opts = {}) {
     flatten = true,
     keyB,
     nonce,
+    allowDefaultKeyB = false,
   } = opts;
 
   // Resolve keyB once: explicit option > env > compiler default (undefined lets
@@ -231,6 +238,32 @@ export default function ts2vault(opts = {}) {
             `  (wasm mode: "${wasm}"). ${how}\n` +
             `  Or set { wasmPath } / { wasm: "<path>" } to point at an existing .wasm.`,
         );
+      }
+
+      // Split-key hardening (M39): `keyB` (M7-A) is the secret half of the key,
+      // embedded in the VM wasm. When it is left at the compiler's shared
+      // DEFAULT_KEY_B, that value is PUBLIC (it ships in the open-source tree),
+      // so the split-key defense is effectively disabled — an attacker who has
+      // the bundle can reconstruct the key. `resolvedKeyB === undefined` means
+      // no explicit keyB and no TS2VAULT_KEY_B env, i.e. the default is in use.
+      //
+      // In a PRODUCTION build we fail closed: refuse to emit a release that
+      // silently has no split-key secret. `allowDefaultKeyB: true` opts out
+      // (CI, demos, learning). In dev (serve) we only warn, so the inner loop is
+      // never blocked. Setting TS2VAULT_KEY_B (here AND in the wasm build) or
+      // passing { keyB } satisfies the check.
+      if (resolvedKeyB === undefined && !allowDefaultKeyB) {
+        const msg =
+          `[ts2vault] keyB is left at the built-in default, which is PUBLIC — the split-key\n` +
+          `  protection (M7-A) is then effectively disabled. Set a secret value via the\n` +
+          `  TS2VAULT_KEY_B env var (the SAME value for this plugin AND the VM wasm build), or\n` +
+          `  pass { keyB } to ts2vault(). For a demo / CI / learning build where this does not\n` +
+          `  matter, pass { allowDefaultKeyB: true } to acknowledge it.`;
+        if (isBuild) {
+          this.error(msg);
+        } else {
+          this.warn(msg);
+        }
       }
     },
 
