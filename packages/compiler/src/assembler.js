@@ -33,6 +33,14 @@ export const DEFAULT_WEAVE_RATE = 1 / 16;
 // free (that would itself be a static tell); it is woven, just sparsely.
 export const LOOP_WEAVE_DIVISOR = 8;
 
+// M44-D (§4-4): how many times a split constant addend may itself be re-split.
+// 0 reproduces M30's single-level split (one split, addends are leaves); the
+// default recurses so a split constant becomes a small arithmetic tree whose
+// leaves (the only pool entries) carry no obvious relation to the constant.
+// Depth is bounded to keep code size and per-tick step cost in check, with a
+// decaying 1/2 split probability per deeper node so most trees stay shallow.
+export const DEFAULT_SPLIT_DEPTH = 2;
+
 /**
  * An instruction is one of:
  *   { op: "ADD" }                          — no operand
@@ -56,7 +64,11 @@ export class Assembler {
    *   (0, 1); a higher rate obfuscates more but costs more steps per tick,
    *   multiplied inside hot loops.
    */
-  constructor(numGlobals, layoutSeed, { weave = true, weaveRate = DEFAULT_WEAVE_RATE } = {}) {
+  constructor(
+    numGlobals,
+    layoutSeed,
+    { weave = true, weaveRate = DEFAULT_WEAVE_RATE, splitDepth = DEFAULT_SPLIT_DEPTH } = {},
+  ) {
     this.numGlobals = numGlobals >>> 0;
     this.layoutSeed = layoutSeed >>> 0;
     this.layout = deriveLayout(this.layoutSeed);
@@ -66,6 +78,14 @@ export class Assembler {
       throw new Error(`weaveRate must be in (0, 1), got ${weaveRate}`);
     }
     this.weaveRate = weaveRate;
+    // M44-D: how many times a split addend may itself be re-split (§4-4). 0 = the
+    // M30 single-layer behavior (one split, addends are leaves); k > 0 lets the
+    // split recurse to a tree of depth <= k+1 so the pool holds only leaf values
+    // with no obvious relation to the original constant.
+    if (!Number.isInteger(splitDepth) || splitDepth < 0) {
+      throw new Error(`splitDepth must be a non-negative integer, got ${splitDepth}`);
+    }
+    this.splitDepth = splitDepth;
   }
 
   /** Physical byte for a logical op name ("ADD", "PUSHI", ...). */
@@ -323,13 +343,13 @@ export class Assembler {
     return out;
   }
 
-  // --- Pass -2: constant arithmetic-splitting (M30) ---
+  // --- Pass -2: constant arithmetic-splitting (M30, multi-level M44-D) ---
   // Even after M27 interns every immediate into the masked constant pool, a
   // value that survives to the pool is still ONE recoverable i32 once the
   // at-rest + pool masks are peeled. This pass makes a seed-chosen subset of
   // immediates computed at runtime instead of stored: rewrite `PUSHI k` into two
   // addends plus a combining op, so neither the code nor the pool holds `k`
-  // verbatim — only `k1` and `k2`, which carry no obvious meaning.
+  // verbatim — only leaf addends, which carry no obvious meaning.
   //     k == k1 ^ k2   ->  PUSHI k1 ; PUSHI k2 ; BXOR
   //     k == k1 + k2   ->  PUSHI k1 ; PUSHI k2 ; ADD    (wrapping)
   //     k == k1 - k2   ->  PUSHI k1 ; PUSHI k2 ; SUB    (wrapping)
@@ -337,44 +357,70 @@ export class Assembler {
   // leaving one value), so it composes with flattening/decoys. It runs BEFORE
   // the M28/M29 op-substitution pass, so the combining op it emits (and the
   // split addends) then flow through that pass too (a split ADD may become
-  // NEG;SUB, etc.) for extra layering — all still value-preserving. The two
-  // `PUSHI k1`/`PUSHI k2` are interned by Pass 0 like any other immediate, so
-  // the pool holds k1,k2 rather than k. k1 is drawn from splitRng; we reject
-  // degenerate draws that would leave k itself exposed (k2==k or an addend==k).
-  // `noSplit` opts an instruction out (e.g. if a later pass needs the literal).
+  // NEG;SUB, etc.) for extra layering — all still value-preserving.
+  //
+  // §4-4 (M44-D) MULTI-LEVEL: each addend may ITSELF be re-split, up to
+  // `splitDepth` levels, so `k = (k1 op k2)`, `k1 = (k11 op k12)`, ... — a tree
+  // whose LEAVES are the only values interned into the pool (Pass 0). The deeper
+  // the tree, the less a constant-propagation pass can fold it back without
+  // reconstructing the whole arithmetic. Leak safety is generalized from M30's
+  // single level: at every node we reject any addend that equals ANY ANCESTOR
+  // value on the path to the root (the original `k` and every intermediate), so
+  // no meaningful value ever appears verbatim as a leaf. `noSplit` opts an
+  // instruction out; the emitted leaves/combiners are themselves marked noSplit
+  // (the recursion already decided their shape) but still flow through Pass -1.
   #splitConstPass(instrs) {
     const r = splitRng(this.layoutSeed);
     const out = [];
     for (const ins of instrs) {
       if (ins.op === "PUSHI" && !ins.noSplit && (r() & 1) === 0) {
-        const k = ins.i | 0;
-        const variant = r() % 3;
-        // pick k1 avoiding a draw that leaves k plainly visible
-        let k1 = 0;
-        let k2 = 0;
-        let ok = false;
-        for (let tries = 0; tries < 4 && !ok; tries++) {
-          k1 = r() | 0;
-          if (variant === 0)
-            k2 = (k ^ k1) | 0; // k = k1 ^ k2
-          else if (variant === 1)
-            k2 = (k - k1) | 0; // k = k1 + k2
-          else k2 = (k1 - k) | 0; // k = k1 - k2
-          // reject if either addend, or the derived one, equals k verbatim
-          ok = k1 !== k && k2 !== k;
-        }
-        if (!ok) {
-          out.push(ins); // couldn't find a clean split; leave it
-          continue;
-        }
-        out.push({ op: "PUSHI", i: k1, noSplit: true });
-        out.push({ op: "PUSHI", i: k2, noSplit: true });
-        out.push({ op: variant === 0 ? "BXOR" : variant === 1 ? "ADD" : "SUB" });
+        // `ancestors` is the set of values forbidden as a leaf on this path; it
+        // starts empty and grows with each node value as we descend.
+        out.push(...this.#splitValue(ins.i | 0, r, 0, new Set()));
       } else {
         out.push(ins);
       }
     }
     return out;
+  }
+
+  // Recursively split one i32 value into an op stream that reconstructs it at
+  // runtime. `depth` counts re-splits so far; recursion stops at `splitDepth`.
+  // `ancestors` holds every value on the path to the root so a draw can never
+  // expose a meaningful ancestor verbatim. Returns a flat {op,...}[] whose net
+  // stack effect is +1 (leaves exactly `k` on top). All instructions are marked
+  // `noSplit:true` since the tree shape is already decided here.
+  #splitValue(k, r, depth, ancestors) {
+    k = k | 0;
+    const leaf = () => [{ op: "PUSHI", i: k, noSplit: true }];
+    if (depth >= this.splitDepth && depth > 0) return leaf(); // depth cap (post first split)
+    // At depth 0 we always try to split (the caller already rolled the 1/2 gate);
+    // deeper nodes split with probability 1/2 so trees vary in shape.
+    if (depth > 0 && (r() & 1) !== 0) return leaf();
+    const variant = r() % 3;
+    const anc = new Set(ancestors);
+    anc.add(k);
+    let k1 = 0;
+    let k2 = 0;
+    let ok = false;
+    for (let tries = 0; tries < 6 && !ok; tries++) {
+      k1 = r() | 0;
+      if (variant === 0)
+        k2 = (k ^ k1) | 0; // k = k1 ^ k2
+      else if (variant === 1)
+        k2 = (k - k1) | 0; // k = k1 + k2
+      else k2 = (k1 - k) | 0; // k = k1 - k2
+      // reject if either addend equals any ancestor value (would expose it) or
+      // the two addends coincide (a degenerate, trivially-foldable split).
+      ok = !anc.has(k1) && !anc.has(k2) && k1 !== k2;
+    }
+    if (!ok) return leaf(); // couldn't find a clean split; keep the literal
+    const combiner = variant === 0 ? "BXOR" : variant === 1 ? "ADD" : "SUB";
+    return [
+      ...this.#splitValue(k1, r, depth + 1, anc),
+      ...this.#splitValue(k2, r, depth + 1, anc),
+      { op: combiner, noSplit: true },
+    ];
   }
 
   // --- Pass -1: instruction substitution / MBA (M28, M29, M32, M34) ---

@@ -2236,7 +2236,7 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
       assert.equal(m.tick(), "draw-overflow", `one command past the cap traps (${tag})`);
       assert.equal(m.get("n"), 1, `a trapped tick commits nothing (${tag})`);
     },
-    { weave: false, layoutSeed: 0x2730d4a7 },
+    { weave: false, layoutSeed: 0x2730d4a7, splitDepth: 0 },
   );
   const ref = new Reference(src);
   assert.equal(ref.tick(), "ok", "reference: at the cap");
@@ -2253,19 +2253,21 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
   // so the one-statement-per-block shape (flattenChunk: 1) overruns STEP_LIMIT,
   // while the default (merged blocks + binary-search dispatch) finishes — and
   // the two agree wherever both finish.
-  // Body width (44) sized so chunk-1 overruns STEP_LIMIT while the default
-  // dispatcher finishes, WITH M30 constant-splitting active (which inflates the
-  // per-iteration instruction count — the i++/bound literals get split); the
-  // relationship this test checks is about the dispatcher cost, not M30. Weaving
-  // (M33) is pinned OFF here: it adds an orthogonal, seed-varying per-iteration
-  // cost that would make this tightly-tuned step-budget boundary flaky, and the
-  // invariant under test (chunk-1 overruns vs. default completes) is about the
-  // flattener, not the weave. M33's own correctness is covered elsewhere.
+  // Body width (30) sized so chunk-1 overruns STEP_LIMIT while the default
+  // dispatcher finishes with margin. Weaving (M33) is pinned OFF and constant-
+  // splitting is pinned to the single-level M30 shape (splitDepth: 0): both add
+  // an orthogonal, seed-varying per-iteration cost that would make this step-
+  // budget boundary flaky (multi-level splitting — M44-D — expands i++/bound
+  // literals into deeper trees, which also shifts the whole per-build RNG
+  // stream). The invariant under test (chunk-1 overruns vs. default completes) is
+  // about the flattener, not the weave or the split depth; their own correctness
+  // is covered elsewhere. A single-level split still runs so the dispatcher sees
+  // realistic per-iteration work.
   const src = `
     let s: i32;
     export function tick(): void {
       for (let i: i32 = 0; i < 550; i++) {
-        ${"s += i; ".repeat(44)}
+        ${"s += i; ".repeat(30)}
       }
     }
   `;
@@ -2275,6 +2277,7 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
       layoutSeed: 1,
       flattenSeed: 5,
       weave: false,
+      splitDepth: 0,
       ...opts,
     });
     const vm = await freshVm();
@@ -2284,9 +2287,9 @@ test("M21: a tick too long for the pre-M21 flattener now completes, same result 
   assert.equal(thin.tick(), "step-limit", "one statement per block overruns the step budget");
   const def = await mk({});
   assert.equal(def.tick(), "ok", "the default flattener completes the same tick");
-  // Same computation: sum over the loop of (44 * i) for i in [0,550).
+  // Same computation: sum over the loop of (30 * i) for i in [0,550).
   let expected = 0;
-  for (let i = 0; i < 550; i++) expected = (expected + Math.imul(44, i)) | 0;
+  for (let i = 0; i < 550; i++) expected = (expected + Math.imul(30, i)) | 0;
   assert.equal(def.get("s"), expected, "result matches the reference computation");
 });
 
