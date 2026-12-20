@@ -16,12 +16,15 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 /**
  * @param {string} source  ts2vault logic source
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
- *           keyB?: number, nonce?: number, flatten?: boolean,
+ *           hashSeed?: number, keyB?: number, nonce?: number, flatten?: boolean,
  *           flattenChunk?: number }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
- *   drives control-flow flattening. All default to random per build and are
- *   independent. `keyB` is the split-key secret (`seedB`) that is *also embedded
+ *   drives control-flow flattening; `hashSeed` (M43-B) keys the hash() finalizer
+ *   so the same secret hashes to a different i32 per build (breaking cross-build
+ *   analysis reuse — NOT a brute-force defense; see hash.js). All default to
+ *   random per build and are independent. `hashSeed: 0` disables hash keying
+ *   (the original unkeyed triple32). `keyB` is the split-key secret (`seedB`) that is *also embedded
  *   in the wasm VM*; the effective keystream seed is `keySchedule3(seed, keyB,
  *   nonce)`, so the bundle-side `seed` alone cannot decrypt a module. `keyB`
  *   MUST match the value baked into the VM (its build.rs `TS2VAULT_KEY_B`); it
@@ -38,16 +41,26 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *   DEFAULT_WEAVE_RATE) tunes how often; higher means more obfuscation at a
  *   higher per-tick step cost (multiplied inside hot loops).
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
- *            flattenSeed: number, keyB: number, nonce: number, globals: string[],
- *            globalIndex: Map<string,number>, plaintextSize: number }}
+ *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
+ *            globals: string[], globalIndex: Map<string,number>,
+ *            plaintextSize: number }}
  */
 export function compile(source, opts = {}) {
+  const rand = () => (Math.random() * 0xffffffff) >>> 0;
+
+  // M43-B: per-build finalizer key for hash(). Like the other seeds it is random
+  // per build (so each build's hash() constants differ, breaking cross-build
+  // analysis reuse), and like them it is overridable for reproducible builds.
+  // `hashSeed: 0` explicitly disables keying (the original unkeyed triple32).
+  // It must be chosen BEFORE compileSource, because the frontend folds
+  // `hash("literal")` and unrolls `hash(buf, N)` with this key during compile.
+  const hashSeed = opts.hashSeed !== undefined ? opts.hashSeed >>> 0 : rand();
+
   // M36: source-position tagging is on by default; `srcMap: false` turns it off
   // (the no-marker path, used by the byte-identical tests). It only affects the
   // returned `srcMap` table, never the module bytes.
-  const program = compileSource(source, { srcMap: opts.srcMap !== false });
+  const program = compileSource(source, { srcMap: opts.srcMap !== false, hashSeed });
 
-  const rand = () => (Math.random() * 0xffffffff) >>> 0;
   const seed = opts.seed !== undefined ? opts.seed >>> 0 : rand();
   const layoutSeed = opts.layoutSeed !== undefined ? opts.layoutSeed >>> 0 : rand();
   const flattenSeed = opts.flattenSeed !== undefined ? opts.flattenSeed >>> 0 : rand();
@@ -84,6 +97,7 @@ export function compile(source, opts = {}) {
     seed,
     layoutSeed,
     flattenSeed,
+    hashSeed,
     keyB,
     nonce,
     globals: program.globals,

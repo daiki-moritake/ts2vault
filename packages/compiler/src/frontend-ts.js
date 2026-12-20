@@ -52,7 +52,7 @@ import ts from "typescript";
 import { DRAW } from "./opcodes.js";
 import { mayTrapOrEffect } from "./codegen.js";
 import { foldI32Bin, foldI32Unary, foldFixedPointBin, DIV_BY_ZERO } from "./i32.js";
-import { hashString } from "./hash.js";
+import { hashString, finalizerKey } from "./hash.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }.
 const DRAW_FNS = {
@@ -140,7 +140,10 @@ export function compileSource(src, opts = {}) {
     throw new CompileError(ts.flattenDiagnosticMessageText(d.messageText, "\n"), pos);
   }
 
-  const b = new Builder(sf, { srcMap: opts.srcMap !== false });
+  const b = new Builder(sf, {
+    srcMap: opts.srcMap !== false,
+    hashSeed: opts.hashSeed,
+  });
   b.run();
   return {
     globals: b.globals,
@@ -173,7 +176,7 @@ function positionInfo(sf, pos) {
 }
 
 class Builder {
-  constructor(sf, { srcMap = true } = {}) {
+  constructor(sf, { srcMap = true, hashSeed } = {}) {
     this.sf = sf;
     // M36: when on (default), tag each IR node with its `.ts2` source position
     // so the assembler can build a pc->{line,col} table for runtime trap
@@ -181,6 +184,13 @@ class Builder {
     // downstream and the emitted module bytes are provably unchanged (the guard
     // the byte-identical tests compile both ways against).
     this.srcMapEnabled = srcMap;
+    // M43-B: per-build finalizer key for hash() (see hash.js). A 0/undefined
+    // seed => no key => the original unkeyed triple32 (dev/default + goldens
+    // unchanged). The SAME key keys both paths of hash() in this build — the
+    // compile-time literal fold (hashString) and the runtime unroll in
+    // hashCall — so `hash(input) === hash("literal")` still matches, while the
+    // per-build constants differ so analysis doesn't carry across builds.
+    this.hashKey = hashSeed ? finalizerKey(hashSeed >>> 0) : undefined;
     this.globals = [];
     this.globalIndex = new Map();
     // Fixed-size arrays: name -> { base, len }. An array occupies `len`
@@ -2071,8 +2081,9 @@ class Builder {
         throw this.err(node, 'hash("literal") takes exactly one argument (the string)');
       }
       // The whole point: the plaintext string is consumed here and only its i32
-      // hash survives into the IR/bytecode.
-      return { kind: "num", v: hashString(args[0].text) | 0 };
+      // hash survives into the IR/bytecode. Keyed by the per-build finalizer key
+      // (M43-B) so the folded constant differs per build.
+      return { kind: "num", v: hashString(args[0].text, this.hashKey) | 0 };
     }
 
     // Form 2: hash(buf, N) — runtime hash of a fixed-length char-code array.
@@ -2119,13 +2130,22 @@ class Builder {
       const byte = binop("BAND", elem, num(0xff));
       h = binop("MUL", binop("BXOR", h, byte), num(0x01000193));
     }
-    // triple32 finalizer (constants/shifts fixed — see hash.js).
+    // triple32 finalizer (constants/shifts fixed — see hash.js). When a per-build
+    // finalizer key is present (M43-B), wrap the core with keyed input/output
+    // whitening + an odd multiply — the SAME shell hash.js applies — so the
+    // unrolled runtime hash matches the keyed compile-time fold bit-for-bit.
+    const key = this.hashKey;
+    if (key) h = binop("BXOR", h, num(key.K0)); // keyed input whitening
     const mix = (x, shift, mul) =>
       binop("MUL", binop("BXOR", x, binop("USHR", x, num(shift))), num(mul));
     h = mix(h, 17, 0xed5ad4bb);
     h = mix(h, 11, 0xac4c1b51);
     h = mix(h, 15, 0x31848bab);
     h = binop("BXOR", h, binop("USHR", h, num(14)));
+    if (key) {
+      h = binop("MUL", h, num(key.M)); // odd multiply (bijective diffusion)
+      h = binop("BXOR", h, num(key.K1)); // keyed output whitening
+    }
     return h;
   }
 

@@ -26,15 +26,72 @@
 // bits), so a strong bit mixer must always follow. triple32 is multiply-3 +
 // shift + XOR only, bias ~0.0209 (near the theoretical limit, better than
 // MurmurHash3's finalizer).
+//
+// PER-BUILD KEYING (M43-B). The finalizer can be *keyed* by a per-build seed so
+// that the SAME secret hashes to a DIFFERENT i32 in every build. This does NOT
+// raise the attacker's per-guess brute-force unit cost (that is impossible on a
+// client-only i32 VM — see docs/design/hash-reduction.md §6): an attacker who
+// extracts one build's finalizer constants can still compute hash_k(guess)
+// cheaply for THAT build. What it breaks is CROSS-BUILD analysis reuse — the
+// well-known triple32 constants are no longer a fixed tell, and a value/table of
+// hash→preimage learned from one bundle does not transfer to another. It is a
+// diversity (identification-cost) measure, explicitly not a cryptographic one.
+//
+// The keyed finalizer WRAPS triple32 without touching its Hash-Prospector-tuned
+// core, so avalanche quality is preserved (verified: per-bit bias stays on par
+// with the unkeyed finalizer across keys):
+//
+//     keyed(x; K0, M, K1) = ( triple32(x ^ K0) * M ) ^ K1,   M forced ODD.
+//
+// Every step is a bijection over i32 (XOR by a constant, odd multiply mod 2^32,
+// XOR by a constant), so the keyed finalizer stays collision-free exactly as the
+// bare triple32 is — essential for a sound equality check. The identity key
+// (seed === 0) is EXACTLY the original triple32 (M=1, K0=K1=0 short-circuit), so
+// the default/dev path, the golden tests, and any build that passes no seed are
+// bit-for-bit unchanged. This mirrors the crypto.js keySchedule3 nonce===0
+// convention: keying is purely additive.
+//
+// Because the key is a build-time value, the compile-time fold (hashString) and
+// the runtime unroll (frontend-ts.js hashCall, which lowers the keyed multiply
+// constants to PUSHC+MUL) and the reference interpreter all read the SAME key
+// for a build, so `hash(input) === hash("literal")` still matches within a build
+// and only the per-build *constants* differ. No new opcode: the keyed shell is
+// one extra XOR/MUL/XOR, all ops the VM already has.
 
 // FNV-1a/32 parameters (RFC 9923).
 const FNV_OFFSET_BASIS = 0x811c9dc5 | 0;
 const FNV_PRIME = 0x01000193;
 
+// Derive the three finalizer subkeys (K0, M, K1) from a 32-bit build seed.
+// `M` is forced ODD so the multiply is invertible mod 2^32 (keeps the finalizer
+// bijective). Uses a splitmix32-style expansion so the three subkeys are well
+// separated from the seed and from each other. seed === 0 is the identity
+// sentinel handled by the callers (never reaches here).
+export function finalizerKey(seed) {
+  let s = seed >>> 0;
+  const next = () => {
+    s = (s + 0x9e3779b9) >>> 0;
+    let z = s;
+    z = Math.imul(z ^ (z >>> 16), 0x21f0aaad);
+    z = Math.imul(z ^ (z >>> 15), 0x735a2d97);
+    z = (z ^ (z >>> 15)) >>> 0;
+    return z;
+  };
+  const K0 = next() | 0;
+  const M = next() | 1 | 0; // force odd => invertible multiply
+  const K1 = next() | 0;
+  return { K0, M, K1 };
+}
+
 // triple32 (Hash Prospector): the strong finalizer. Constants and shifts are
 // fixed — do not "tidy" them; the avalanche quality depends on these exact values.
-export function triple32(x) {
+//
+// `key` (optional) is a { K0, M, K1 } from finalizerKey(seed) that wraps the
+// core without disturbing it (input/output whitening + an odd multiply). Omit it
+// (or pass a key with seed 0, i.e. none) for the original, unkeyed finalizer.
+export function triple32(x, key) {
   x |= 0;
+  if (key) x = (x ^ key.K0) | 0; // keyed input whitening (bijective)
   x = (x ^ (x >>> 17)) | 0;
   x = Math.imul(x, 0xed5ad4bb);
   x = (x ^ (x >>> 11)) | 0;
@@ -42,6 +99,10 @@ export function triple32(x) {
   x = (x ^ (x >>> 15)) | 0;
   x = Math.imul(x, 0x31848bab);
   x = (x ^ (x >>> 14)) | 0;
+  if (key) {
+    x = Math.imul(x, key.M); // odd multiply (bijective diffusion)
+    x = (x ^ key.K1) | 0; // keyed output whitening (bijective)
+  }
   return x;
 }
 
@@ -49,13 +110,16 @@ export function triple32(x) {
 // Returns a SIGNED i32 (the VM's native representation), so an equality compare
 // against a folded constant uses the VM's signed EQ directly. Callers that want
 // the unsigned form for display use `>>> 0`.
-export function hashBytes(bytes) {
+//
+// `key` (optional) keys the finalizer per build (see finalizerKey/triple32);
+// omit it for the unkeyed hash (identical to every prior build).
+export function hashBytes(bytes, key) {
   let h = FNV_OFFSET_BASIS;
   for (let i = 0; i < bytes.length; i++) {
     h = (h ^ (bytes[i] & 0xff)) | 0;
     h = Math.imul(h, FNV_PRIME);
   }
-  return triple32(h);
+  return triple32(h, key);
 }
 
 // Encode a JS string to the byte sequence the hash consumes. The encoding is
@@ -99,6 +163,7 @@ export function utf8Bytes(str) {
 }
 
 // Convenience: hash a JS string literal (compile-time folding path).
-export function hashString(str) {
-  return hashBytes(utf8Bytes(str));
+// `key` (optional) keys the finalizer per build (see finalizerKey).
+export function hashString(str, key) {
+  return hashBytes(utf8Bytes(str), key);
 }

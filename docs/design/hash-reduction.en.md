@@ -187,4 +187,74 @@ like ordinary TS.
   substitute for authentication. State this boundary in the README decision flow
   (PR #55).
 
+---
+
+## 7. Per-build keyed finalizer (M43-B)
+
+### Motivation: incorporate only the part that is effective
+
+triple32's constants (0xed5ad4bb, …) are Hash Prospector's public values and were
+**identical in every build**. That lets an attacker reuse analysis in two ways:
+
+1. **Identification reuse** — pattern-matching the public constants instantly reveals
+   "this is triple32 here."
+2. **Precomputation reuse** — a `hash→preimage` table built from one bundle applies
+   unchanged to every other bundle (same constants).
+
+The keyed finalizer swaps the final stage for a **different bijection per build**,
+cutting both kinds of reuse.
+
+### Honest ceiling (stated up front)
+
+**The per-guess brute-force unit cost does not rise by a single bit.** An attacker who
+extracts one build's keyed constants can still cheaply compute `hash_k(guess)` for that
+build (§2/§6 conclusions stand). The only thing it breaks is **cross-build analysis
+reuse**. This is a **diversity** measure that raises identification/precomputation cost,
+not a cryptographic guarantee. On a client-only i32 VM there is no way to raise the unit
+cost (§2).
+
+### Method: wrap the core in a bijective shell without touching it
+
+The Hash-Prospector-tuned triple32 core is **left completely unchanged**; keyed
+whitening and an odd multiply are added around it:
+
+```
+keyed(x; K0, M, K1) = ( triple32(x ^ K0) * M ) ^ K1,   M forced ODD
+```
+
+- `x ^ K0` (input whitening) and `^ K1` (output whitening): XOR by a constant is a
+  bijection.
+- `* M` (M odd): an odd multiply is invertible mod 2³² → a bijection.
+- **All three steps are bijections**, so `keyed` as a whole is a bijection — it adds no
+  collisions (essential for a sound equality check).
+- Because the core is untouched, **avalanche is preserved** (per-bit bias stays on par
+  with the bare triple32 across keys — measured ~0.028 vs the bare ~0.0209).
+
+`(K0, M, K1)` are derived from the 32-bit build seed `hashSeed` via a splitmix32-style
+expansion (`finalizerKey`); `M |= 1` forces odd.
+
+### Key consistency and determinism
+
+- **The key is shared across both paths**: the compile-time fold of `hash("literal")`
+  (`hashString`) and the runtime unroll of `hash(buf, N)` (`hashCall` lowers the keyed
+  constants to PUSHC+MUL) use the **same key of the same build**, so within a build
+  `hash(input) === hash("literal")` still matches. The fuzzer's `reference.js` uses the
+  same key too.
+- **`hashSeed` is random per build by default**, like the other seeds
+  (seed/layoutSeed/flattenSeed). Reproducible builds pass an explicit `hashSeed`.
+  **`hashSeed: 0` disables keying** and returns the bare triple32 (the dev/default path
+  and every golden are unchanged — the additive `nonce===0` convention of
+  `keySchedule3`).
+- **No new opcode**: the shell is XOR/MUL/XOR, all existing instructions. VERSION is
+  unchanged.
+
+### Verification
+
+- `finalizerKey` forces `M` odd (bijectivity); the identity key equals the bare
+  finalizer; dense-sample bijection (no collisions); distinct keys give distinct
+  constants for the same secret; keyed fold == keyed byte-hash.
+- e2e (real VM): a keyed build still matches in-build, the embedded constant differs per
+  build, and the plaintext never appears in the bundle under any key.
+- Differential fuzzer: a per-seed `hashSeed` exercises the keyed path, compared VM↔ref.
+
 [security.en.md]: ../security.en.md
