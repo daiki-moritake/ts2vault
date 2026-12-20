@@ -91,8 +91,15 @@ for (let s = START; s < START + COUNT; s++) {
     let compiled;
     try {
       // Vary the flattener's block-merge cap across seeds (M21) so chain
-      // merging is checked at every setting, not only the default.
-      compiled = compile(src, { seed: 0x1234 + s, flatten, flattenChunk: 1 + (s % 6) });
+      // merging is checked at every setting, not only the default. A per-seed
+      // hashSeed (M43-B) exercises the keyed hash() finalizer — the reference
+      // must use the SAME key, so it is threaded into differential() below.
+      compiled = compile(src, {
+        seed: 0x1234 + s,
+        hashSeed: 0x51ed + s,
+        flatten,
+        flattenChunk: 1 + (s % 6),
+      });
     } catch (e) {
       if (e instanceof CompileError) {
         // The reference accepted a program the compiler rejects: a real gap
@@ -114,7 +121,7 @@ for (let s = START; s < START + COUNT; s++) {
         globalIndex,
       );
     };
-    const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
+    const r = await differential(src, makeVm, { ticks: TICKS, seed: s, hashSeed: 0x51ed + s });
     if (!r.ok) {
       console.error(
         `\nMISMATCH seed=${s} flatten=${flatten} tick=${r.tick}\n  ${r.msg}\n--- source ---\n${src}\n`,

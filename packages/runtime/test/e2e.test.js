@@ -1883,13 +1883,17 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
 
     for (const flatten of [true, false]) {
       // flattenChunk varies per seed (M21): chain merging at every setting.
+      // hashSeed varies per seed (M43-B) and is given to the reference too, so
+      // the keyed hash() finalizer is fuzzed and both engines use the same key.
+      const hashSeed = 0x51ed + s;
       const { module, seed, globalIndex } = compile(src, {
         seed: 0x1234 + s,
+        hashSeed,
         flatten,
         flattenChunk: 1 + (s % 6),
       });
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
-      const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
+      const r = await differential(src, makeVm, { ticks: TICKS, seed: s, hashSeed });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
       ran++;
       ticks += r.ticks;
@@ -1933,13 +1937,15 @@ test("M31: the fuzz generator still exercises the trap paths (shrink guard)", as
       continue;
     }
     for (const flatten of [true, false]) {
+      const hashSeed = 0x51ed + s;
       const { module, seed, globalIndex } = compile(src, {
         seed: 0x1234 + s,
+        hashSeed,
         flatten,
         flattenChunk: 1 + (s % 6),
       });
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
-      const r = await differential(src, makeVm, { ticks: TICKS, seed: s });
+      const r = await differential(src, makeVm, { ticks: TICKS, seed: s, hashSeed });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
       for (const [name, n] of Object.entries(r.trapCounts)) {
         trapTotals[name] = (trapTotals[name] || 0) + n;
@@ -2960,7 +2966,14 @@ test('M43: hash(buf,N) on the real VM equals the JS reference, and matches a fol
       match = (hash(buf, 5) === hash("admin")) ? 1 : 0;
     }
   `;
-  const { module, seed, globalIndex, nonce } = compile(src, { seed: 0xabcdef, layoutSeed: 0x1357 });
+  // hashSeed: 0 pins the UNKEYED finalizer so this bit-for-bit golden check
+  // (out === the canonical hash("admin")) is stable. The per-build keying
+  // (M43-B) is exercised separately below.
+  const { module, seed, globalIndex, nonce } = compile(src, {
+    seed: 0xabcdef,
+    layoutSeed: 0x1357,
+    hashSeed: 0,
+  });
   const vm = await freshVm();
   const codes = [..."admin"].map((c) => c.charCodeAt(0));
 
@@ -2983,4 +2996,45 @@ test('M43: hash(buf,N) on the real VM equals the JS reference, and matches a fol
     false,
     'the plaintext "admin" is absent from the bytecode (only its hash is embedded)',
   );
+});
+
+test("M43-B: a keyed-finalizer build still matches in-build, differs per build, and hides the secret", async () => {
+  // The per-build hash key (M43-B) must preserve the ONE invariant that makes
+  // hash() useful — within a build, the runtime hash of the right input equals
+  // the folded hash("literal") — while making the embedded constant DIFFER from
+  // both the unkeyed golden and from another build's key (so analysis of one
+  // bundle does not carry to another). It must NOT leak the plaintext.
+  const src = `
+    let buf: i32[5];
+    let out: i32;
+    let match: i32;
+    export function tick(): void {
+      out = hash(buf, 5);
+      match = (hash(buf, 5) === hash("admin")) ? 1 : 0;
+    }
+  `;
+  const vm = await freshVm();
+  const codes = [..."admin"].map((c) => c.charCodeAt(0));
+  const runOut = async (hashSeed) => {
+    const { module, seed, globalIndex, nonce } = compile(src, {
+      seed: 0xabcdef,
+      layoutSeed: 0x1357,
+      hashSeed,
+    });
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    codes.forEach((c, i) => m.set(`buf[${i}]`, c));
+    assert.equal(m.tick(), "ok");
+    // Within THIS build the runtime hash equals the folded literal hash.
+    assert.equal(m.get("match"), 1, `in-build match holds under key ${hashSeed >>> 0}`);
+    const absent = !Buffer.from(module).includes(Buffer.from("admin", "utf8"));
+    return { out: (m.get("out") | 0) >>> 0, absent };
+  };
+
+  const a = await runOut(0x12345678);
+  const b = await runOut(0x9abcdef0);
+  // Keyed builds differ from the unkeyed golden and from each other.
+  assert.notEqual(a.out, 0xb0943ae2, "a keyed build's constant differs from the unkeyed golden");
+  assert.notEqual(a.out, b.out, "two different keys give two different embedded constants");
+  // The plaintext never appears under any key.
+  assert.ok(a.absent && b.absent, 'the plaintext "admin" is absent under every key');
 });
