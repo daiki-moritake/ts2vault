@@ -12,11 +12,35 @@ control-flow-flattened — and only the custom wasm VM can run it. No plaintext
 ever reaches the browser. In devtools you see only a `<canvas>` or minimal DOM
 and a meaningless array of numbers in linear memory.
 
+> **Why a VM — logic protection for the AI era.** Automated reverse engineering
+> by LLMs is becoming practical, but research in 2025–2026 finds that
+> **virtualizing instructions into a custom VM (what this tool does) is a stall
+> point for automated analysis** — the LLM is made to read the interpreter's
+> implementation rather than the program's logic. ts2vault pairs exactly that
+> virtualization with encryption, polymorphism, and tamper detection. Note that
+> obfuscation **raises the cost of analysis; it does not make it impossible**
+> ([threat model](docs/security.en.md)).
+
+---
+
 > **Not just for games.** The target is any client-side computation you want to
 > keep but not expose — license checks, anti-cheat, scoring logic, pricing rules,
 > and so on. Games (physics, collision, state transitions) are one representative
 > application, and a working demo ships with the repo.
 > → [docs/concepts.en.md](docs/concepts.en.md) (what it solves, use cases, limits)
+
+## Is this a fit for you? (30-second check)
+
+| A good fit ✅                                                 | Not a fit ❌                                                 |
+| ------------------------------------------------------------- | ------------------------------------------------------------ |
+| A compute core that **reduces to integer math** (checks, scoring, physics, rules) | Code whose main job is strings, crypto, or network I/O       |
+| Logic that **must live on the client** but whose internals you don't want exposed | Logic you could put on the server (then put it on the server) |
+| Sealing **part** of an app (just the core you want to protect) | Replacing a whole app wholesale                              |
+| Raising the **cost** of static analysis, LLM analysis, and tampering | Wanting a guarantee that it "can never be broken" (none exists) |
+
+> Client-side protection is **one layer of defense in depth**, not a replacement
+> for server-side enforcement. Use it as a layer that makes analysis expensive,
+> not as your only line of defense.
 
 日本語: **[README.md](README.md)**
 
