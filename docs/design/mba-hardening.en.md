@@ -108,6 +108,36 @@ fuzzer**. Hardening stays inside this frame.
 - As a stack VM, temporaries are stack ops (DUP/OVER/SWAP). Include "the expression's
   depth stays within the stack-depth limit" in verification.
 
+**Implemented (M44-C).** The `BAND`/`BOR` pool entries — the ones most easily spotted
+1:1 — were **enriched from the identity alone into non-linear MBA** (`src/mba.js` POOL).
+Both are verified by `verifyRewrite` over the full i32 sample:
+
+- `a & b = (a + b) − (a | b)` → `["OVER","OVER","SWAP","BOR","SUB","ADD"]`
+- `a | b = (a + b) − (a & b)` → `["OVER","OVER","SWAP","BAND","SUB","ADD"]`
+
+They are the same **"one combiner + linear refold"** class as the existing
+`a ^ b = (a + b) − 2·(a & b)` (`BXOR`): `OVER OVER` duplicates both operands, one
+non-linear term (`&` or `|`) is formed from the top pair, and `a`, `b` are refolded
+linearly as the stack unwinds — a non-linear term a linear simplifier can't peel by
+pattern always remains.
+
+**VM-imposed expressiveness limit (recorded).** The stack VM's `OVER` only reaches
+depth 1, so any identity needing **two combiners** (e.g. `a + b = (a^b) + 2·(a&b)`,
+`a + b = (a|b) + (a&b)`, `a ^ b = (a|b) − (a&b)`) can't form both terms from one
+operand pair and is **inexpressible**. The VM's `NOT` is **logical** (`x==0 ? 1 : 0`)
+and there is **no bitwise-NOT opcode** (`.ts2` lowers `~x` to `-x-1`), so De Morgan
+forms (`a & b = ~(~a | ~b)` etc.) are **non-emittable**. Hence `ADD`/`SUB` keep only
+their sign-routed linear variants, `MUL` only sign-routing, and non-linear MBA is
+limited to `BAND`/`BOR`/`BXOR` (expressible with a single combiner). To catch this
+boundary **at test time**, the pool gate (the M44 test) gained an **emittability
+assertion**: every op of every POOL entry must exist in the real `OP`, rejecting —
+**independently of value equivalence** — any rewrite that passes `verifyRewrite` yet
+would make the assembler throw `unknown op` (e.g. a bitwise-NOT term).
+
+- Remaining: a genuinely bit-non-linear `MUL` identity (shift/add expansion) is
+  deferred (size blow-up); forms needing deep rotation or two combiners require a
+  dedicated VM opcode, incompatible with the "VERSION frozen" stance.
+
 ### 4-4. Multi-level, non-linear constant splitting
 - Single-level 2-way split → **recursive multi-stage splits** (`k = (k1 op k2)`, then
   `k1 = ...`).
