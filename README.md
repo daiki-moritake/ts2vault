@@ -1,5 +1,8 @@
 # ts2vault
 
+[![CI](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml/badge.svg)](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 クライアント側で動くロジックを、**難読化した独自バイトコード + 自作 VM（WebAssembly）**に
 封じ込め、リバースエンジニアリングと改ざんを困難にするツールチェーン。
 
@@ -43,7 +46,7 @@ npm run demo         # 動作デモ（ブラウザで開く）
 
 ```ts
 // score.ts2 — 採点ロジックの一例（中身をクライアントに晒さない）
-let answer: i32;   // 状態スロット（外から set/get できる）
+let answer: i32; // 状態スロット（外から set/get できる）
 let guess: i32;
 let score: i32;
 
@@ -68,15 +71,15 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 
 ## ドキュメント
 
-| ドキュメント | 内容 |
-| --- | --- |
-| [concepts.md](docs/concepts.md) | 何を解決するか・汎用ユースケース・制約・用語 |
+| ドキュメント                                  | 内容                                                   |
+| --------------------------------------------- | ------------------------------------------------------ |
+| [concepts.md](docs/concepts.md)               | 何を解決するか・汎用ユースケース・制約・用語           |
 | [getting-started.md](docs/getting-started.md) | インストール → 最小例 → Vite 配線 → フレームワーク連携 |
-| [security.md](docs/security.md) | 多層難読化・改ざん検知・鍵ローテーション・脅威モデル |
-| [language.md](docs/language.md) | `.ts2` 言語リファレンス（許容構文の source of truth） |
-| [bytecode.md](docs/bytecode.md) | 独自バイトコード／VM 仕様 |
-| [architecture.md](docs/architecture.md) | 内部構成（役割分担・パイプライン・境界） |
-| [ROADMAP.md](docs/ROADMAP.md) | 実装履歴（マイルストーン） |
+| [security.md](docs/security.md)               | 多層難読化・改ざん検知・鍵ローテーション・脅威モデル   |
+| [language.md](docs/language.md)               | `.ts2` 言語リファレンス（許容構文の source of truth）  |
+| [bytecode.md](docs/bytecode.md)               | 独自バイトコード／VM 仕様                              |
+| [architecture.md](docs/architecture.md)       | 内部構成（役割分担・パイプライン・境界）               |
+| [ROADMAP.md](docs/ROADMAP.md)                 | 実装履歴（マイルストーン）                             |
 
 英語版は各ファイルの `*.en.md`（例: [concepts.en.md](docs/concepts.en.md)）。
 
@@ -109,6 +112,12 @@ docs/                   ドキュメント
 > （M39）。ソース公開で強度が下がる／下がらない点の整理は
 > [docs/security.md](docs/security.md) の「ソースを公開しても強度は下がるか」。
 
+## 貢献・セキュリティ
+
+- 開発環境の立ち上げ・テスト・PR の流れは [CONTRIBUTING.md](CONTRIBUTING.md)。
+- 行動規範は [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+- 脆弱性の報告は公開 Issue ではなく非公開で — [SECURITY.md](SECURITY.md)。
+
 ## ライセンス
 
-MIT
+[MIT](LICENSE) © daiki-moritake
