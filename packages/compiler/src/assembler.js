@@ -15,6 +15,15 @@ import { constMaskSeedFrom, maskConst } from "./crypto.js";
 // compile({ weaveRate }).
 export const DEFAULT_WEAVE_RATE = 1 / 16;
 
+// M38: inside a LOOP BODY a woven snippet runs once PER ITERATION, so the same
+// rate that is cheap module-wide multiplies hot-loop step cost (measured: weave
+// adds ~2400-2800 steps/tick to tight loops). We detect loop bodies (the span a
+// backward jump closes) in #weavePass and weave there at a divided rate, so the
+// "every instruction is live" assumption still holds everywhere — loop bodies
+// included — while the per-iteration tax drops ~8x. A loop body is NOT weave-
+// free (that would itself be a static tell); it is woven, just sparsely.
+export const LOOP_WEAVE_DIVISOR = 8;
+
 /**
  * An instruction is one of:
  *   { op: "ADD" }                          — no operand
@@ -279,16 +288,25 @@ export class Assembler {
   // stack-depth model.)
   #weavePass(instrs) {
     const r = weaveRng(this.layoutSeed);
-    // Uniform in [0, 1) from the 32-bit PRNG, compared against weaveRate.
-    const chance = () => (r() >>> 0) / 0x100000000 < this.weaveRate;
+    // Uniform in [0, 1) from the 32-bit PRNG.
+    const uniform = () => (r() >>> 0) / 0x100000000;
+    // M38: mark which instruction indices sit inside a loop body, so we can
+    // weave there more sparsely. A loop body is the span a BACKWARD jump closes:
+    // from the index of the label it targets, up to (and including) the jump.
+    const loopBody = loopBodyMask(instrs);
     const out = [];
-    for (const ins of instrs) {
+    for (let i = 0; i < instrs.length; i++) {
+      const ins = instrs[i];
       // Weave before a real instruction (never between a label and nothing;
       // a `{label}`-only entry just passes through and we may weave before it
       // too — the snippet then precedes the label's target instruction, which
       // is still correct since it is stack-neutral and the label resolves to
       // the snippet's first byte, i.e. the jump runs the inert snippet first).
-      if (!ins.noWeave && chance()) {
+      // M38: inside a loop body the effective rate is divided (still > 0, so a
+      // loop body is woven — just sparsely — and carries no "no filler here"
+      // tell), because a snippet there costs once per iteration.
+      const rate = loopBody[i] ? this.weaveRate / LOOP_WEAVE_DIVISOR : this.weaveRate;
+      if (!ins.noWeave && uniform() < rate) {
         for (const d of dummySnippet(r)) out.push(d);
       }
       out.push(ins);
@@ -514,6 +532,36 @@ const substRng = (layoutSeed) => makeRng(layoutSeed, 0x1b873593, 15, 0x2c1b3c6d)
 const splitRng = (layoutSeed) => makeRng(layoutSeed, 0x6b43a9b5, 13, 0x85ebca6b);
 // Dummy-op weaving (M33).
 const weaveRng = (layoutSeed) => makeRng(layoutSeed, 0x27d4eb2f, 16, 0xc2b2ae35);
+
+// M38: a boolean mask over `instrs` — true where the instruction is inside a
+// loop body. A loop body is the range a BACKWARD jump encloses: a jump
+// (JMP/JZ/JNZ) whose target label is defined at an EARLIER index closes a loop
+// running from that label's index through the jump's index. Ranges may nest or
+// overlap (nested loops, multiple back-edges); the union is marked. Operates on
+// the pre-assembly instruction stream (labels still symbolic), so it is the same
+// for straight-line and flattened code — a flattened dispatcher's loop is still
+// a backward goto to an earlier arm. Exported for direct testing; #weavePass
+// uses it to weave loop bodies more sparsely.
+export function loopBodyMask(instrs) {
+  // Index at which each label is DEFINED.
+  const labelIndex = new Map();
+  for (let i = 0; i < instrs.length; i++) {
+    const ins = instrs[i];
+    if (ins.label !== undefined && ins.op === undefined) labelIndex.set(ins.label, i);
+  }
+  const mask = new Array(instrs.length).fill(false);
+  for (let i = 0; i < instrs.length; i++) {
+    const ins = instrs[i];
+    if (ins.op === "JMP" || ins.op === "JZ" || ins.op === "JNZ") {
+      const t = labelIndex.get(ins.label);
+      // A backward (or self) target => this jump closes a loop body [t, i].
+      if (t !== undefined && t <= i) {
+        for (let j = t; j <= i; j++) mask[j] = true;
+      }
+    }
+  }
+  return mask;
+}
 
 // One self-contained, net-zero, trap-free dummy snippet (M33). Each pushes only
 // values it creates, mangles them with non-trapping ops, and DROPs the result,

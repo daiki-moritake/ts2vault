@@ -5,7 +5,7 @@ import { xorInPlace, keySchedule } from "../src/crypto.js";
 import { MAGIC, VERSION } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
-import { Assembler } from "../src/assembler.js";
+import { Assembler, loopBodyMask } from "../src/assembler.js";
 import { decodeModule, evalStream, hasWindow } from "../test-support/decode.js";
 
 const DAMAGE = `
@@ -521,6 +521,118 @@ test("M33: dummy-op weaving injects inert, net-zero snippets without changing th
   // stream P(>=1 snippet) ~ 1-(15/16)^3 ~ 0.18, so a handful of 60 seeds grow.
   // (Hot-loop cost is why the default rate is low; see DEFAULT_WEAVE_RATE.)
   assert.ok(grew >= 3, `expected some seeds to weave in a snippet, got ${grew}/60`);
+});
+
+test("M38: loopBodyMask marks exactly the span a backward jump closes (incl. nesting)", () => {
+  // The pure analysis #weavePass uses to weave loop bodies sparsely: a backward
+  // (or self) jump JMP/JZ/JNZ to an EARLIER label marks [labelIndex .. jumpIndex]
+  // as a loop body. Forward jumps mark nothing. Nested/overlapping loops union.
+  const S = (stream) => loopBodyMask(stream);
+
+  // (1) A simple loop: L(0) A(1) JMP L(2) ; after(3). Body = indices 0..2.
+  assert.deepEqual(S([{ label: "L" }, { op: "ADD" }, { op: "JMP", label: "L" }, { op: "HALT" }]), [
+    true,
+    true,
+    true,
+    false,
+  ]);
+
+  // (2) A forward jump marks nothing (not a loop).
+  assert.deepEqual(
+    S([{ op: "JZ", label: "end" }, { op: "ADD" }, { label: "end" }, { op: "HALT" }]),
+    [false, false, false, false],
+  );
+
+  // (3) Prologue then loop: the prologue stays unmarked, the loop body marked.
+  //  0 PUSHI  1 STOREG   2 L:  3 ADD  4 JNZ L   5 HALT
+  assert.deepEqual(
+    S([
+      { op: "PUSHI", i: 1 },
+      { op: "STOREG", g: 0 },
+      { label: "L" },
+      { op: "ADD" },
+      { op: "JNZ", label: "L" },
+      { op: "HALT" },
+    ]),
+    [false, false, true, true, true, false],
+  );
+
+  // (4) Nested loops union: outer O(0)..JMP O(5), inner I(2)..JMP I(3).
+  //  0 O:  1 ADD  2 I:  3 JMP I  4 SUB  5 JMP O  6 HALT
+  assert.deepEqual(
+    S([
+      { label: "O" },
+      { op: "ADD" },
+      { label: "I" },
+      { op: "JMP", label: "I" },
+      { op: "SUB" },
+      { op: "JMP", label: "O" },
+      { op: "HALT" },
+    ]),
+    [true, true, true, true, true, true, false],
+  );
+});
+
+test("M38: a woven loop body is far sparser than straight-line code, yet still woven", () => {
+  // End-to-end: assemble a stream with a straight PROLOGUE and a LOOP body of the
+  // SAME real-instruction count, with weave ON, across many seeds. Count snippet
+  // DROPs in each region (the real stream uses STOREG, never DROP, so every DROP
+  // marks a woven snippet). Region boundary = the backward JMP that loopBodyMask
+  // identifies. The loop body must weave FAR fewer snippets (rate/8), but not
+  // zero across all seeds (a weave-free loop body would be a static tell).
+  const N = 50;
+  const mkStream = () => {
+    const s = [];
+    for (let i = 0; i < N; i++) {
+      s.push({ op: "PUSHI", i: i + 1, noSplit: true });
+      s.push({ op: "STOREG", g: 0 });
+    }
+    s.push({ label: "L" });
+    for (let i = 0; i < N; i++) {
+      s.push({ op: "PUSHI", i: i + 1, noSplit: true });
+      s.push({ op: "STOREG", g: 0 });
+    }
+    s.push({ op: "LOADG", g: 0 });
+    s.push({ op: "JZ", label: "L_exit" });
+    s.push({ op: "JMP", label: "L" });
+    s.push({ label: "L_exit" });
+    s.push({ op: "HALT" });
+    return s;
+  };
+
+  // The index of the "L" label in the PRE-assembly stream splits prologue from
+  // loop body; map decoded-stream DROPs back to a region by their position
+  // relative to the real STOREG count (prologue has N STOREGs before "L").
+  // Simpler robust approach: count DROPs that appear BEFORE the N-th STOREG
+  // (prologue) vs. after (loop body). STOREGs are real and ordered, so the N-th
+  // STOREG is exactly the prologue/loop boundary.
+  let prologueDrops = 0;
+  let loopBodyDrops = 0;
+  const seeds = 120;
+  for (let layoutSeed = 1; layoutSeed <= seeds; layoutSeed++) {
+    const bytes = new Assembler(1, layoutSeed).assemble(mkStream());
+    const { stream } = decodeModule(bytes, layoutSeed);
+    let storegSeen = 0;
+    for (const op of stream) {
+      if (op.name === "STOREG") storegSeen++;
+      else if (op.name === "DROP") {
+        if (storegSeen < N) prologueDrops++;
+        else loopBodyDrops++;
+      }
+    }
+  }
+
+  // Equal real-instruction counts; loop body at rate/8 => its drops must be a
+  // small fraction of the prologue's. (Observed ~1/8; assert < 1/3 for slack.)
+  assert.ok(
+    loopBodyDrops < prologueDrops / 3,
+    `loop body should be much sparser: body=${loopBodyDrops} prologue=${prologueDrops}`,
+  );
+  // But not zero across all 120 seeds — a loop body is still woven, just rarely.
+  assert.ok(
+    loopBodyDrops > 0,
+    "a loop body must still be woven sometimes (a weave-free loop is a static tell)",
+  );
 });
 
 test("M30: a seed-chosen constant is split into two addends + a combining op", () => {

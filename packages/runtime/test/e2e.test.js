@@ -2671,3 +2671,79 @@ test("M37: a real div-by-zero trap frames to its .ts2 source line when the dev t
   assert.ok(frame.includes(pos.text), "frame includes the source line");
   assert.ok(frame.includes("^"), "frame has a caret");
 });
+
+// --- M38: per-tick step count + loop-body weave suppression ------------------
+//
+// The VM exposes the number of interpreter steps the last tick ran via the
+// optional `k()` export; VaultModule surfaces it as `lastTickSteps`. M38 also
+// weaves loop bodies more sparsely, so a hot loop's step cost no longer carries
+// the full per-iteration weave tax. These assert both through the REAL wasm VM.
+
+test("M38: lastTickSteps reports the VM's per-tick step count", async () => {
+  // A fixed-trip loop: the step count is deterministic for a given build, > the
+  // trip count (each iteration is several ops), and 0 before the first tick.
+  const src = `
+    let acc: i32;
+    let n: i32;
+    export function tick(): void {
+      acc = 0;
+      for (let i = 0; i < n; i = i + 1) { acc = acc + i; }
+    }
+  `;
+  const { module, seed, globalIndex } = compile(src, { seed: 0x5151 });
+  const vm = await freshVm();
+  const m = VaultModule.create(vm, module, seed, globalIndex);
+  assert.equal(m.lastTickSteps, 0, "no steps before the first tick");
+  m.set("n", 20);
+  assert.equal(m.tick(), "ok");
+  assert.ok(m.lastTickSteps > 20, `a 20-trip loop runs many ops: ${m.lastTickSteps}`);
+  // Deterministic: the same build + inputs runs the same number of steps.
+  const steps1 = m.lastTickSteps;
+  const vm2 = await freshVm();
+  const m2 = VaultModule.create(vm2, module, seed, globalIndex);
+  m2.set("n", 20);
+  m2.tick();
+  assert.equal(m2.lastTickSteps, steps1, "step count is deterministic for a build");
+});
+
+test("M38: weaving a hot loop costs far fewer steps than a uniform weave rate would", async () => {
+  // Compare, on the REAL VM, the per-tick step count of a hot loop built with
+  // weaving ON vs OFF. Because M38 weaves loop bodies at rate/8, the ON build's
+  // overhead over the OFF build must be SMALL relative to the loop's own cost —
+  // nothing like the ~50-80% inflation a uniform rate produced in the bench.
+  const src = `
+    let acc: i32;
+    let n: i32;
+    export function tick(): void {
+      acc = 0;
+      for (let i = 0; i < n; i = i + 1) { acc = acc + i * 2 - 1; }
+    }
+  `;
+  // Average over a few seeds so per-seed weave randomness doesn't swing it.
+  let onTotal = 0;
+  let offTotal = 0;
+  for (let s = 0; s < 6; s++) {
+    const seed = 0x3000 + s;
+    const common = { seed, layoutSeed: seed ^ 0x9e3779b9, flattenSeed: seed ^ 0x85ebca6b };
+    const on = compile(src, { ...common, weave: true });
+    const off = compile(src, { ...common, weave: false });
+    const vmOn = await freshVm();
+    const mOn = VaultModule.create(vmOn, on.module, on.seed, on.globalIndex);
+    mOn.set("n", 60);
+    assert.equal(mOn.tick(), "ok");
+    const vmOff = await freshVm();
+    const mOff = VaultModule.create(vmOff, off.module, off.seed, off.globalIndex);
+    mOff.set("n", 60);
+    assert.equal(mOff.tick(), "ok");
+    onTotal += mOn.lastTickSteps;
+    offTotal += mOff.lastTickSteps;
+  }
+  const overhead = (onTotal - offTotal) / offTotal;
+  // With loop-body weaving divided by 8, the hot-loop overhead stays modest.
+  // (Measured ~5-10%; assert < 25% for slack against seed variation.)
+  assert.ok(
+    overhead < 0.25,
+    `loop-body weave overhead should be small, got ${(overhead * 100).toFixed(1)}% ` +
+      `(on=${onTotal} off=${offTotal})`,
+  );
+});

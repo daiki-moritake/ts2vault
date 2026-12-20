@@ -251,6 +251,14 @@ export class VaultModule {
   lastTrapPc = -1;
   /** @type {{ line: number, col: number } | null} */
   lastTrapPos = null;
+  /**
+   * M38: number of interpreter steps (dispatched instructions) the most recent
+   * tick executed, from the VM's `k()` export — a deterministic, platform-
+   * independent cost measure. 0 before the first tick, and 0 if the VM predates
+   * M38 (the `k()` export is optional and guarded, like `j()`). Set on every
+   * tick, success or trap; reading `k()` never changes VM state.
+   */
+  lastTickSteps = 0;
 
   constructor(exports, memory, statePtr, numGlobals, globalIndex, srcMap) {
     this.#exports = exports;
@@ -434,6 +442,16 @@ export class VaultModule {
       this.lastTrapPc = pc;
       this.lastTrapPos = this.resolveSrc(pc);
     }
+    // M38: read the step count for this tick from the optional `k()` export.
+    // Guarded (like `j()`) so a pre-M38 VM leaves `lastTickSteps` at 0 instead
+    // of throwing; best-effort and diagnostic — it never affects the result.
+    let steps = 0;
+    try {
+      if (typeof this.#exports.k === "function") steps = this.#exports.k() | 0;
+    } catch {
+      steps = 0;
+    }
+    this.lastTickSteps = steps;
     return name;
   }
 }

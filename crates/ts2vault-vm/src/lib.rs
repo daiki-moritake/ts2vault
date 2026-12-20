@@ -201,6 +201,20 @@ pub extern "C" fn j() -> i32 {
     }
 }
 
+/// `k()` — number of interpreter steps the most recent tick executed (M38), a
+/// deterministic cost measure for the last `f()`. 0 before the first tick or if
+/// no module is loaded. Diagnostic only; reading it does not change VM state.
+/// The count is a u32 (capped at STEP_LIMIT = 1_000_000) and fits in i32.
+#[no_mangle]
+pub extern "C" fn k() -> i32 {
+    unsafe {
+        match &*core::ptr::addr_of!(VM) {
+            Some(vm) => vm.last_tick_steps() as i32,
+            None => 0,
+        }
+    }
+}
+
 unsafe fn state_ptr() -> *mut i32 {
     let vmref = &*core::ptr::addr_of!(VM);
     if let Some(vm) = vmref {
