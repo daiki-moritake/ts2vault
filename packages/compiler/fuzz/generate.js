@@ -193,6 +193,10 @@ export function generate(seed) {
   };
 
   const arrayRead = (env, noCall = false, nested = false) => {
+    // M42: sometimes read the const-array table LUT (length 6). It reuses the
+    // same subscript generator (constant / masked-runtime / risky), so both the
+    // const-fold and dynamic-selection paths are exercised and compared.
+    if (chance(0.2)) return `LUT[${subscript(6, env, noCall, nested)}]`;
     const a = pick(arrays);
     return a.name + a.dims.map((d) => `[${subscript(d, env, noCall, nested)}]`).join("");
   };
@@ -474,6 +478,11 @@ export function generate(seed) {
   // --- assemble -------------------------------------------------------------------
   const header = [];
   header.push(`const KW: i32 = 7;`, `const KH: i32 = 5;`);
+  // M42: a const-array lookup table. Reads of LUT[idx] fold (constant index) or
+  // lower to a bounds-checked value selection (dynamic index); both must agree
+  // with the reference interpreter. A constant expression element (KW) exercises
+  // the const-fold path for elements too.
+  header.push(`const LUT: i32[] = [3, -5, 11, KW, 0, 42];`);
   header.push(`enum Dir { Up, Down = 10, Left, Right }`);
   for (const s of scalars) header.push(`let ${s}: i32;`);
   for (const a of arrays) header.push(`let ${a.name}: i32${a.dims.map((d) => `[${d}]`).join("")};`);

@@ -141,6 +141,7 @@ export class Reference {
   constructor(source, { budget = 200000 } = {}) {
     this.budget = budget;
     this.consts = new Map(); // name -> i32
+    this.constArrays = new Map(); // name -> i32[]  (M42 const lookup tables)
     this.enums = new Map(); // name -> Map(member -> i32)
     this.slots = new Map(); // name -> { base, dims, len }
     this.fns = new Map(); // name -> FunctionDeclaration
@@ -155,7 +156,13 @@ export class Reference {
       if (ts.isVariableStatement(st)) {
         const isConst = (st.declarationList.flags & ts.NodeFlags.Const) !== 0;
         for (const d of st.declarationList.declarations) {
-          if (isConst) {
+          if (isConst && d.initializer && ts.isArrayLiteralExpression(d.initializer)) {
+            // M42: a const-array lookup table — evaluate each element to i32.
+            this.constArrays.set(
+              d.name.text,
+              d.initializer.elements.map((e) => this.ev(e, null) | 0),
+            );
+          } else if (isConst) {
             this.consts.set(d.name.text, this.ev(d.initializer, null));
           } else {
             const dims = arrayDims(d.type);
@@ -310,7 +317,17 @@ export class Reference {
       }
       return members.get(node.name.text);
     }
-    if (ts.isElementAccessExpression(node)) return this.globals[this.elemIndex(node, env)];
+    if (ts.isElementAccessExpression(node)) {
+      // M42: a const-array read `LUT[idx]`. Bounds-trap like a real array
+      // (bad-global), else return the stored literal.
+      if (ts.isIdentifier(node.expression) && this.constArrays.has(node.expression.text)) {
+        const vals = this.constArrays.get(node.expression.text);
+        const i = this.ev(node.argumentExpression, env);
+        if (i < 0 || i >= vals.length) throw new Trap("bad-global");
+        return vals[i] | 0;
+      }
+      return this.globals[this.elemIndex(node, env)];
+    }
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.ev(node.operand, env);
       switch (node.operator) {

@@ -6,35 +6,19 @@
 // answers were right or how points are awarded, so it cannot cheat by reading
 // the key out of the bundle or reverse-engineering the formula from the JS.
 //
-// Note on the language subset: there are no array literals, so the answer key
-// is a function (keyAt) rather than `const KEY = [...]`, and `answers` is a
-// fixed-length array the host fills slot by slot (`answers[0]`, `answers[1]`, …).
+// Note on the language subset: `answers` is a fixed-length array the host fills
+// slot by slot (`answers[0]`, `answers[1]`, …). The answer key is a `const`
+// lookup table — written exactly as in TypeScript. A `const` array is immutable
+// compile-time data: a constant index folds to its value and a dynamic index
+// lowers to a bounds-checked selection, so no plaintext array sits in memory at
+// rest, yet the source reads like ordinary TS. (M42; earlier this had to be a
+// hand-written `keyAt()` switch.)
 
 const N: i32 = 8;
 
-// --- the secret answer key (a function, folded into the bytecode) ---
-// Each question's correct option index. Expressed as a switch so no plaintext
-// array of answers ever exists in memory.
-function keyAt(i: i32): i32 {
-  switch (i) {
-    case 0:
-      return 2;
-    case 1:
-      return 0;
-    case 2:
-      return 3;
-    case 3:
-      return 1;
-    case 4:
-      return 1;
-    case 5:
-      return 2;
-    case 6:
-      return 0;
-    default:
-      return 3; // question 7
-  }
-}
+// --- the secret answer key (a const table, folded into the bytecode) ---
+// Each question's correct option index.
+const KEY: i32[] = [2, 0, 3, 1, 1, 2, 0, 3];
 
 // scoring constants (secret)
 const BASE: i32 = 100; // points per correct answer
@@ -57,7 +41,7 @@ export function tick(): void {
   let streakBonus: i32 = 0;
 
   for (let i: i32 = 0; i < N; i++) {
-    if (answers[i] === keyAt(i)) {
+    if (answers[i] === KEY[i]) {
       right++;
       streak++;
       streakBonus += streak * STREAK_STEP; // growing reward for a correct run

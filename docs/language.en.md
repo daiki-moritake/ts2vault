@@ -88,6 +88,28 @@ enum State { Idle, Active, Done }      // 0, 1, 2
   operators). String members and runtime computation are not allowed. You cannot assign to or
   mutate the enum name itself.
 
+### Const arrays (lookup tables)
+
+```ts
+const KEY: i32[] = [2, 0, 3, 1, 1, 2, 0, 3];   // written exactly as in TS
+const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-expr
+```
+
+- `const NAME: i32[] = [<const-expr>, ...];`. **Immutable compile-time data.** The length is
+  inferred from the elements (if you write it explicitly, as in `i32[8]`, it must match). At
+  least one element is required.
+- Read it as `KEY[i]`, **written as ordinary TS**. This is the point of a `const` array: a lookup
+  table that used to be a `keyAt(i)` `switch` function now reads like the TypeScript you'd write.
+- **Consumes no runtime slot.** Reads are expanded at compile time:
+  - A **constant index** (`KEY[3]`) folds directly to that element's value. Out of range is a
+    build error.
+  - A **dynamic index** (`KEY[i]`) lowers to a bounds-checked selection `Σ (i==k)*KEY[k]`. Out of
+    range traps `bad-global` at runtime (recoverable).
+- So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
+  subject to obfuscation.
+- It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
+  fixed-length state slot (`let a: i32[N]`, below). Nested arrays (`[[1,2],[3,4]]`) aren't allowed.
+
 ### State slots
 
 ```ts
@@ -317,7 +339,8 @@ resilience." The following are not left out because you *can't accidentally writ
 general-purpose TS→Wasm compiler).
 
 **Values / types (unsupportable at the core)**: `string` (except 1-char char literals), `boolean`,
-floats, `object`, variable-length arrays, array/object literals, `null`/`undefined`, `any`/unions/
+floats, `object`, variable-length arrays, object literals, **runtime** array literals (a `const`
+lookup table is fine — see "Const arrays" above), `null`/`undefined`, `any`/unions/
 `interface`/`type`/generics. Adding these would require a heap, type tags, and GC in the VM, and
 would put the protected constants into the wasm in plaintext, breaking obfuscation.
 
