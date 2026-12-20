@@ -1,0 +1,89 @@
+// Recipe: license / entitlement check
+// ------------------------------------------------------------------
+// The host hands the VM a license key (packed into i32 slots), the current
+// day, and the product the user is trying to unlock. The VM decides whether
+// the license is valid and which feature tier it grants — WITHOUT exposing the
+// checksum algorithm, the tier thresholds, or the "secret pepper" to the
+// client. In devtools the page only ever sees the input slots it wrote and the
+// `ok` / `tier` it reads back; the validation logic lives inside the VM.
+//
+// This is defense-in-depth, not a license server: a determined attacker can
+// still observe the VM at runtime. Keep the authoritative check on your server;
+// use this to make client-side tampering and key forgery expensive.
+
+// --- inputs (host writes these) -----------------------------------
+// A license key is four 16-bit words packed as i32 (0..65535 each). Splitting
+// the key across slots keeps any single number in memory meaningless.
+let key0: i32;
+let key1: i32;
+let key2: i32;
+let key3: i32;
+let today: i32; // days since an epoch your app defines
+let wantFeature: i32; // which capability the caller is asking about
+
+// --- outputs (host reads these) -----------------------------------
+let ok: i32; // 1 = license valid & unexpired, else 0
+let tier: i32; // 0 = none, 1 = basic, 2 = pro (only when ok)
+let allowed: i32; // 1 = `wantFeature` is included in this tier
+
+// --- secret constants (never shipped as plaintext) ----------------
+// `const` values are folded into the bytecode and masked; they do not appear
+// in the bundle or in decrypted linear memory as readable numbers.
+const PEPPER: i32 = 0x5bd1e995; // mixes into the checksum
+const EXPIRY_WORD_MASK: i32 = 0xffff;
+
+// feature bit flags
+const FEAT_EXPORT: i32 = 1 << 0;
+const FEAT_TEAMS: i32 = 1 << 1;
+const FEAT_API: i32 = 1 << 2;
+
+// which features each tier unlocks (compile-time folded)
+const BASIC_FEATURES: i32 = FEAT_EXPORT;
+const PRO_FEATURES: i32 = FEAT_EXPORT | FEAT_TEAMS | FEAT_API;
+
+// A small avalanche mix (MurmurHash-style) over the three payload words. The
+// 4th word is the expected checksum, so a forged key must reproduce this.
+function mix(a: i32, b: i32, c: i32): i32 {
+  let h: i32 = PEPPER;
+  h = (h ^ a) * 0x9e3779b1;
+  h = ((h << 13) | (h >>> 19)) ^ b;
+  h = (h * 0x85ebca77) ^ c;
+  h = h ^ (h >>> 16);
+  return h & EXPIRY_WORD_MASK; // fold to 16 bits to compare with key3
+}
+
+// Decode the tier (top 2 bits of key0) and the expiry day (key1:key2).
+function tierOf(k0: i32): i32 {
+  return (k0 >>> 14) & 0x3;
+}
+
+function expiryDay(k1: i32, k2: i32): i32 {
+  // expiry packed as a 32-bit day counter split across two 16-bit words
+  return ((k1 & EXPIRY_WORD_MASK) << 16) | (k2 & EXPIRY_WORD_MASK);
+}
+
+function featuresFor(t: i32): i32 {
+  if (t === 2) {
+    return PRO_FEATURES;
+  } else if (t === 1) {
+    return BASIC_FEATURES;
+  }
+  return 0;
+}
+
+export function tick(): void {
+  // 1) integrity: the key's 4th word must equal the checksum of the first three
+  const expected: i32 = mix(key0, key1, key2);
+  const integrity: i32 = (key3 & EXPIRY_WORD_MASK) === expected ? 1 : 0;
+
+  // 2) not expired
+  const notExpired: i32 = today <= expiryDay(key1, key2) ? 1 : 0;
+
+  // 3) decode tier and the features it grants
+  const t: i32 = tierOf(key0);
+  const feats: i32 = featuresFor(t);
+
+  ok = integrity === 1 && notExpired === 1 && t > 0 ? 1 : 0;
+  tier = ok === 1 ? t : 0;
+  allowed = ok === 1 && (feats & wantFeature) === wantFeature && wantFeature !== 0 ? 1 : 0;
+}

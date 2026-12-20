@@ -1,0 +1,69 @@
+// Recipe: client-side rate limiting / abuse detection (token bucket)
+// ------------------------------------------------------------------
+// A token-bucket limiter whose capacity, refill rate, and abuse thresholds are
+// hidden inside the VM. The host calls it once per action attempt, passing the
+// current time; the VM refills the bucket, decides whether to allow the action,
+// and flags suspicious bursts. Because the parameters are not in the JS, a user
+// cannot read off the exact limit and pace themselves right up to it, nor patch
+// the threshold.
+//
+// State persists across ticks (unlike the other recipes, which are pure
+// functions of their inputs): the bucket level and timestamps carry over, so
+// one VaultModule instance is one rate-limited session. Keep the real limit on
+// your server; this raises the cost of client-side abuse.
+
+// --- tunables (secret, folded into the bytecode) ------------------
+const CAPACITY: i32 = 10; // max tokens (burst size)
+const REFILL_PER_SEC: i32 = 1; // tokens added per second
+const COST: i32 = 1; // tokens an action consumes
+const BURST_WINDOW: i32 = 2; // seconds; many actions within this = suspicious
+const BURST_LIMIT: i32 = 5; // allowed actions inside one burst window
+const BAN_STRIKES: i32 = 3; // suspicious windows before we flag abuse
+
+// --- persistent state ---------------------------------------------
+let tokens: i32; // current tokens (host seeds to CAPACITY at start)
+let lastRefill: i32; // time of the last refill
+let windowStart: i32; // start of the current burst window
+let windowCount: i32; // actions counted in the current window
+let strikes: i32; // accumulated suspicious windows
+
+// --- per-call input -----------------------------------------------
+let now: i32; // current time in seconds (host writes before each tick)
+
+// --- outputs ------------------------------------------------------
+let allow: i32; // 1 = action permitted this tick, 0 = throttled
+let abuse: i32; // 1 = this session looks abusive (too many bursts)
+let remaining: i32; // tokens left after this call
+
+export function tick(): void {
+  // 1) refill the bucket based on elapsed time (never exceed CAPACITY)
+  const elapsed: i32 = now - lastRefill;
+  if (elapsed > 0) {
+    const refill: i32 = elapsed * REFILL_PER_SEC;
+    tokens = clamp(tokens + refill, 0, CAPACITY);
+    lastRefill = now;
+  }
+
+  // 2) burst tracking: count actions inside a sliding window
+  if (now - windowStart > BURST_WINDOW) {
+    windowStart = now;
+    windowCount = 0;
+  }
+  windowCount++;
+  if (windowCount > BURST_LIMIT) {
+    strikes++;
+    windowStart = now; // reset the window after a strike
+    windowCount = 0;
+  }
+
+  // 3) decide
+  if (tokens >= COST) {
+    tokens -= COST;
+    allow = 1;
+  } else {
+    allow = 0;
+  }
+
+  abuse = strikes >= BAN_STRIKES ? 1 : 0;
+  remaining = tokens;
+}

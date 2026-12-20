@@ -320,6 +320,17 @@ import { createBackend } from "@ts2vault/runtime/backends";
 In every case the `.ts2`, `vite.config.js`, and the production keyB setup
 (§2, §3, §5) are the same.
 
+## Working examples (recipes)
+
+Copy-pasteable, finished **non-game** examples live in
+[examples/recipes/](../examples/recipes/). Each ships a Node verification script
+that builds with the real compiler, loads the real VM, and asserts the
+documented decisions.
+
+- **license-check** — license-key validation (checksum, expiry, per-tier features)
+- **quiz-grading** — grading with a hidden answer key (streak + speed bonus)
+- **rate-limit** — token-bucket rate limiting / burst detection (stateful)
+
 ---
 
 Related docs:

@@ -1,0 +1,79 @@
+// Recipe: quiz grading with a hidden answer key
+// ------------------------------------------------------------------
+// The answer key AND the scoring algorithm (a streak multiplier and a
+// perfect-run speed bonus) live inside the VM. The client submits its answers
+// and the elapsed time, and reads back only the score — it never sees which
+// answers were right or how points are awarded, so it cannot cheat by reading
+// the key out of the bundle or reverse-engineering the formula from the JS.
+//
+// Note on the language subset: there are no array literals, so the answer key
+// is a function (keyAt) rather than `const KEY = [...]`, and `answers` is a
+// fixed-length array the host fills slot by slot (`answers[0]`, `answers[1]`, …).
+
+const N: i32 = 8;
+
+// --- the secret answer key (a function, folded into the bytecode) ---
+// Each question's correct option index. Expressed as a switch so no plaintext
+// array of answers ever exists in memory.
+function keyAt(i: i32): i32 {
+  switch (i) {
+    case 0:
+      return 2;
+    case 1:
+      return 0;
+    case 2:
+      return 3;
+    case 3:
+      return 1;
+    case 4:
+      return 1;
+    case 5:
+      return 2;
+    case 6:
+      return 0;
+    default:
+      return 3; // question 7
+  }
+}
+
+// scoring constants (secret)
+const BASE: i32 = 100; // points per correct answer
+const FAST_LIMIT: i32 = 30; // seconds under which the speed bonus applies
+const FAST_BONUS: i32 = 250; // flat bonus for a perfect run that beat the clock
+const STREAK_STEP: i32 = 10; // extra points per consecutive-correct in a run
+
+// --- inputs (host writes these: answers[0]..answers[7], elapsed) --
+let answers: i32[8];
+let elapsed: i32; // seconds taken
+
+// --- outputs (host reads these) -----------------------------------
+let correct: i32; // how many were right
+let score: i32; // final score
+let perfect: i32; // 1 if all correct
+
+export function tick(): void {
+  let right: i32 = 0;
+  let streak: i32 = 0;
+  let streakBonus: i32 = 0;
+
+  for (let i: i32 = 0; i < N; i++) {
+    if (answers[i] === keyAt(i)) {
+      right++;
+      streak++;
+      streakBonus += streak * STREAK_STEP; // growing reward for a correct run
+    } else {
+      streak = 0;
+    }
+  }
+
+  let s: i32 = right * BASE + streakBonus;
+
+  const isPerfect: i32 = right === N ? 1 : 0;
+  if (isPerfect === 1 && elapsed < FAST_LIMIT) {
+    s += FAST_BONUS; // only a flawless, fast run earns it
+  }
+
+  correct = right;
+  score = s;
+  perfect = isPerfect;
+}

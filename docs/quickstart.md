@@ -317,6 +317,16 @@ import { createBackend } from "@ts2vault/runtime/backends";
 
 いずれも `.ts2`・`vite.config.js`・本番の keyB 設定（§2・§3・§5）は共通です。
 
+## 動く実例（レシピ集）
+
+非ゲーム用途の**コピペで動く完成例**を
+[examples/recipes/](../examples/recipes/) に用意しています（各レシピは Node 検証
+スクリプト付きで、実コンパイラ＋実 VM で期待どおりの判定になることを確認できます）。
+
+- **license-check** — ライセンスキー検証（チェックサム・有効期限・ティア別機能）
+- **quiz-grading** — 隠した正解データでの採点（ストリーク・速度ボーナス）
+- **rate-limit** — トークンバケットのレート制限／連打検知（ステートフル）
+
 ---
 
 関連ドキュメント：
