@@ -289,6 +289,7 @@ impl Vm {
             h_loadl, h_storel, h_call, h_ret,
             h_band, h_bor, h_bxor, h_shl, h_shr, h_ushr,
             h_over, h_swap,
+            h_mulfp, h_divfp,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -747,6 +748,39 @@ fn h_mod(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     Ok(Cont::Go)
 }
 
+// Fixed-point multiply (M40): ((a * b) >> s) with a 64-bit intermediate so the
+// product keeps its high bits before the shift — the whole point of the op, and
+// what a plain i32 Mul could not do. `s` is masked to 5 bits like the bitwise
+// shifts (0..=31) so the shift is always in range. The result is narrowed back
+// to i32 with `as i32` (wrapping), matching the compiler's folding and the
+// documented Q(s) contract: the .ts2 author keeps operands in range for their
+// chosen `s`, exactly as they already must for plain i32 arithmetic.
+fn h_mulfp(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let s = vm.pop()? & 31;
+    let b = vm.pop()?;
+    let a = vm.pop()?;
+    let r = ((a as i64) * (b as i64)) >> s;
+    vm.push(r as i32)?;
+    Ok(Cont::Go)
+}
+
+// Fixed-point divide (M40): ((a << s) / b) with a 64-bit intermediate so the
+// pre-scaled numerator does not overflow i32 before the divide. `s` is masked
+// to 5 bits. Traps on b == 0 exactly like Div. The i64 divide cannot panic
+// (`i64::MIN / -1` is unreachable: `(a as i64) << s` for an i32 `a` can never be
+// i64::MIN, and b is a non-zero i32), then narrows back to i32 (wrapping).
+fn h_divfp(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let s = vm.pop()? & 31;
+    let b = vm.pop()?;
+    let a = vm.pop()?;
+    if b == 0 {
+        return Err(Trap::DivByZero);
+    }
+    let r = ((a as i64) << s) / (b as i64);
+    vm.push(r as i32)?;
+    Ok(Cont::Go)
+}
+
 fn h_neg(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let a = vm.pop()?;
     vm.push(a.wrapping_neg())?;
@@ -876,6 +910,84 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::DivByZero);
+    }
+
+    // M40: build `PushI a; PushI b; PushI s; <op>; StoreG 0; Halt` and run it.
+    // Params are x/y/sh so they don't shadow the `b(layout, op)` opcode helper.
+    fn run_fp(op: Op, x: i32, y: i32, sh: i32) -> Result<i32, Trap> {
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        for v in [x, y, sh] {
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, v);
+        }
+        code.push(b(&l, op));
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick()?;
+        Ok(vm.get_global(0))
+    }
+
+    // The 64-bit intermediate against an independent i128 reference, narrowed to
+    // i32. These are exactly the cases a plain i32 Mul/Div cannot do.
+    fn ref_mulfp(a: i32, b: i32, s: i32) -> i32 {
+        (((a as i128) * (b as i128)) >> (s & 31)) as i32
+    }
+    fn ref_divfp(a: i32, b: i32, s: i32) -> i32 {
+        (((a as i128) << (s & 31)) / (b as i128)) as i32
+    }
+
+    #[test]
+    fn mulfp_keeps_the_high_bits_a_plain_mul_would_drop() {
+        // 300.0 * 200.0 in Q8: 76800 * 51200 == 3_932_160_000, a 42-bit product
+        // that overflows i32. mulfp uses a 64-bit intermediate: == 60000.0 (Q8).
+        let (a, b, s) = (76800, 51200, 8);
+        assert_eq!(run_fp(Op::MulFP, a, b, s).unwrap(), 60000 << 8);
+        assert_eq!(run_fp(Op::MulFP, a, b, s).unwrap(), ref_mulfp(a, b, s));
+        // And it is NOT what a wrapping i32 multiply then shift would give.
+        assert_ne!(run_fp(Op::MulFP, a, b, s).unwrap(), a.wrapping_mul(b) >> s);
+    }
+
+    #[test]
+    fn mulfp_divfp_match_reference_including_signed_and_edges() {
+        let cases: &[(i32, i32, i32)] = &[
+            (384, 640, 8),     // 1.5 * 2.5 == 3.75 (Q8)
+            (-384, 640, 8),    // signed: arithmetic shift preserves sign
+            (-384, -640, 8),   // both negative
+            (256, 256, 0),     // shift 0: plain product narrowed
+            (i32::MAX, 2, 16), // large operand, large shift
+            (i32::MIN, 3, 12), // most-negative operand
+            (1, 1, 33),        // shift masked to 33 & 31 == 1
+        ];
+        for &(a, b, s) in cases {
+            assert_eq!(
+                run_fp(Op::MulFP, a, b, s).unwrap(),
+                ref_mulfp(a, b, s),
+                "MULFP({a}, {b}, {s})"
+            );
+        }
+        // divfp: non-zero divisors; pre-scaled numerator needs the 64-bit width.
+        let dcases: &[(i32, i32, i32)] = &[
+            (256, 512, 8),     // (256<<8)/512 == 128
+            (i32::MAX, 3, 16), // (MAX<<16) overflows i32 before the divide
+            (-1000, 7, 8),     // signed, truncates toward zero
+            (5, -2, 33),       // shift masked; signed divisor
+        ];
+        for &(a, b, s) in dcases {
+            assert_eq!(
+                run_fp(Op::DivFP, a, b, s).unwrap(),
+                ref_divfp(a, b, s),
+                "DIVFP({a}, {b}, {s})"
+            );
+        }
+    }
+
+    #[test]
+    fn divfp_by_zero_traps() {
+        assert_eq!(run_fp(Op::DivFP, 256, 0, 8).unwrap_err(), Trap::DivByZero);
     }
 
     #[test]

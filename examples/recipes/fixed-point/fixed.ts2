@@ -1,0 +1,103 @@
+// Recipe: fixed-point (fractional) arithmetic with the mulfp/divfp VM ops
+// ----------------------------------------------------------------------
+// The .ts2 subset is integer-only (i32) — there is no float. For physics,
+// easing, interest, ratios and anything else that needs fractions, the standard
+// technique is *fixed-point*: store `value * 2^FP`, so the low FP bits are the
+// fraction. This recipe shows the full convention (Q(FP) format) built on the
+// VM's dedicated `mulfp`/`divfp` opcodes.
+//
+// Why the opcodes exist
+// ---------------------
+// A fixed-point MULTIPLY is `(a * b) >> FP`, and a DIVIDE is `(a << FP) / b`.
+// Done with the plain i32 `*`/`/`, the intermediate `a * b` (or `a << FP`)
+// overflows 32 bits for any realistically large value and silently corrupts the
+// result — e.g. 300.0 * 200.0 in Q8 needs a 42-bit product. `mulfp(a, b, s)` and
+// `divfp(a, b, s)` evaluate that intermediate in 64 bits inside the VM and only
+// then narrow back to i32, so the fraction is exact up to the final i32 range.
+// `divfp` traps div-by-zero exactly like `/` (recoverable by the host).
+//
+//   mulfp(a, b, s)  ==  ((a * b) >> s)        with a 64-bit intermediate
+//   divfp(a, b, s)  ==  ((a << s) / b)        with a 64-bit intermediate
+//
+// `s` (the fractional-bit count) is a normal i32 argument — usually your FP
+// constant, but it can be any runtime value; the VM masks it to 0..31.
+//
+// This file is a copy-paste starting point. The helpers are small pure
+// functions; inline them if you prefer. See verify.mjs for a runnable proof and
+// README.md for the walk-through.
+
+// --- format ---------------------------------------------------------
+// Q8: 8 fractional bits. 1.0 is 256; the smallest step is 1/256 ≈ 0.0039.
+// Raise FP for more precision, lower it for more headroom before i32 overflow.
+const FP: i32 = 8;
+const ONE: i32 = 1 << FP; // 1.0 in this format (256)
+
+// --- conversions ----------------------------------------------------
+// An integer <-> fixed-point. `toFp(3)` is 3.0; `floorFp(x)` drops the fraction.
+function toFp(n: i32): i32 {
+  return n << FP;
+}
+function floorFp(x: i32): i32 {
+  return x >> FP; // arithmetic shift: floors toward -infinity, like real floor()
+}
+function roundFp(x: i32): i32 {
+  // Round to nearest integer: add half, then floor. (half = ONE/2 = 1 << (FP-1))
+  return (x + (1 << (FP - 1))) >> FP;
+}
+
+// --- arithmetic -----------------------------------------------------
+// Add/subtract are just i32 +/- (same scale); only multiply/divide need the ops.
+function mul(a: i32, b: i32): i32 {
+  return mulfp(a, b, FP);
+}
+function div(a: i32, b: i32): i32 {
+  return divfp(a, b, FP);
+}
+
+// --- worked helpers the demo/verify exercise ------------------------
+// Compound interest for one period: principal * (1 + rate). `rate` is Q8 too
+// (e.g. 0.05 == 13 in Q8 ≈ 5.08%). Returns the new balance in Q8.
+function applyRate(balance: i32, rate: i32): i32 {
+  return mul(balance, ONE + rate);
+}
+
+// Linear interpolation a + (b - a) * t, with t in Q8 (0.0..1.0). A staple of
+// animation/easing. All three operands and the result are Q8.
+function lerp(a: i32, b: i32, t: i32): i32 {
+  return a + mul(b - a, t);
+}
+
+// --- state (all Q8 unless named *_int) ------------------------------
+let principalInt: i32; // host sets a plain integer (e.g. 1000 dollars)
+let rate: i32; // Q8 per-period rate (host sets, e.g. 13 for ~5%)
+let periods: i32; // how many periods to compound
+
+let lerpA: i32; // Q8
+let lerpB: i32; // Q8
+let lerpT: i32; // Q8 in 0..ONE
+
+let mulA: i32; // Q8 — a raw fixed-point multiply, exposed so the test can
+let mulB: i32; // Q8   drive operands large enough to overflow a plain i32 `*`
+
+// --- outputs --------------------------------------------------------
+let balance: i32; // Q8: principal compounded `periods` times
+let balanceInt: i32; // rounded to whole units
+let lerpOut: i32; // Q8: lerp(lerpA, lerpB, lerpT)
+let mulOut: i32; // Q8: mul(mulA, mulB)
+
+function tick(): void {
+  // Compound `periods` times. `periods` is host-controlled and small; the loop
+  // is bounded by the VM's step limit regardless.
+  let b: i32 = toFp(principalInt);
+  let i: i32 = 0;
+  while (i < periods) {
+    b = applyRate(b, rate);
+    i = i + 1;
+  }
+  balance = b;
+  balanceInt = roundFp(b);
+
+  lerpOut = lerp(lerpA, lerpB, lerpT);
+
+  mulOut = mul(mulA, mulB);
+}

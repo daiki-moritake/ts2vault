@@ -258,7 +258,19 @@ export function generate(seed) {
     }
     if (r < 0.68) return callExpr(depth, env, noCall);
     if (r < 0.73) return pick(["min", "max"]) + `(${sub()}, ${sub()})`;
-    if (r < 0.77) return pick(["min3", "max3"]) + `(${sub()}, ${sub()}, ${sub()})`;
+    if (r < 0.76) return pick(["min3", "max3"]) + `(${sub()}, ${sub()}, ${sub()})`;
+    if (r < 0.79) {
+      // Fixed-point mulfp/divfp (M40). Each evaluates its args once, so a call
+      // argument is fine. divfp's divisor can be zero (its trap path is
+      // exercised), masked to non-zero only in a safe program, mirroring `/`.
+      // The shift is a small literal (a realistic fractional-bit count) rather
+      // than an arbitrary expression — the VM masks it to 0..31 regardless, but
+      // a literal keeps the generated program readable and the shift meaningful.
+      const fn = pick(["mulfp", "divfp"]);
+      const sh = pick(["0", "4", "8", "12", "16"]);
+      const b = fn === "divfp" && !(env.risky && chance(0.25)) ? `(${sub()} | 1)` : sub();
+      return `${fn}(${sub()}, ${b}, ${sh})`;
+    }
     if (r < 0.82) {
       // abs / sign / clamp: their arguments must be call-free.
       const pure = () => expr(depth - 1, env, true);

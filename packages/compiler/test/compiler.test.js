@@ -199,6 +199,43 @@ test("M22: the peephole folds constants, drops redundant normalization, and pres
     { op: "PUSHI", i: 0 },
     { op: "DIV" },
   ]);
+  // M40: a 3-wide fixed-point fold. 300.0 * 200.0 in Q8 (76800 * 51200) needs a
+  // 64-bit intermediate; the fold mirrors the VM's MULFP exactly (== 60000.0).
+  assert.deepEqual(
+    real(
+      peephole([
+        { op: "PUSHI", i: 76800 },
+        { op: "PUSHI", i: 51200 },
+        { op: "PUSHI", i: 8 },
+        { op: "MULFP" },
+      ]),
+    ),
+    [{ op: "PUSHI", i: 15360000 }],
+  );
+  // DIVFP folds too: (256 << 8) / 512 == 128.
+  assert.deepEqual(
+    real(
+      peephole([
+        { op: "PUSHI", i: 256 },
+        { op: "PUSHI", i: 512 },
+        { op: "PUSHI", i: 8 },
+        { op: "DIVFP" },
+      ]),
+    ),
+    [{ op: "PUSHI", i: 128 }],
+  );
+  // A constant DIVFP /0 is NOT folded — it must still trap at run time.
+  assert.deepEqual(
+    real(
+      peephole([
+        { op: "PUSHI", i: 7 },
+        { op: "PUSHI", i: 0 },
+        { op: "PUSHI", i: 8 },
+        { op: "DIVFP" },
+      ]),
+    ),
+    [{ op: "PUSHI", i: 7 }, { op: "PUSHI", i: 0 }, { op: "PUSHI", i: 8 }, { op: "DIVFP" }],
+  );
   // Never fuses across a label (jump target): the barrier is respected.
   const across = peephole([
     { op: "PUSHI", i: 5 },
@@ -1098,6 +1135,69 @@ test("M14: a function call in an abs() argument is rejected", () => {
         `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`,
       ),
     /may not appear in a abs\(\) argument/,
+  );
+});
+
+// --- M40: mulfp/divfp fixed-point built-ins (dedicated VM opcodes) ----------
+
+test("M40: mulfp/divfp lower and fold in a constant expression", () => {
+  // Lower to the MULFP/DIVFP opcodes without throwing.
+  assert.doesNotThrow(() =>
+    compile(
+      `const FP: i32 = 8;\nlet x: i32;\nexport function tick(): void { x = mulfp(x, 256, FP); x = divfp(x, 2, FP); }`,
+    ),
+  );
+  // Fold at compile time (64-bit intermediate): mulfp(76800,51200,8) == 60000.0
+  // in Q8 == 15360000, divfp(256,512,8) == 128. A compile proves the fold path
+  // (a wrong fold would not compile to the same constant — covered by the
+  // peephole unit test and the VM e2e; here we assert it is accepted).
+  assert.doesNotThrow(() =>
+    compile(
+      `const A: i32 = mulfp(76800, 51200, 8);\nconst B: i32 = divfp(256, 512, 8);\nlet x: i32;\nexport function tick(): void { x = A + B; }`,
+    ),
+  );
+});
+
+test("M40: a constant divfp by zero is a compile error", () => {
+  assert.throws(
+    () =>
+      compile(
+        `const Z: i32 = divfp(256, 0, 8);\nlet x: i32;\nexport function tick(): void { x = Z; }`,
+      ),
+    /fixed-point divide by constant zero/,
+  );
+});
+
+test("M40: mulfp/divfp require exactly 3 arguments", () => {
+  for (const bad of ["mulfp(x, 2)", "divfp(x)", "mulfp(x, 2, 8, 1)"]) {
+    assert.throws(
+      () => compile(`let x: i32;\nexport function tick(): void { x = ${bad}; }`),
+      /takes exactly 3 arguments/,
+      bad,
+    );
+  }
+});
+
+test("M40: mulfp/divfp cannot be redefined", () => {
+  for (const fn of ["mulfp", "divfp"]) {
+    assert.throws(
+      () =>
+        compile(
+          `function ${fn}(a: i32, b: i32, s: i32): i32 { return a; }\nexport function tick(): void {}`,
+        ),
+      /built-in and cannot be redefined/,
+      fn,
+    );
+  }
+});
+
+test("M40: mulfp/divfp accept a function call as an argument (evaluated once)", () => {
+  // Unlike abs/clamp (pure macros), the fixed-point ops evaluate each argument
+  // exactly once, so a call-bearing argument is allowed — like min3/max3.
+  assert.doesNotThrow(() =>
+    compile(
+      `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = mulfp(f(x), 256, 8); }`,
+    ),
   );
 });
 

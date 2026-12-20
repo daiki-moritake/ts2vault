@@ -2850,3 +2850,64 @@ test("recipe rate-limit: capacity burst, refill, abuse detection, paced client c
   for (let t = 0; t < 30; t++) if (act(paced, t).abuse === 1) ever = true;
   assert.equal(ever, false, "one action per second is never abusive");
 });
+
+test("recipe fixed-point: Q8 compound interest, lerp, and a >i32 multiply (mulfp/divfp)", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "fixed-point/fixed.ts2"), "utf8");
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 7 });
+  const vm = await freshVm();
+  const FP = 8;
+  const ONE = 1 << FP;
+  const zero = {
+    principalInt: 0,
+    rate: 0,
+    periods: 0,
+    lerpA: 0,
+    lerpB: 0,
+    lerpT: 0,
+    mulA: 0,
+    mulB: 0,
+  };
+  const run = (inputs) => {
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    for (const [k, v] of Object.entries({ ...zero, ...inputs })) m.set(k, v);
+    assert.equal(m.tick(), "ok");
+    return {
+      balance: m.get("balance"),
+      balanceInt: m.get("balanceInt"),
+      lerpOut: m.get("lerpOut"),
+      mulOut: m.get("mulOut"),
+    };
+  };
+  // Independent exact Q8 reference (BigInt 64-bit intermediate), matching the VM.
+  const i32 = (x) => Number(BigInt.asIntN(32, x));
+  const refMul = (a, b) => i32((BigInt(a) * BigInt(b)) >> BigInt(FP));
+  const refRound = (x) => (x + (1 << (FP - 1))) >> FP;
+
+  // Compound $1000 at Q8 rate 13 (~5.08%) for 10 periods. The intermediate
+  // products exceed 2^31 — only the 64-bit mulfp keeps them exact.
+  {
+    const r = run({ principalInt: 1000, rate: 13, periods: 10 });
+    let b = 1000 << FP;
+    for (let i = 0; i < 10; i++) b = refMul(b, ONE + 13);
+    assert.equal(r.balance, b, "compound balance exact vs 64-bit reference");
+    assert.equal(r.balanceInt, refRound(b), "rounded to whole units");
+    assert.equal(r.balanceInt, 1641, "documented result");
+  }
+  // lerp(10.0, 20.0, 0.25) == 12.5.
+  {
+    const r = run({ lerpA: 10 * ONE, lerpB: 20 * ONE, lerpT: ONE / 4 });
+    assert.equal(r.lerpOut, 12.5 * ONE, "lerp(10,20,0.25) == 12.5");
+  }
+  // 300.0 * 200.0 == 60000.0 — a product needing 42 bits; plain i32 would wrap.
+  {
+    const a = 300 * ONE,
+      b = 200 * ONE;
+    const r = run({ mulA: a, mulB: b });
+    assert.equal(r.mulOut, 60000 * ONE, "mulfp keeps the full 64-bit product");
+    assert.notEqual(
+      r.mulOut,
+      (Math.imul(a, b) >> FP) | 0,
+      "and it differs from the i32-wrapping result",
+    );
+  }
+});
