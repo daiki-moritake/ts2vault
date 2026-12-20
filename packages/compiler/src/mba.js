@@ -74,9 +74,6 @@ export function evalOps(ops, stack) {
         st.push((a ^ b) | 0);
         break;
       }
-      case "BNOT":
-        st.push(~pop() | 0);
-        break;
       case "DIV": {
         const b = pop(),
           a = pop();
@@ -134,7 +131,7 @@ function sampleValues() {
 
 // The reference result of a base op on operands (matches evalOps/the VM).
 function baseResult(op, a, b) {
-  return evalOps([op], op === "NEG" || op === "BNOT" ? [a] : [a, b]);
+  return evalOps([op], op === "NEG" ? [a] : [a, b]);
 }
 
 // How many operands a base op consumes.
@@ -148,7 +145,10 @@ const ARITY = {
   DIV: 2,
   MOD: 2,
   NEG: 1,
-  BNOT: 1,
+  // NOTE: there is no bitwise-NOT (`~`) OPCODE — the VM's NOT is LOGICAL
+  // (`x==0 ? 1 : 0`), and `.ts2` lowers `~x` to `-x - 1`. So evalOps models no
+  // BNOT, and a rewrite that uses one is (correctly) unverifiable here and
+  // unemittable by the assembler. Do not add BNOT to the pool.
 };
 
 // Verify one rewrite is value- and trap-equivalent to `baseOp` over the sample,
@@ -197,12 +197,16 @@ export const POOL = {
   ADD: [["ADD"], ["NEG", "SUB"]],
   // a - b : identity; a + (-b).
   SUB: [["SUB"], ["NEG", "ADD"]],
-  // a ^ b : identity; the linear MBA (a+b) - 2*(a&b) (proven in the old pass).
+  // a ^ b : identity; the nonlinear MBA (a+b) - 2*(a&b).
   BXOR: [["BXOR"], ["OVER", "OVER", "SWAP", "BAND", "DUP", "ADD", "SUB", "ADD"]],
-  // a & b : identity.
-  BAND: [["BAND"]],
-  // a | b : identity.
-  BOR: [["BOR"]],
+  // a & b : identity; the nonlinear MBA a&b = (a+b) - (a|b). (§4-3: a bare BAND
+  // was a 1:1 tell; folding it through a BOR term + the two operands mixes in a
+  // nonlinear term a linear simplifier can't peel by pattern. Stack: with a,b
+  // duplicated, compute (a|b), then refold a and b linearly as the stack
+  // unwinds — the same shape the BXOR MBA uses.)
+  BAND: [["BAND"], ["OVER", "OVER", "SWAP", "BOR", "SUB", "ADD"]],
+  // a | b : identity; the nonlinear MBA a|b = (a+b) - (a&b).
+  BOR: [["BOR"], ["OVER", "OVER", "SWAP", "BAND", "SUB", "ADD"]],
   // a * b : identity; (-a)*(-b); -(a*(-b)).
   MUL: [["MUL"], ["NEG", "SWAP", "NEG", "MUL"], ["NEG", "MUL", "NEG"]],
   // a / b : identity; a/(-(-b)); the remainder-recombination wrapper (MOD traps

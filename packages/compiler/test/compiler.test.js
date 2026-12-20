@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
 import { xorInPlace, keySchedule } from "../src/crypto.js";
-import { MAGIC, VERSION } from "../src/opcodes.js";
+import { MAGIC, VERSION, OP } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
 import { Assembler, loopBodyMask } from "../src/assembler.js";
@@ -541,11 +541,22 @@ test("M44: every MBA pool rewrite is value- and trap-equivalent to its base op",
   const { ok, failures } = verifyPool();
   assert.ok(ok, `pool has non-equivalent rewrites: ${JSON.stringify(failures)}`);
   for (const [op, rewrites] of Object.entries(POOL)) {
-    // index 0 is always the identity [op]; a usable op needs ≥2 entries, except
-    // the bitwise AND/OR which currently carry only the identity (no verified
-    // MBA variant yet) — those are allowed to be singletons.
+    // index 0 is always the identity [op].
     assert.ok(rewrites.length >= 1, `${op} has no rewrites`);
     assert.deepEqual(rewrites[0], [op], `${op}: entry 0 must be the identity`);
+  }
+  // EMITTABILITY GATE: every op used anywhere in the pool must be a real opcode
+  // the assembler can emit. (verifyPool only checks VALUE equivalence via mba.js'
+  // own evaluator, which could in principle model an op the VM lacks — e.g. a
+  // bitwise `~`, which this VM has NO opcode for; `.ts2` lowers `~x` to `-x-1`.
+  // Without this gate such a rewrite would pass verifyPool yet throw deep in
+  // assembly as "unknown op". This keeps the pool honest about what ships.)
+  for (const [op, rewrites] of Object.entries(POOL)) {
+    for (const seq of rewrites) {
+      for (const o of seq) {
+        assert.ok(OP[o] !== undefined, `pool ${op} uses non-emittable op '${o}' (no opcode)`);
+      }
+    }
   }
   // Spot-check the checker itself rejects a deliberately wrong identity.
   assert.equal(verifyRewrite("ADD", ["SUB"]), false, "a+b != a-b must be rejected");
