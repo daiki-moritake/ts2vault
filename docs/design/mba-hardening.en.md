@@ -1,0 +1,173 @@
+# Design note: hardening MBA obfuscation (Loki-style diversification and depth)
+
+日本語: **[mba-hardening.md](mba-hardening.md)**
+
+> **Status: design (ready to implement).** An honest assessment of ts2vault's
+> current resistance to 2020s automated MBA simplifiers (MBA-Blast / GAMBA /
+> ProMBA / XSmir), and a hardening plan carried over from Loki (USENIX Sec'21).
+
+See also: [security.en.md](../security.en.md) (the 6 layers; layer ⑤ = MBA /
+instruction substitution), [ts-compat-mechanisms.en.md](ts-compat-mechanisms.en.md)
+(the verification invariants INV),
+`packages/compiler/src/assembler.js` (`#substPass` / `#splitConstPass`).
+
+---
+
+## 1. Honest assessment of the current state (face the weakness first)
+
+ts2vault's instruction substitution (`assembler.js` `#substPass`, M28/29/32/34) and
+constant splitting (`#splitConstPass`, M30) are **value-equivalent and verified on a
+grid**, but their obfuscation *structure* is exactly the shape 2020s attacks handle
+best:
+
+| Current property | What it means to an attacker |
+| --- | --- |
+| **A fixed 7-identity table** (ADD/SUB, BXOR, MUL×2, DIV×2, MOD×2) | Pattern-match simplifiers (SSPAM family) peel all patterns as known |
+| **Depth 1, non-recursive** (one op → one sequence, once) | One simplification pass solves it; no nesting to protect |
+| **The BXOR identity is linear MBA** `a^b = (a+b) - 2*(a&b)` | MBA-Blast's core specialty; linear MBA is solved at the frontier |
+| **Single-level 2-way constant split** (XOR/ADD/SUB, one stage) | Folds back via constant propagation / simple algebra |
+| **Small constants, few variables** | The region GAMBA et al. solve fastest and most accurately |
+
+**Blunt conclusion: assume the current MBA is peeled nearly automatically by a
+GAMBA / MBA-Blast / ProMBA-class simplifier.** The values are correct and it is one
+*layer* of obfuscation, but on its own it is weak against 2020s attacks.
+
+> Caveat: this does not mean ts2vault is weak overall. Its **strongest part is VM
+> virtualization + CFG flattening** — a 2026 LLM-decompiler benchmark had "virtualization
+> + flattening + encode literals" at a 0% execution-success rate (the survey in
+> [ts-compat-mechanisms.en.md]). MBA is one sheet of that stack; thickening it is the
+> subject here.
+
+---
+
+## 2. The attacker's weaknesses (where the opening is)
+
+Automated simplifiers have clear scaling limits, and **hitting them is the design
+principle**:
+
+- **GAMBA degrades exponentially in runtime/output quality as variables and bit
+  constants grow** (stated by the MSiMBA paper).
+- **Rule rewriting / pattern matching does not scale on complex non-linear
+  expressions** (SSLEM).
+- **Synthesis (Syntia et al.) infers an expression from I/O samples, but stalls when
+  the output is key-dependent via semantic merging.**
+- **ML/Transformer approaches (gMBA) still trail strict logical methods on some
+  benchmarks.**
+
+→ Three hardening principles: **(i) diversify** (drop the fixed table), **(ii)
+deepen** (recursion/nesting), **(iii) go non-linear** (multi-variable, large
+constants, exploit wrap-around).
+
+---
+
+## 3. Carrying over Loki (USENIX Sec'21)
+
+Loki's core is not "one clever expression" but:
+1. **Enumerative synthesis builds equivalence classes and SMT-verifies a large pool
+   of *diverse* MBA** (Loki: 5482 unique of 7000; Tigress: 16). Assign a different
+   expression to the same meaning each time.
+2. **Fuse several independent core semantics into one handler**, selecting the output
+   by key (all unselected semantics still run). Defeats taint analysis / backward
+   slicing.
+3. **Key encoding with a factorization check (stalls the SMT solver) and a synthesized
+   point function.**
+
+ts2vault already has CFG flattening + dispatcher + decoys + VM virtualization, so
+(1) and (3) ride as natural extensions of `#substPass`/`#splitConstPass`. (2) (handler
+semantic merging) reaches into VM structure, so it is a separate phase (§5).
+
+---
+
+## 4. Hardening plan (without breaking obfuscation, on the existing verification gate)
+
+Keep ts2vault's rules ([ts-compat-mechanisms.en.md] INV): **value-equivalence verified
+over all i32**, **ticks deterministic and pure**, **random checks via the differential
+fuzzer**. Hardening stays inside this frame.
+
+### 4-1. Diverse MBA pool (fixed table → verified generated pool)
+- **At build time, generate many value-equivalent instruction sequences** for each op
+  (ADD/SUB/XOR/AND/OR/MUL/…) and **verify each with our own i32 equivalence checker**
+  (the differential fuzzer's reference interpreter can be reused), over a full i32
+  grid or via SMT, before admitting it to the pool. Assign a different one each build
+  via `layout_seed`.
+- Tens-to-hundreds of unique expressions instead of 7 fixed patterns defeats
+  SSPAM-style pattern matching.
+- Extend the existing "grid verification tests" into **automatic verification of the
+  whole pool** (new expressions keep value-equivalence guaranteed in CI).
+
+### 4-2. Recursive application (depth 1 → depth k)
+- Re-apply substitution to the ops appearing in a substituted sequence (probabilistic,
+  up to depth k). One simplification pass no longer solves it. Depth varies by
+  `layout_seed`. It trades off size/speed, so control it with **a cap and selective
+  application** (only non-hot, high-value regions).
+
+### 4-3. Introduce non-linear, multi-variable MBA
+- Beyond the current linear BXOR identity, mix in MBA that uses **non-linear terms
+  (AND/OR/multiply) and several temporaries**. i32 wrap-around arithmetic is itself a
+  source of non-linearity, hitting GAMBA's exponential-degradation point.
+- As a stack VM, temporaries are stack ops (DUP/OVER/SWAP). Include "the expression's
+  depth stays within the stack-depth limit" in verification.
+
+### 4-4. Multi-level, non-linear constant splitting
+- Single-level 2-way split → **recursive multi-stage splits** (`k = (k1 op k2)`, then
+  `k1 = ...`).
+- Mix in multiply/rotate/mask, not just XOR/ADD/SUB, so constant propagation cannot
+  trivially fold it back.
+- Generalize the existing "no plaintext in the constant pool" guarantee (M27) and the
+  **ASCII-leakage countermeasure learned in M43** ([hash-reduction.en.md]): verify the
+  split's intermediates don't form a meaningful pattern.
+
+### 4-5. Stronger opaque predicates (factorization check)
+- Upgrade the CFG-flattening opaque predicates (`flatten.js` M26) to **MBA-based +
+  factorization encoding**. Mix in predicates that stall the SMT solver (requiring the
+  factorization of a synthesized large composite).
+- This hardens layer ② (flattening) and complements §4-1–4-4 (layer ⑤).
+
+---
+
+## 5. Out of scope (separate phases / notes)
+
+- **Handler semantic merging** (Loki's core 2) reaches into the VM's dispatcher/handler
+  structure, so it gets its own design note. The "don't let an LLM write its own
+  emulator" effect (§1 caveat) belongs there too.
+- **Formal verification (Alive2-style translation validation)** is a separate note (an
+  upgrade of verification; it can share the i32 equivalence checker and SMT base from §4).
+
+---
+
+## 6. Implementation order (priority / risk)
+
+1. **Build out the i32 equivalence checker** (factor the differential fuzzer's reference
+   evaluator into a standalone function). The verification base for all of §4 — without
+   it the pool's correctness can't be guaranteed.
+2. **Diverse MBA pool (§4-1)** into `#substPass`: fixed table → a generated pool.
+   Auto-verify the whole pool's value-equivalence in CI. End-to-end via the fuzzer.
+3. **Recursive application (§4-2)**, capped and selective. Pair it with size/speed
+   measurement.
+4. **Non-linear, multi-variable MBA (§4-3)** and **multi-level constant splitting
+   (§4-4)**, in turn.
+5. **Factorization opaque predicates (§4-5)**.
+6. Handler merging and formal verification go to separate notes.
+
+Gate each step on "grid/SMT value-equivalence + differential fuzzer + size/speed
+measurement" — the same quality bar as M40/M43, guaranteeing that strengthening
+obfuscation breaks neither correctness nor determinism.
+
+---
+
+## 7. Honest ceiling
+
+- Even hardened, it is **"raise the cost of automated simplification," not "make it
+  impossible."** GAMBA et al. degrade on non-linear/multi-variable/deep expressions, but
+  a human analyst plus time eventually solves it (Loki itself concedes a dynamic attacker
+  can observe the key directly).
+- **Don't over-trust MBA alone.** ts2vault's strength is the *stack* of VM
+  virtualization + flattening + MBA + constant masking; this note thickens one sheet
+  (layers ⑤/②) to withstand 2020s attacks.
+- **Overhead** (Loki reports 301–482× runtime, 18–51× size) makes all-instruction
+  application unrealistic. Take the cost/benefit with **selective application**
+  (high-value, non-hot regions).
+
+[ts-compat-mechanisms.en.md]: ts-compat-mechanisms.en.md
+[hash-reduction.en.md]: hash-reduction.en.md
+[security.en.md]: ../security.en.md

@@ -136,6 +136,19 @@ export function evalStream(stream, pool) {
         st.push(-a | 0);
         break;
       }
+      case "DIV": {
+        const b = st.pop(),
+          a = st.pop();
+        // Wrapping i32 division (vm.rs h_div): INT_MIN/-1 wraps to INT_MIN.
+        st.push(a === -2147483648 && b === -1 ? -2147483648 : (a / b) | 0);
+        break;
+      }
+      case "MOD": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a === -2147483648 && b === -1 ? 0 : a % b | 0);
+        break;
+      }
       case "DUP":
         st.push(st[st.length - 1] | 0);
         break;
