@@ -2,7 +2,7 @@
 // ts2vault Vue demo — the same real-time Breakout as the React demo, driven by
 // the official Vue binding `useVaultCanvas`. Vue only ever sees a <canvas> and
 // the input slots; the game logic runs encrypted inside the Wasm VM.
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, watch } from "vue";
 import { useVaultCanvas } from "@ts2vault/runtime/vue";
 import logic from "./breakout.ts2?vault";
 
@@ -10,14 +10,39 @@ const W = 320;
 const H = 180;
 const START = { lives: 3 };
 
-const { ready, error, trap, backendName, canvasRef, set, recover } = useVaultCanvas(logic, {
-  width: W,
-  height: H,
-  initial: START,
-  backend: "auto",
-  onTrap: (info) =>
-    console.warn(`[ts2vault] trap: ${info.name} (recoverable=${info.recoverable}) — ${info.message}`),
-  onBackendFallback: (info) => console.info(`[ts2vault] renderer: ${info.from} -> ${info.to}`),
+// A ?backend=2d|webgl|webgpu URL param can force one renderer (used by the e2e
+// suite to exercise the 2D fallback); "auto" otherwise.
+const forced =
+  typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("backend") : null;
+
+const { ready, error, trap, backendName, canvasRef, set, recover, getStats } = useVaultCanvas(
+  logic,
+  {
+    width: W,
+    height: H,
+    initial: START,
+    backend: ["2d", "webgl", "webgpu"].includes(forced) ? forced : "auto",
+    onTrap: (info) =>
+      console.warn(
+        `[ts2vault] trap: ${info.name} (recoverable=${info.recoverable}) — ${info.message}`,
+      ),
+    onBackendFallback: (info) => {
+      (window.__ts2vaultFallbacks ||= []).push(info);
+      console.info(`[ts2vault] renderer: ${info.from} -> ${info.to}`);
+    },
+  },
+);
+
+// Expose the selected backend + a stats getter for the e2e suite (mirrors the
+// React demo). Not game state — just which renderer is active and loop health.
+watch(backendName, (b) => {
+  if (b) window.__ts2vaultBackend = b;
+});
+onMounted(() => {
+  window.__ts2vaultStats = getStats;
+});
+onUnmounted(() => {
+  if (window.__ts2vaultStats === getStats) delete window.__ts2vaultStats;
 });
 
 // Real-time input: hold Arrow keys to move, Space (or click) to serve.

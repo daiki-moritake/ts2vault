@@ -51,22 +51,35 @@
     trap = null;
   };
 
+  // A ?backend=2d|webgl|webgpu URL param forces one renderer (used by the e2e
+  // suite to exercise the 2D fallback); "auto" otherwise.
+  const forced =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("backend")
+      : null;
+
   const params = {
     logic,
     width: W,
     height: H,
     initial: START,
-    backend: "auto",
+    backend: ["2d", "webgl", "webgpu"].includes(forced) ? forced : "auto",
     onReady: (h) => {
       handle = h;
       backendName = h.backendName;
       ready = true;
+      // Expose for the e2e suite (mirrors the React/Vue demos).
+      window.__ts2vaultBackend = h.backendName;
+      window.__ts2vaultStats = h.getStats;
     },
     onTrap: (info) => {
       trap = info.name;
       console.warn(`[ts2vault] trap: ${info.name} — ${info.message}`);
     },
-    onBackendFallback: (info) => console.info(`[ts2vault] renderer: ${info.from} -> ${info.to}`),
+    onBackendFallback: (info) => {
+      (window.__ts2vaultFallbacks ||= []).push(info);
+      console.info(`[ts2vault] renderer: ${info.from} -> ${info.to}`);
+    },
   };
 </script>
 
