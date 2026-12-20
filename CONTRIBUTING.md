@@ -1,0 +1,108 @@
+# Contributing to ts2vault
+
+Thanks for your interest. This document covers how to set up, build, test, and
+propose changes. For what the project _is_ and how it is structured, start with
+the [README](README.md) and [docs/architecture.md](docs/architecture.md).
+
+## Prerequisites
+
+- **Node.js ≥ 20** (the workspaces use ES modules and the built-in test runner).
+- **Rust (stable)** with the `wasm32-unknown-unknown` target plus `clippy` and
+  `rustfmt`. The toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml);
+  with `rustup` installed, the target and components install automatically.
+
+This is an npm **workspaces** monorepo; there is no separate bootstrap step
+beyond `npm install` at the root.
+
+```bash
+git clone https://github.com/daiki-moritake/ts2vault.git
+cd ts2vault
+npm install
+```
+
+## Build & test
+
+The VM is a Rust crate compiled to wasm; the compiler/runtime/plugin are JS.
+
+```bash
+npm test            # build the VM wasm, run Rust tests, then all JS suites
+```
+
+Finer-grained:
+
+```bash
+npm run build:vm        # compile the VM to wasm32 (needed before JS suites run)
+npm run test:vm         # Rust unit tests (host target, via --manifest-path)
+npm run test:compiler   # compiler suite
+npm run test:runtime    # runtime suite
+npm run test:plugin     # Vite plugin suite
+npm run test:e2e        # real-browser end-to-end (Playwright; builds the demo)
+npm run demo            # run the Vite + React demo locally
+```
+
+> **Rust test note:** `npm run test:vm` runs the Rust tests on the _host_ target
+> via `--manifest-path`. Running `cargo test` directly inside
+> `crates/ts2vault-vm/` reports "0 tests" because `.cargo/config.toml` defaults
+> the build target to `wasm32`. Always use `npm run test:vm`.
+
+The JS-only suites need the VM wasm to already exist at
+`crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm`
+(run `npm run build:vm` once, or `npm test`, which does it first).
+
+## Lint & format
+
+CI gates on these, so run them before opening a PR:
+
+```bash
+npm run lint        # prettier --check + eslint + rustfmt --check + clippy -D warnings
+npm run format      # auto-fix JS/MJS formatting (prettier --write)
+```
+
+Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
+
+## Making a change
+
+1. **Branch** from `main` (e.g. `feat/…`, `fix/…`, `docs/…`).
+2. Keep the **bytecode VERSION** in mind: adding/removing/reordering VM opcodes,
+   or changing the module wire format, is a version bump and must land in the VM
+   crate **and** the JS compiler together (they are version-locked). Export-only
+   additions to the VM (new wasm exports) do not bump the version.
+3. **Add or update tests** for the behavior you change. The differential fuzzer
+   (`packages/compiler/fuzz/`) compares a reference interpreter against the real
+   VM and runs in CI — if you touch codegen, the assembler, or the VM, make sure
+   it still agrees.
+4. Run `npm test` and `npm run lint` locally until green.
+5. Open a PR against `main`. CI (self-hosted) runs gate / lint / test / fuzz /
+   browser jobs; all must pass before merge.
+
+### Obfuscation changes
+
+Obfuscation passes must be **value-preserving** and **seed-deterministic**. A new
+or changed pass should:
+
+- leave the computed result identical for all inputs (prove it with the
+  differential fuzzer and, where applicable, a byte-identical / net-zero test),
+- stay reproducible for a fixed seed (same source + seeds → same bytes),
+- and keep the module bytes independent of diagnostics (e.g. the source map is
+  never written into the module — see M36).
+
+See [docs/security.md](docs/security.md) for the threat model each layer serves.
+
+## Commit messages
+
+This project uses [Conventional Commits](https://www.conventionalcommits.org/):
+
+```
+feat(runtime): resolve a trap's pc to its .ts2 source position (M36)
+fix(compiler): …
+docs(security): …
+```
+
+Common scopes: `vm`, `compiler`, `runtime`, `plugin` (or `vite`), `perf`, `dx`,
+`docs`. Reference the milestone (e.g. `(M36)`) when the change belongs to one.
+
+## Reporting bugs & security issues
+
+- **Bugs / ideas:** open a GitHub issue (templates provided).
+- **Security vulnerabilities:** do **not** open a public issue — see
+  [SECURITY.md](SECURITY.md).

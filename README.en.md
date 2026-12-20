@@ -1,5 +1,8 @@
 # ts2vault
 
+[![CI](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml/badge.svg)](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A toolchain that seals client-side logic inside an **obfuscated custom-bytecode
 VM (WebAssembly)**, making it hard to reverse-engineer and hard to tamper with.
 
@@ -49,7 +52,7 @@ state slot; `tick()` is one step of execution:
 
 ```ts
 // score.ts2 — an example scoring routine (don't expose it to the client)
-let answer: i32;   // state slot (settable/gettable from outside)
+let answer: i32; // state slot (settable/gettable from outside)
 let guess: i32;
 let score: i32;
 
@@ -74,15 +77,15 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 
 ## Documentation
 
-| Document | Contents |
-| --- | --- |
-| [concepts.en.md](docs/concepts.en.md) | What it solves, general use cases, limits, glossary |
-| [getting-started.en.md](docs/getting-started.en.md) | Install → minimal example → Vite wiring → framework integration |
-| [security.en.md](docs/security.en.md) | Layered obfuscation, tamper detection, key rotation, threat model |
-| [language.en.md](docs/language.en.md) | `.ts2` language reference (source of truth for allowed syntax) |
-| [bytecode.en.md](docs/bytecode.en.md) | Custom bytecode / VM specification |
-| [architecture.en.md](docs/architecture.en.md) | Internal structure (roles, pipeline, boundary) |
-| [ROADMAP.en.md](docs/ROADMAP.en.md) | Implementation history (milestones) |
+| Document                                            | Contents                                                          |
+| --------------------------------------------------- | ----------------------------------------------------------------- |
+| [concepts.en.md](docs/concepts.en.md)               | What it solves, general use cases, limits, glossary               |
+| [getting-started.en.md](docs/getting-started.en.md) | Install → minimal example → Vite wiring → framework integration   |
+| [security.en.md](docs/security.en.md)               | Layered obfuscation, tamper detection, key rotation, threat model |
+| [language.en.md](docs/language.en.md)               | `.ts2` language reference (source of truth for allowed syntax)    |
+| [bytecode.en.md](docs/bytecode.en.md)               | Custom bytecode / VM specification                                |
+| [architecture.en.md](docs/architecture.en.md)       | Internal structure (roles, pipeline, boundary)                    |
+| [ROADMAP.en.md](docs/ROADMAP.en.md)                 | Implementation history (milestones)                               |
 
 Japanese versions are the plain `*.md` files (e.g. [concepts.md](docs/concepts.md)).
 
@@ -100,13 +103,29 @@ docs/                   documentation
 
 ## Status
 
-Production-grade (M1–M35 implemented: VM, layered obfuscation, tamper detection,
+Production-grade (M1–M39 implemented: VM, layered obfuscation, tamper detection,
 key rotation, the `.ts2` language, CI with differential fuzzing, distribution,
-type definitions, DX). See [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+type definitions, DX — M36 resolves a runtime trap to its `.ts2` line/col, M37
+shows a source frame in dev, M38 makes per-tick steps measurable and optimizes
+hot-loop obfuscation cost, M39 adds public-release key hardening). See
+[docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 > Obfuscation raises the cost of static analysis; it does not make it impossible
 > (dynamic tracing is still possible). Threat model: [docs/security.en.md](docs/security.en.md).
+>
+> 🔑 **Set `TS2VAULT_KEY_B` to your own secret before a public release.** The
+> default `keyB` is in the source in the clear — public to anyone once the repo
+> is published — so a production build left at the default has no split-key
+> protection; a production build **fails closed** on the default (M39). On what
+> publishing the source does and does not weaken, see
+> [docs/security.en.md](docs/security.en.md) ("Does publishing the source weaken it?").
+
+## Contributing & security
+
+- Setup, tests, and the PR flow: [CONTRIBUTING.md](CONTRIBUTING.md).
+- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- Report vulnerabilities privately, not as a public issue — [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+[MIT](LICENSE) © daiki-moritake
