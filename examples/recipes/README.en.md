@@ -71,14 +71,18 @@ if (m.get("ok") && m.get("allowed")) unlock();
 
 ### 2. quiz-grading — grading with a hidden answer key
 
-The answer key (the `keyAt` function) and the scoring formula (a streak
+The answer key (a `const KEY` lookup table) and the scoring formula (a streak
 multiplier and a perfect-run speed bonus) are sealed inside the VM. The client
 submits its answers (`answers[0..7]`) and elapsed time, and reads back **only
 the score** — neither the key nor the formula is exposed.
 
-> The language subset has **no array literals**, so the key is a `keyAt(i)`
-> function (a `switch`) rather than `const KEY = [...]`, and `answers` is a
-> fixed-length array the host fills slot by slot (`answers[0]`, `answers[1]`, …).
+> The key is a `const KEY: i32[] = [...]` — **written exactly as in
+> TypeScript**. A `const` array is immutable compile-time data: a constant index
+> folds to its value and a dynamic index lowers to a bounds-checked selection, so
+> no plaintext array sits in memory at rest, yet the source reads like ordinary
+> TS (M42; earlier this had to be a hand-written `keyAt()` switch). `answers` is
+> a mutable fixed-length array the host fills slot by slot (`answers[0]`,
+> `answers[1]`, …).
 
 ### 3. rate-limit — rate limiting / abuse detection (token bucket)
 
@@ -115,7 +119,9 @@ function div(a: i32, b: i32): i32 { return divfp(a, b, FP); }  // (a<<FP) / b
 
 - All of them reduce to integer math (ts2vault's scope — see
   [../../docs/concepts.en.md](../../docs/concepts.en.md)).
-- No array literals, strings, or floats. Represent money as i32 minor units, or
+- `const` array literals (`const K: i32[] = [...]`) are supported — immutable
+  lookup tables. Mutable arrays are still fixed-length declarations only
+  (`let a: i32[N]`). No strings or floats. Represent money as i32 minor units, or
   use fixed-point (the [fixed-point](fixed-point/) recipe) when you need fractions.
 - Obfuscation **raises the cost of analysis; it does not make it impossible.**
   Threat model: [../../docs/security.en.md](../../docs/security.en.md).

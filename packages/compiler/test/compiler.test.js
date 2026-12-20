@@ -2194,3 +2194,68 @@ export function tick(): void {
     assert.ok(e.line >= 1 && e.line <= 6, `line ${e.line} is outside the source`);
   }
 });
+
+// --- M42: const-array literals + porting diagnostics -----------------------
+
+test("M42: a const-array literal compiles and reads (constant and dynamic index)", () => {
+  assert.doesNotThrow(() =>
+    compile(
+      `const K: i32[] = [10, 20, 30];\nlet i: i32;\nlet a: i32;\nlet b: i32;\nexport function tick(): void { a = K[1]; b = K[i]; }`,
+    ),
+  );
+  // A sized type that matches, and const-expression elements.
+  assert.doesNotThrow(() =>
+    compile(
+      `const N: i32 = 7;\nconst K: i32[3] = [N, N * 2, N + 1];\nlet o: i32;\nexport function tick(): void { o = K[2]; }`,
+    ),
+  );
+});
+
+test("M42: a const array consumes no state slots (reads fold / select, no storage)", () => {
+  // The table itself reserves nothing; only the two scalars are slots.
+  const { globals } = compile(
+    `const K: i32[] = [1, 2, 3, 4];\nlet i: i32;\nlet o: i32;\nexport function tick(): void { o = K[i]; }`,
+  );
+  assert.deepEqual(globals, ["i", "o"]);
+});
+
+test("M42: a const array is read-only; a sized type must match the literal length", () => {
+  assert.throws(
+    () => compile(`const K: i32[] = [1, 2, 3];\nexport function tick(): void { K[0] = 9; }`),
+    /const array 'K' is read-only/,
+  );
+  assert.throws(
+    () => compile(`const K: i32[2] = [1, 2, 3];\nexport function tick(): void {}`),
+    /typed i32\[2\] but has 3 element\(s\)/,
+  );
+  // A constant out-of-range index is a compile error.
+  assert.throws(
+    () =>
+      compile(
+        `const K: i32[] = [1, 2, 3];\nlet o: i32;\nexport function tick(): void { o = K[5]; }`,
+      ),
+    /out of bounds/,
+  );
+  // Nested (2-D) const arrays are not supported — a clear message.
+  assert.throws(
+    () => compile(`const K: i32[] = [[1, 2], [3, 4]];\nexport function tick(): void {}`),
+    /must be flat/,
+  );
+});
+
+test("M42: porting diagnostics teach the fix (float/string/boolean/Math.*)", () => {
+  // Each error should point at the i32-world replacement, not just reject.
+  assert.throws(
+    () => compile(`let x: number;\nexport function tick(): void {}`),
+    /no float; use i32 and fixed-point/,
+  );
+  assert.throws(() => compile(`let s: string;\nexport function tick(): void {}`), /no string type/);
+  assert.throws(
+    () => compile(`let b: boolean;\nexport function tick(): void {}`),
+    /no boolean; use i32/,
+  );
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = Math.floor(x); }`),
+    /no Math\.\*/,
+  );
+});

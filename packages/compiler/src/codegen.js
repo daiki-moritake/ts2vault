@@ -42,6 +42,9 @@ export function mayTrapOrEffect(node) {
       if (node[k] && mayTrapOrEffect(node[k])) return true;
     }
   }
+  // seq (M42, dynamic const-array read): writes a temp slot (an effect) and
+  // carries a bounds check that can trap. Always treat as trap/effect.
+  if (node.kind === "seq") return true;
   for (const k of ["expr", "left", "right", "index", "cond", "whenTrue", "whenFalse"]) {
     if (node[k] && mayTrapOrEffect(node[k])) return true;
   }
@@ -100,6 +103,15 @@ export function emitExpr(instrs, node) {
       break;
     case "local-load":
       instrs.push({ op: "LOADL", l: node.slot });
+      break;
+    case "seq":
+      // M42: a store-then-value sequence used by a dynamic const-array read:
+      // evaluate `store.expr`, write it to a temp local (so the index + its
+      // bounds check run exactly once), then evaluate `value` (which reads the
+      // local). Leaves exactly `value` on the stack.
+      emitExpr(instrs, node.store.expr);
+      instrs.push({ op: "STOREL", l: node.store.slot });
+      emitExpr(instrs, node.value);
       break;
     case "call":
       // Push args left-to-right (so arg0 is deepest), then CALL. The assembler

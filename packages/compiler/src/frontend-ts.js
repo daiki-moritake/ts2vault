@@ -185,6 +185,13 @@ class Builder {
     // with `const`, initialized by a constant expression over literals and
     // earlier consts.
     this.consts = new Map();
+    // Module-level constant arrays: name -> { values: i32[], len }. Declared as
+    // `const K: i32[] = [a, b, ...]` (or `const K: i32[N] = [...]`). Immutable,
+    // compile-time data — like a TS `const` lookup table. A read `K[i]` with a
+    // constant index folds to the literal; a dynamic index lowers to a
+    // bounds-checked selection over the values (no runtime slot, no new VM op),
+    // so a const array is free. M42: lets a TS `const [...]` table port as-is.
+    this.constArrays = new Map();
     // Top-level enums: name -> Map(member -> i32). Members fold like consts; an
     // `E.Member` access resolves to its value (no runtime slot, no object).
     this.enums = new Map();
@@ -455,10 +462,7 @@ class Builder {
         throw this.err(decl, "const name must be a plain identifier");
       }
       const name = decl.name.text;
-      if (decl.type && !isI32Type(decl.type)) {
-        throw this.err(decl, `const '${name}' must be typed i32 (or untyped)`);
-      }
-      if (this.consts.has(name)) {
+      if (this.consts.has(name) || this.constArrays.has(name)) {
         throw this.err(decl, `duplicate const '${name}'`);
       }
       if (this.globalIndex.has(name) || this.arrays.has(name)) {
@@ -470,9 +474,70 @@ class Builder {
           `const '${name}' needs a constant initializer, e.g. const ${name}: i32 = 0;`,
         );
       }
+
+      // M42: a constant array table — `const K: i32[] = [1, 2, 3]` or
+      // `const K: i32[3] = [...]`. Immutable compile-time data; see collectArray.
+      if (ts.isArrayLiteralExpression(decl.initializer)) {
+        this.collectConstArray(decl, name);
+        continue;
+      }
+      // A non-array const must be typed i32 (or untyped). (An i32[] type with a
+      // non-array initializer is caught here as a normal type/eval mismatch.)
+      if (decl.type && !isI32Type(decl.type)) {
+        // A declared array type with a non-array-literal initializer: guide the
+        // user to the literal form rather than the generic "must be typed i32".
+        if (ts.isArrayTypeNode(decl.type) || arrayI32(decl.type)) {
+          throw this.err(
+            decl,
+            `const array '${name}' must be initialized with an array literal, e.g. const ${name}: i32[] = [1, 2, 3];`,
+          );
+        }
+        throw this.err(
+          decl,
+          `const '${name}' must be typed i32 (or untyped)${typeHint(decl.type)}`,
+        );
+      }
       const v = this.evalConst(decl.initializer);
       this.consts.set(name, v | 0);
     }
+  }
+
+  // M42: a module-level constant array `const K: i32[] = [1, 2, 3]`. Each
+  // element is a constant expression (literals, enum members, earlier consts,
+  // arithmetic — exactly what evalConst accepts), evaluated to i32 at compile
+  // time. An optional `i32[N]` type is validated against the literal's length.
+  // Nested array literals (2-D) are not supported here — use a flat table.
+  collectConstArray(decl, name) {
+    const elems = decl.initializer.elements;
+    const values = elems.map((e) => {
+      if (ts.isArrayLiteralExpression(e)) {
+        throw this.err(e, `const array '${name}' must be flat (no nested arrays); use a 1-D table`);
+      }
+      return this.evalConst(e) | 0;
+    });
+    // If the type is written as `i32[N]`, N must match the literal's length.
+    if (decl.type) {
+      const arr = arrayI32(decl.type);
+      if (arr) {
+        if (arr.dims.length !== 1) {
+          throw this.err(decl, `const array '${name}' must be 1-D (e.g. i32[${values.length}])`);
+        }
+        const n = arr.dims[0];
+        if (Number.isInteger(n) && n >= 0 && n !== values.length) {
+          throw this.err(
+            decl,
+            `const array '${name}' is typed i32[${n}] but has ${values.length} element(s)`,
+          );
+        }
+      } else if (!ts.isArrayTypeNode(decl.type)) {
+        // e.g. `const K: i32 = [1,2,3]` — scalar type, array initializer.
+        throw this.err(decl, `const array '${name}' must be typed i32[] or i32[N] (or untyped)`);
+      }
+    }
+    if (values.length === 0) {
+      throw this.err(decl, `const array '${name}' must have at least one element`);
+    }
+    this.constArrays.set(name, { values, len: values.length });
   }
 
   // `enum Name { A, B = 5, C }` — an enum-like group of named i32 constants.
@@ -698,7 +763,10 @@ class Builder {
 
       // Scalar: `let hp: i32;`
       if (!decl.type || !isI32Type(decl.type)) {
-        throw this.err(decl, `state '${name}' must be typed as i32 or i32[N]`);
+        throw this.err(
+          decl,
+          `state '${name}' must be typed as i32 or i32[N]${typeHint(decl.type)}`,
+        );
       }
       this.globalIndex.set(name, this.globals.length);
       this.globals.push(name);
@@ -1028,7 +1096,7 @@ class Builder {
         throw this.err(decl, "local name must be a plain identifier");
       }
       if (decl.type && !isI32Type(decl.type)) {
-        throw this.err(decl, "locals must be typed i32 (or untyped)");
+        throw this.err(decl, `locals must be typed i32 (or untyped)${typeHint(decl.type)}`);
       }
       if (!decl.initializer) {
         const kw = isConst ? "const" : "let";
@@ -1489,6 +1557,14 @@ class Builder {
     const name = cur.text;
     const arr = this.arrays.get(name);
     if (!arr) {
+      if (this.constArrays.has(name)) {
+        // Reached only from a store path (reads are handled by constArrayRead):
+        // a const array is immutable.
+        throw this.err(
+          node,
+          `const array '${name}' is read-only; declare a mutable array with 'let ${name}: i32[${this.constArrays.get(name).len}];' to assign to it`,
+        );
+      }
       if (this.globalIndex.has(name) || this.consts.has(name)) {
         throw this.err(node, `'${name}' is not an array`);
       }
@@ -1534,6 +1610,75 @@ class Builder {
       index = index === null ? term : { kind: "binop", op: "ADD", left: index, right: term };
     }
     return { base: arr.base, len: arr.len, index };
+  }
+
+  // M42: lower a read of a const-array element `K[i]`. Returns the value IR, or
+  // null if `node` is not a const-array access (so the caller falls through to
+  // the normal state-array path). A const array is immutable compile-time data
+  // with no runtime slot, so:
+  //   - a constant index folds to the stored literal (bounds-checked here);
+  //   - a dynamic index lowers to a value selection over the stored literals,
+  //     guarded by a bounds check so an out-of-range index traps exactly like a
+  //     real array (bad-global), matching TS/array semantics.
+  constArrayRead(node) {
+    // Peel the access; only `K[i]` (single subscript, name is a const array).
+    if (!ts.isElementAccessExpression(node)) return null;
+    const base = node.expression;
+    if (!ts.isIdentifier(base)) return null; // e.g. K[a][b] — base isn't a name
+    const ca = this.constArrays.get(base.text);
+    if (!ca) return null;
+    if (!node.argumentExpression) throw this.err(node, "missing array index");
+    const idx = this.expr(node.argumentExpression);
+
+    // Constant index: fold to the literal (compile-time bounds check).
+    const k = foldIr(idx);
+    if (k !== undefined) {
+      if (k < 0 || k >= ca.len) {
+        throw this.err(
+          node.argumentExpression,
+          `index into const array '${base.text}' is ${k}, out of bounds (valid range is 0..${ca.len - 1})`,
+        );
+      }
+      return { kind: "num", v: ca.values[k] | 0 };
+    }
+
+    // Dynamic index: bounds-check it (traps out-of-range, yields 0..len-1), then
+    // select the matching value. A single-element table needs no selection.
+    const checked = { kind: "bounds", expr: idx, n: ca.len };
+    if (ca.len === 1) {
+      // bounds yields 0; the value is constant. Evaluate the check for its trap
+      // effect, then DROP it via a `block`-less select: (checked * 0) + v0.
+      return {
+        kind: "binop",
+        op: "ADD",
+        left: { kind: "binop", op: "MUL", left: checked, right: { kind: "num", v: 0 } },
+        right: { kind: "num", v: ca.values[0] | 0 },
+      };
+    }
+    // Build Σ (i == k) * values[k] over the validated index `i`. Exactly one
+    // term is nonzero (i is in 0..len-1), so the sum is values[i]. `i` is read
+    // from a temp slot so the (possibly effectful) index + its bounds check run
+    // exactly once. This mirrors the hand-written `keyAt()` switch, generated.
+    //
+    // A FRESH slot (not the shared indexTempSlot): this value can appear on the
+    // RHS of an element store whose own subscript uses indexTempSlot, so sharing
+    // would corrupt that subscript (the RHS runs between the subscript's store
+    // and its use). A const-array read is rare, so an extra frame slot is fine.
+    const slot = this.allocSlot();
+    // `i` validated into the temp slot, then referenced by each comparison.
+    const iLoad = { kind: "local-load", slot };
+    let sum = null;
+    for (let kk = 0; kk < ca.len; kk++) {
+      const term = {
+        kind: "binop",
+        op: "MUL",
+        left: { kind: "binop", op: "EQ", left: iLoad, right: { kind: "num", v: kk } },
+        right: { kind: "num", v: ca.values[kk] | 0 },
+      };
+      sum = sum === null ? term : { kind: "binop", op: "ADD", left: sum, right: term };
+    }
+    // `seq`: store the validated index to the temp slot, then evaluate `sum`.
+    return { kind: "seq", store: { slot, expr: checked }, value: sum };
   }
 
   ifStmt(node) {
@@ -1641,6 +1786,10 @@ class Builder {
     }
 
     if (ts.isElementAccessExpression(node)) {
+      // M42: a const-array read `K[i]` has no runtime slot — fold a constant
+      // index to its literal, or lower a dynamic index to a value selection.
+      const ca = this.constArrayRead(node);
+      if (ca) return ca;
       const { base, len, index } = this.indexAccess(node);
       return { kind: "index", base, len, index };
     }
@@ -1752,7 +1901,19 @@ class Builder {
 
   call(node, { asStatement = false } = {}) {
     if (!ts.isIdentifier(node.expression)) {
-      throw this.err(node, "only direct function calls are supported (name(args))");
+      // A property call like `Math.floor(x)` / `arr.push(x)`. Point at what the
+      // subset offers instead of a generic "only direct calls". (M42)
+      let hint = "";
+      if (ts.isPropertyAccessExpression(node.expression)) {
+        const obj = node.expression.expression;
+        if (ts.isIdentifier(obj) && obj.text === "Math") {
+          hint =
+            " — .ts2 has no Math.*; use the built-ins min/max/abs/sign/clamp, integer `/` (which truncates), `>> 0` to floor, or mulfp/divfp for fixed-point.";
+        } else {
+          hint = " — .ts2 has no methods; call a top-level function name(args) instead.";
+        }
+      }
+      throw this.err(node, `only direct function calls are supported (name(args))${hint}`);
     }
     const fn = node.expression.text;
 
@@ -1926,6 +2087,35 @@ function isI32Type(typeNode) {
     ts.isIdentifier(typeNode.typeName) &&
     typeNode.typeName.text === "i32"
   );
+}
+
+// M42: a short, actionable hint for a non-i32 type a user wrote while porting
+// TS. `.ts2` is i32-only; the goal is to say WHAT to write instead, not just
+// "no". Returns "" when nothing specific applies (the caller appends it, so an
+// empty string is harmless). Keep each hint to one sentence.
+function typeHint(typeNode) {
+  if (!typeNode) return "";
+  const k = typeNode.kind;
+  // `number` / `float` / `double` — the most common port, and the one with a
+  // real answer: fixed-point.
+  if (
+    k === ts.SyntaxKind.NumberKeyword ||
+    (ts.isTypeReferenceNode(typeNode) &&
+      ts.isIdentifier(typeNode.typeName) &&
+      /^(number|float|double)$/.test(typeNode.typeName.text))
+  ) {
+    return " — .ts2 has no float; use i32 and fixed-point for fractions (store value*256, multiply with mulfp(a,b,8)). See examples/recipes/fixed-point/.";
+  }
+  if (k === ts.SyntaxKind.StringKeyword) {
+    return " — .ts2 has no string type; represent text as i32 codes (char literals like 'A') or an enum.";
+  }
+  if (k === ts.SyntaxKind.BooleanKeyword) {
+    return " — .ts2 has no boolean; use i32 (0 = false, nonzero = true).";
+  }
+  if (k === ts.SyntaxKind.TypeLiteral || k === ts.SyntaxKind.ObjectKeyword) {
+    return " — .ts2 has no objects; use separate i32 state slots, or a fixed-size array.";
+  }
+  return "";
 }
 
 // Walk a TS statement AST and return the first `break` node that targets the
