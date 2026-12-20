@@ -161,6 +161,50 @@ export function classifyTrap(name) {
 }
 
 /**
+ * M37: format a trap into a developer-facing diagnostic, mirroring the M35
+ * compile-error overlay but for a RUNTIME trap. Given the trap name and the
+ * position {@link VaultModule#resolveSrc} resolved for the faulting pc, it
+ * returns a single string:
+ *
+ *   [ts2vault] runtime trap: div-by-zero
+ *     at <file>:5:14
+ *
+ *       5 |   return speed / divisor;
+ *         |                 ^
+ *
+ * The header line (name) is always present. `at <file>:line:col` is added when a
+ * position resolved; `file` is the source path if the caller passes one, else
+ * `<ts2>`. The code frame (source line + caret) is added only when the position
+ * carries `text` — i.e. a DEV build, where the plugin attached the source line;
+ * a production build resolves `{line, col}` with no `text`, so the frame is
+ * omitted and no source is ever shown. Pure; never throws.
+ *
+ * @param {string} name  the trap name (e.g. "div-by-zero")
+ * @param {{ line: number, col: number, text?: string } | null} [pos]
+ *   the resolved source position, or null when nothing mapped
+ * @param {{ file?: string }} [opts]
+ * @returns {string}
+ */
+export function formatTrapFrame(name, pos, opts = {}) {
+  const file = opts.file || "<ts2>";
+  const header = `[ts2vault] runtime trap: ${name}`;
+  if (!pos) return header;
+  const at = `  at ${file}:${pos.line}:${pos.col}`;
+  if (typeof pos.text !== "string") return `${header}\n${at}`;
+  // Code frame: the source line, then a caret under column `col` (1-based).
+  // The gutter width tracks the line-number string so the caret lines up.
+  const num = String(pos.line);
+  const gutter = " ".repeat(num.length);
+  const srcLine = `  ${num} | ${pos.text}`;
+  // Caret column: each char of `pos.text` before the target column is kept as-is
+  // only for width (tabs count as one here — a best-effort pointer). The prefix
+  // is `  <num> | ` then (col-1) spaces.
+  const caretPad = " ".repeat(Math.max(0, pos.col - 1));
+  const caretLine = `  ${gutter} | ${caretPad}^`;
+  return `${header}\n${at}\n\n${srcLine}\n${caretLine}`;
+}
+
+/**
  * Instantiate the VM wasm.
  * @param {BufferSource | Response | Promise<Response>} wasmSource
  *   Either the wasm bytes (ArrayBuffer/Uint8Array) or a fetch Response.
@@ -234,8 +278,13 @@ export class VaultModule {
    * (an "upper bound" search: an instruction's bytes all belong to the span its
    * first byte opened), or null when there is no table, the pc is negative, or
    * it falls before the first entry. Pure — does not touch VM state.
+   *
+   * M37: when the matched entry carries a `text` field (a dev build attaches the
+   * source line; a production build never does), it is included so a caller can
+   * render a code frame. The returned shape is therefore `{ line, col }` in
+   * production and `{ line, col, text }` in dev.
    * @param {number} pc
-   * @returns {{ line: number, col: number } | null}
+   * @returns {{ line: number, col: number, text?: string } | null}
    */
   resolveSrc(pc) {
     const sm = this.#srcMap;
@@ -254,7 +303,11 @@ export class VaultModule {
       }
     }
     if (found < 0) return null;
-    return { line: sm[found].line, col: sm[found].col };
+    const hit = sm[found];
+    const pos = { line: hit.line, col: hit.col };
+    // M37: a dev build attaches the source line; pass it through for framing.
+    if (typeof hit.text === "string") pos.text = hit.text;
+    return pos;
   }
 
   /**

@@ -20,6 +20,20 @@ export interface TrapEvent extends TrapClassification {
   line?: number;
   col?: number;
   src?: { line: number; col: number };
+  /**
+   * M37: a ready-to-print diagnostic — the trap name, an `at file:line:col`
+   * line when a position resolved, and a code frame (source line + caret) when
+   * the dev build attached the source line. Present whenever a position
+   * resolved (i.e. alongside `line`/`col`); absent when nothing mapped. In DEV
+   * the runtime also logs this via `console.error`.
+   */
+  frame?: string;
+  /**
+   * M37: the raw source line of the faulting position. Present only for a DEV
+   * build (the plugin attaches it); absent in production, which ships no source
+   * text.
+   */
+  srcText?: string;
 }
 
 /**

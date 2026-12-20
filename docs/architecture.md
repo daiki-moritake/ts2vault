@@ -152,6 +152,28 @@ Vite プラグインの `load()` は `compile()` を try/catch し、`CompileErr
 飛べる。HMR 中のエラーも同じ経路を通る。非 `CompileError` は位置を捏造せず、メッセージとファイル
 id だけで surface する。正常な `.ts2` の出力は一切変わらない。
 
+## 開発者体験：実行時トラップのソース位置（M36）
+
+コンパイラは **pc→ソース位置表**（`compile().srcMap` の `{pc, line, col}` 配列、1-based・pc 昇順）を
+モジュール本体とは別に返す。`{src}` マーカーを peephole 前に実命令へ畳み込むため、**srcMap の有無で
+モジュールのバイト列は完全に同一**（ソース位置はバイトコードにも wasm にも一切入らない）。VM は
+トラップ時の faulting pc を `j()` でエクスポートし、ランタイムは `VaultModule.create()` に渡された
+srcMap を upper-bound 二分探索して `lastTrapPc`／`lastTrapPos{line,col}`／`lastTrapLine` を立てる。
+React フックは `onTrap`／`getStats().lastTrap` にこの位置（`pc`・`line`・`col`・`src`）を載せるので、
+**どの `.ts2` の行で実行時トラップしたか**がアプリ変更ゼロで分かる（M35 のコンパイル時エラー位置の
+実行時版）。プラグインは srcMap を `?vault` 仮想モジュールの別 export として出力する。
+
+## 開発者体験：トラップのソースフレーム表示（M37）
+
+M36 の行・桁を**開発者が読める形**にする層。Vite プラグインは **dev（`command !== "build"`）のときだけ**
+srcMap の各エントリに該当ソース行のテキスト（`text`）を添付する。**本番ビルドでは一切テキストを
+載せない**ので、M36 の「行＋桁のみ・ソース非送出」決定とバイト不変性は厳守される。ランタイムの
+`formatTrapFrame(name, pos, {file})` は、トラップ名のヘッダ・`at file:line:col`・（`pos.text` がある
+dev 時のみ）**ソース行＋キャレット**のコードフレームを 1 本の文字列に組む純関数。React フックは
+`onTrap`／`getStats().lastTrap` に `frame`（整形済み文字列）と `srcText` を足し、**dev 時は自動で
+`console.error` にフレームを出す**（M35 のコンパイルエラーオーバーレイに対応する実行時体験）。本番では
+`text` が無いため何も出力されず、`frame` はヘッダと `at …` のみ（ソース本文は決して出ない）。
+
 ## リポジトリ構成
 
 ```text

@@ -270,6 +270,16 @@ export default function ts2vault(opts = {}) {
         srcMap,
       } = compiled;
 
+      // M37: in DEV only, attach the source line of each srcMap entry so the
+      // runtime can render a code frame (line text + caret) on a trap, mirroring
+      // the M35 compile-error overlay. This is STRICTLY a dev convenience: in a
+      // production build (`isBuild`) we never emit any source text — the shipped
+      // srcMap stays `{pc, line, col}` exactly as M36 decided, so build bytes and
+      // behavior are unchanged. The attached `text` is the raw .ts2 line (1-based
+      // `line` indexes into the source's physical lines); it is TRIMMED of a
+      // trailing CR so a CRLF source frames cleanly.
+      const outSrcMap = emitSrcMap(srcMap, source, isBuild);
+
       if (rotateSeed) {
         ledger.push({
           source: file,
@@ -321,7 +331,10 @@ export const globalIndex = new Map(${JSON.stringify(indexEntries)});
 // a plain JS array — it is NEVER encrypted into \`module\` and never crosses into
 // wasm. The runtime hooks pass it to VaultModule.create() so a trap's onTrap
 // info carries the faulting source position. Empty when the build disabled it.
-export const srcMap = ${JSON.stringify(srcMap || [])};
+// M37: in DEV (not a production build) each entry also carries \`text\`, the
+// source line, so the runtime can render a code frame; a production build emits
+// line+col only (no source text ever ships).
+export const srcMap = ${JSON.stringify(outSrcMap)};
 // A fetch of the VM wasm the runtime should instantiate. Passing the whole
 // logic object to useVault/useVaultCanvas wires this automatically.
 export const wasm = fetch(${wasmRef});
@@ -375,6 +388,25 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
       });
     },
   };
+}
+
+// M37: produce the srcMap to emit into the virtual module. In a production
+// build the table is passed through verbatim (`{pc, line, col}` only — no source
+// text ever ships). In DEV, each entry is augmented with `text`: the raw .ts2
+// source line it points at, so the runtime can render a code frame (line + caret)
+// on a trap, the way the M35 overlay shows compile errors. `line` is 1-based and
+// indexes into the physical source lines; a trailing CR (CRLF source) is dropped
+// so the frame renders cleanly. A line out of range (defensive) just omits text.
+export function emitSrcMap(srcMap, source, isBuild) {
+  const table = srcMap || [];
+  if (isBuild) return table;
+  const lines = String(source).split("\n");
+  return table.map((e) => {
+    const raw = lines[e.line - 1];
+    if (raw === undefined) return e;
+    const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    return { ...e, text };
+  });
 }
 
 // Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the
