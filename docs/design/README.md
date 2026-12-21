@@ -19,6 +19,7 @@ of the same idea can be answered from here.
 | [mba-hardening.md](mba-hardening.md) / [.en](mba-hardening.en.md) | MBA/命令置換を最新の自動簡約（GAMBA 等）に耐える厚みへ | **実装着手（M44）**: 固定テーブル→検証済み多様プール + 再帰適用。Loki 式の多様化・深化。不透明述語の因数分解化は後段 |
 | [exotic-math-analogies.md](exotic-math-analogies.md) / [.en](exotic-math-analogies.en.md) | 先端数学（逆散乱・リーマン予想）の難読化応用 | 逆散乱=PARTIAL/NO-GO（等価類最大化の言い換え）・RH 定理=NO-GO（カテゴリ錯誤）・i32 数論 crypto=NO-GO・数論オパーク述語=PARTIAL（実装は下行 M44-B） |
 | [numtheory-opaque-predicates.md](numtheory-opaque-predicates.md) / [.en](numtheory-opaque-predicates.en.md) | 数論オパーク述語（M44-B） | **実装済み**。二次剰余の恒等式（平方数 mod 2ᵏ）で不透明述語を多様化。2³² ラップ下で網羅検証。SMT 失速型のコスト増（保証ではない）。exotic-math 評価の PARTIAL レバーを具体化 |
+| [handler-semantic-merging.md](handler-semantic-merging.md) / [.en](handler-semantic-merging.en.md) | ハンドラ意味融合（Loki 核心 2・§5） | **PARTIAL GO**。純粋算術のスーパーオペレータ＋鍵依存出力（§4-5 不透明鍵）は本 VM に載る（既存の `h_mulfp` 複合ハンドラ・M44-H SMT 検証と基盤共有）。副作用/トラップ系の融合は決定性制約で NO-GO。大規模列挙合成は初版 NO-GO。VM 本体・VERSION 7→8 に初めて触るため着手前に合意を要する |
 
 関連: [../security.md](../security.md)（難読化 6 層＝核心）・[../language.md](../language.md)・
 [../ROADMAP.md](../ROADMAP.md)。
