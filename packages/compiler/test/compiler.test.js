@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
 import { xorInPlace, keySchedule } from "../src/crypto.js";
-import { MAGIC, VERSION, OP } from "../src/opcodes.js";
+import { MAGIC, VERSION, OP, NUM_OPS, deriveLayout } from "../src/opcodes.js";
 import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
 import { Assembler, loopBodyMask, dummySnippet, NUM_DUMMY_SNIPPETS } from "../src/assembler.js";
@@ -2718,4 +2718,33 @@ test("M43-B: the compiled fold and runtime unroll agree under the same key", () 
     { hashSeed },
   );
   assert.ok(prog.module.length > 0 && prog.hashSeed === hashSeed >>> 0);
+});
+
+test("M45: the FUSE superoperator opcode is wired into the layout (skeleton)", () => {
+  // Handler semantic merging (Loki core 2) skeleton. The FUSE opcode must exist
+  // on the JS side exactly as the Rust VM expects it, so a module can carry it
+  // and both sides decode it identically. M45 lands only the skeleton — no
+  // compiler emits FUSE yet (the Rust h_fuse is a stub that traps if reached) —
+  // but the opcode's slot, the opcode count, and the wire VERSION must already
+  // be in lockstep with Rust, or a real module would mis-decode every byte after
+  // the first unknown one. This test pins that contract on the JS side; the Rust
+  // `fuse_opcode_skeleton_decodes_but_stub_traps` test pins the VM side.
+  assert.equal(OP.FUSE, 42, "FUSE is the 43rd logical opcode (slot 42)");
+  assert.equal(NUM_OPS, 43, "the opcode count grew by one for FUSE");
+  assert.equal(VERSION, 8, "adding an opcode bumps the wire VERSION 7 -> 8");
+
+  // FUSE has a real, distinct physical byte under the per-build layout for every
+  // seed (the layout is a permutation over NUM_OPS slots, so slot 42 is assigned
+  // a unique byte just like every other opcode).
+  for (const seed of [1, 0x2730d4a7, 0xc0ffee42, 0xffffffff]) {
+    const { phys } = deriveLayout(seed);
+    assert.equal(phys.length, NUM_OPS, `layout covers all ${NUM_OPS} slots`);
+    const fuseByte = phys[OP.FUSE];
+    const seen = new Set(phys);
+    assert.equal(seen.size, NUM_OPS, `seed ${seed}: layout bytes are distinct`);
+    assert.ok(
+      phys.indexOf(fuseByte) === OP.FUSE,
+      `seed ${seed}: FUSE's byte maps back only to slot 42`,
+    );
+  }
 });

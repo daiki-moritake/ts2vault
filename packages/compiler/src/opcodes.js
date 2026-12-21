@@ -65,9 +65,19 @@ export const OP = {
   // slot order).
   MULFP: 40, // [a b s] -> ((a*b) >> (s & 31))            (i64 intermediate)
   DIVFP: 41, // [a b s] -> ((a << (s & 31)) / b)          (i64 intermediate; traps on b==0)
+  // Handler semantic merging (M45, Loki core 2 — see
+  // docs/design/handler-semantic-merging.md). A "superoperator": one opcode that
+  // folds several PURE-arithmetic core semantics and selects the output by an
+  // opaque key, so a static analysis can't read "this instruction is an add" off
+  // a 1:1 opcode tag. M45 lands only the SKELETON — the opcode exists in the
+  // layout/dispatch/wire format and bumps VERSION, but no compiler emits it yet
+  // (the VM's h_fuse is a stub that traps if ever reached). Appended at the end
+  // so every existing opcode keeps its canonical slot index (the layout
+  // permutation depends on slot order).
+  FUSE: 42, // [a b] -> select(key)(a, b)   (pure-arithmetic superoperator; stub in M45)
 };
 
-export const NUM_OPS = 42;
+export const NUM_OPS = 43;
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.
@@ -78,9 +88,9 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-// v7: MULFP/DIVFP fixed-point ops; v6 = OVER/SWAP stack shuffles; v5 = bitwise
-// ops; v4 = call frames; v3 = digest
-export const VERSION = 7;
+// v8: FUSE superoperator skeleton (M45); v7 = MULFP/DIVFP fixed-point ops;
+// v6 = OVER/SWAP stack shuffles; v5 = bitwise ops; v4 = call frames; v3 = digest
+export const VERSION = 8;
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust

@@ -290,6 +290,7 @@ impl Vm {
             h_band, h_bor, h_bxor, h_shl, h_shr, h_ushr,
             h_over, h_swap,
             h_mulfp, h_divfp,
+            h_fuse,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -779,6 +780,22 @@ fn h_divfp(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let r = ((a as i64) << s) / (b as i64);
     vm.push(r as i32)?;
     Ok(Cont::Go)
+}
+
+// Handler semantic merging (M45, Loki core 2) — SKELETON STUB.
+//
+// The Fuse opcode exists in the layout, the dispatch table, and the wire format
+// (VERSION 8), but no compiler emits it yet (the body, the opaque key encoding,
+// and the compiler rewrite pass are later steps; see
+// docs/design/handler-semantic-merging.md §4). So reaching this handler means a
+// module carries a Fuse byte that nothing is supposed to have produced — a
+// corrupt or crafted module. Trap instead of doing anything: this crate is
+// panic=abort, so a stub must never panic (that would be a DoS on untrusted
+// input), and it must stay deterministic for the differential fuzzer. We reuse
+// UnknownOpcode (carrying the Fuse slot) rather than add a Trap variant for a
+// temporary stub; the real body in the next step replaces this wholesale.
+fn h_fuse(_vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    Err(Trap::UnknownOpcode(op::Op::Fuse as u8))
 }
 
 fn h_neg(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
@@ -1586,6 +1603,32 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::UnknownOpcode(unassigned));
+    }
+
+    #[test]
+    fn fuse_opcode_skeleton_decodes_but_stub_traps() {
+        // M45 skeleton: unlike an unassigned byte, Fuse IS a valid opcode — it has
+        // a physical byte, a layout slot, and a dispatch-table handler, so it
+        // decodes cleanly (proving the opcode is wired into the per-build layout
+        // for NUM_OPS = 43 and VERSION = 8). But no compiler emits it yet, so the
+        // stub handler must trap rather than run anything, and must do so WITHOUT
+        // panicking (panic=abort crate) and deterministically (differential
+        // fuzzer). It reports UnknownOpcode carrying the Fuse slot. The real body
+        // replaces this in a later step.
+        let l = OpLayout::derive(TEST_SEED);
+        let fuse_byte = b(&l, Op::Fuse);
+        // It is a real, decodable opcode (not an unassigned byte).
+        assert_eq!(l.decode(fuse_byte), Some(Op::Fuse));
+        let mut code = Vec::new();
+        code.push(fuse_byte);
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(
+            vm.tick().unwrap_err(),
+            Trap::UnknownOpcode(Op::Fuse as u8),
+            "the M45 Fuse stub must trap if reached (no compiler emits it yet)"
+        );
     }
 
     #[test]
