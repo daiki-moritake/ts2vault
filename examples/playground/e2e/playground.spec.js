@@ -84,6 +84,12 @@ test("built-ins and bitwise ops compute correctly (Clamp & bits)", async ({ page
   await page.goto("/");
   await page.getByRole("button", { name: "Clamp & bits" }).click();
   await compileRun(page);
+  // Wait for compile+run to finish before reading state: compileRun only clicks
+  // the button, and compile (fetch+instantiate wasm, then tick) is async, so a
+  // one-shot pgState() can race ahead of it and read stale/zero slots — an
+  // intermittent CI failure. Gate on the "compiled" status first, like the
+  // Calculator test above.
+  await expect(page.locator("#status")).toContainText(/compiled/i);
   const s = await pgState(page);
   // input=130 clamped to [0,100] == 100; abs(0-130)==130.
   expect(s.slots.clamped).toBe(100);

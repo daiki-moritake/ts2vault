@@ -2212,9 +2212,13 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
   // obfuscation layers' per-tick STEP cost. Weaving (M33) and the MBA
   // substitutions (M28/29/32/34) are seeded, so on an unlucky random seed the
   // extra ops in this 2730-iteration loop body can push the tick over
-  // STEP_LIMIT (observed as an intermittent CI failure). Pin the layout seed and
-  // disable weaving so the cap boundary is deterministic and not at the mercy of
-  // obfuscation overhead; the cap semantics under test are unaffected.
+  // STEP_LIMIT (observed as an intermittent CI failure). Pin weave off, the
+  // layout seed, the split depth AND the FLATTEN SEED so the cap boundary is
+  // fully deterministic — the flattener's dispatcher shape varies the per-tick
+  // step count, and with flattenSeed left random an unlucky value (e.g. 42, 777)
+  // overran STEP_LIMIT while most completed, so a random flattenSeed made this
+  // test flaky run-to-run. flattenSeed:7 completes flatten=true at ~500k steps
+  // (~half the 1M budget). The cap semantics under test are unaffected.
   const src = `
     let n: i32;
     export function tick(): void {
@@ -2236,7 +2240,7 @@ test("M20: a tick may emit exactly DRAW_CAP draw words; one more traps draw-over
       assert.equal(m.tick(), "draw-overflow", `one command past the cap traps (${tag})`);
       assert.equal(m.get("n"), 1, `a trapped tick commits nothing (${tag})`);
     },
-    { weave: false, layoutSeed: 0x2730d4a7, splitDepth: 0 },
+    { weave: false, layoutSeed: 0x2730d4a7, splitDepth: 0, flattenSeed: 7 },
   );
   const ref = new Reference(src);
   assert.equal(ref.tick(), "ok", "reference: at the cap");

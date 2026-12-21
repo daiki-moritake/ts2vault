@@ -315,6 +315,13 @@ export class Assembler {
   // boundary where the stack is empty. Net-zero snippets carry no such
   // precondition. (Top-value entanglement is a future candidate, gated on a
   // stack-depth model.)
+  //
+  // M44-F enriched the snippet pool (6 -> NUM_DUMMY_SNIPPETS) with deeper,
+  // more NON-LINEAR net-zero fillers (a^3, a*a-a, a mixed OVER/MUL/BXOR term).
+  // They stay within the same invariant — self-contained, net-zero, trap-free,
+  // never reading below what they push — so the safety argument above is
+  // unchanged; they only widen the filler's fingerprint so a disassembly reads
+  // even less as uniformly live arithmetic.
   #weavePass(instrs) {
     const r = weaveRng(this.layoutSeed);
     // Uniform in [0, 1) from the 32-bit PRNG.
@@ -577,9 +584,12 @@ export function loopBodyMask(instrs) {
 //
 // Every operand is tagged so the weave snippet is self-descriptive to a reader,
 // but NOT noWeave/noSplit/noSubst: we WANT the later passes to transform these.
-function dummySnippet(r) {
+// Exported for direct unit testing (like loopBodyMask): the test asserts every
+// variant is net-zero and trap-free for any below-stack contents.
+export const NUM_DUMMY_SNIPPETS = 10;
+export function dummySnippet(r) {
   const i32 = () => r() | 0;
-  switch (r() % 6) {
+  switch (r() % NUM_DUMMY_SNIPPETS) {
     case 0: // a ; b ; ADD ; DROP
       return [{ op: "PUSHI", i: i32() }, { op: "PUSHI", i: i32() }, { op: "ADD" }, { op: "DROP" }];
     case 1: // a ; DUP ; MUL ; DROP   (a*a)
@@ -603,13 +613,59 @@ function dummySnippet(r) {
         { op: "SUB" },
         { op: "DROP" },
       ];
-    default: // a ; b ; OVER ; BAND ; DROP ; DROP   (OVER then drain both extras)
+    case 5: // a ; b ; OVER ; BAND ; DROP ; DROP   (OVER then drain both extras)
       return [
         { op: "PUSHI", i: i32() },
         { op: "PUSHI", i: i32() },
         { op: "OVER" },
         { op: "BAND" },
         { op: "DROP" },
+        { op: "DROP" },
+      ];
+    // M44-F: deeper / more non-linear net-zero fillers. Each still pushes ONLY
+    // its own values and drains them all, so it is net-zero for any below-stack
+    // contents and touches nothing already on the stack (the M33 invariant). No
+    // DIV/MOD, so trap-free; transient depth stays within a few slots. Verified
+    // exact + stack-neutral in the compiler test. A nonlinear filler (a*a*a,
+    // a*a-a, a mixed OVER/MUL/BXOR term) is harder to tell from live arithmetic
+    // than a lone add/xor, so disassembly reads even less as all-live code.
+    case 6: // a ; a ; a ; MUL ; MUL ; DROP   (a^3)
+      return [
+        { op: "PUSHI", i: r() % 4096 | 0 },
+        { op: "PUSHI", i: r() % 4096 | 0 },
+        { op: "PUSHI", i: r() % 4096 | 0 },
+        { op: "MUL" },
+        { op: "MUL" },
+        { op: "DROP" },
+      ];
+    case 7: // a ; DUP ; DUP ; MUL ; SWAP ; SUB ; DROP   (a*a - a)
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "DUP" },
+        { op: "DUP" },
+        { op: "MUL" },
+        { op: "SWAP" },
+        { op: "SUB" },
+        { op: "DROP" },
+      ];
+    case 8: // a ; b ; c ; OVER ; MUL ; BXOR ; SWAP ; DROP ; DROP   (mixed, drain all)
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "PUSHI", i: i32() },
+        { op: "PUSHI", i: i32() },
+        { op: "OVER" },
+        { op: "MUL" },
+        { op: "BXOR" },
+        { op: "SWAP" },
+        { op: "DROP" },
+        { op: "DROP" },
+      ];
+    default: // a ; NEG ; b ; ADD ; DROP   (two independent literals; net-zero regardless)
+      return [
+        { op: "PUSHI", i: i32() },
+        { op: "NEG" },
+        { op: "PUSHI", i: i32() },
+        { op: "ADD" },
         { op: "DROP" },
       ];
   }
