@@ -946,6 +946,83 @@ test("M44-D: multi-level constant splitting deepens the tree yet stays exact and
   assert.ok(sawDeeperThanTwo, `expected some seeds to recurse past 2 leaves; max was ${deepMax}`);
 });
 
+test("M44-G: bounded translation validation — the full obfuscation pipeline preserves i32 semantics", () => {
+  // §5 (mba-hardening.md): a translation-validation gate in the spirit of Alive2.
+  // The differential fuzzer validates whole PROGRAMS end-to-end against the
+  // reference interpreter; this is the complementary, focused check at the
+  // ASSEMBLER level — it proves the full pass pipeline (M30/M44-D constant
+  // splitting, M28/M29/M32/M34 MBA substitution, M33/M44-F dummy-op weaving,
+  // M27 interning/masking) transforms an arithmetic kernel into bytecode that
+  // computes the SAME i32 value, for every obfuscation knob at its DEFAULT
+  // (all passes on). It is "bounded": a dense but finite grid of inputs crossed
+  // with many layout seeds, not a proof over all 2^96 (a,b,c) — the same
+  // pragmatic stance as mba.js' verifyRewrite and the fuzzer.
+  //
+  // Method: assemble a kernel that leaves its result in g0, decode the OBFUSCATED
+  // module back to a logical stream, run it on the i32 stack evaluator
+  // (evalStream models the VM's wrapping ops + STOREG), and compare to a direct,
+  // obfuscation-free evaluation of the kernel (the oracle). Any pass that ever
+  // changed a value — a bad MBA identity, a non-net-zero snippet, a wrong split —
+  // makes some (seed, input) disagree. The kernel exercises every op the passes
+  // target (ADD/SUB/MUL/BAND/BOR/BXOR) plus a constant (so splitting fires).
+  const K = 0x0badf00d | 0;
+  const kernel = (a, b, c) => [
+    { op: "PUSHI", i: a },
+    { op: "PUSHI", i: b },
+    { op: "ADD" }, // a + b
+    { op: "PUSHI", i: c },
+    { op: "BXOR" }, // (a+b) ^ c
+    { op: "PUSHI", i: c },
+    { op: "PUSHI", i: a },
+    { op: "BAND" }, // c & a
+    { op: "SUB" }, // ((a+b)^c) - (c&a)
+    { op: "PUSHI", i: b },
+    { op: "PUSHI", i: c },
+    { op: "MUL" }, // b * c
+    { op: "ADD" }, // + (b*c)
+    { op: "PUSHI", i: K },
+    { op: "BOR" }, // | K
+    { op: "STOREG", g: 0 },
+    { op: "HALT" },
+  ];
+  // The oracle: the same arithmetic, computed directly with the VM's wrapping
+  // semantics (Math.imul for MUL, | 0 after each step). No obfuscation involved.
+  const oracle = (a, b, c) => {
+    const t = (((a + b) | 0) ^ c) | 0;
+    const u = (t - ((c & a) | 0)) | 0;
+    const v = (u + Math.imul(b, c)) | 0;
+    return v | K | 0;
+  };
+
+  // A dense i32 grid: signed edges crossed with a few representative values.
+  const as = [0, 1, -1, 2, 255, -256, 0x7fffffff, -0x80000000, 0x40000000];
+  const bs = [1, -1, 7, 0x7fffffff, -0x80000000];
+  const cs = [0, -1, 123456, -0x80000000, 0x55555555];
+  let checks = 0;
+  for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
+    for (const a of as) {
+      for (const b of bs) {
+        for (const c of cs) {
+          const asm = new Assembler(1, layoutSeed); // ALL passes at their defaults
+          const mod = asm.assemble(kernel(a, b, c));
+          const { stream, pool } = decodeModule(mod, layoutSeed);
+          const got = evalStream(stream, pool);
+          const want = oracle(a, b, c);
+          assert.equal(
+            got | 0,
+            want | 0,
+            `translation validation failed: seed ${layoutSeed}, (a,b,c)=(${a},${b},${c}) -> got ${got}, want ${want}`,
+          );
+          checks++;
+        }
+      }
+    }
+  }
+  // Sanity: the grid actually ran a meaningful number of (seed, input) pairs.
+  assert.equal(checks, 40 * as.length * bs.length * cs.length);
+  assert.ok(checks >= 5000, `expected a dense bounded grid, only ran ${checks} checks`);
+});
+
 test("assembler: code over the u16 jump-target limit is rejected (not silently truncated)", () => {
   // Jump/const operands are u16, so the whole code region must fit in 65535
   // bytes (assembler.js Pass 1). This is a HARD limit — a real game's logic is

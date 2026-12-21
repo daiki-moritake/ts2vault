@@ -156,6 +156,18 @@ combiner に混ぜる案は §4-3 と同じ VM 制約（ビット NOT 不在・2
 - **形式検証（Alive2 式 translation validation）**は別メモ（検証の格上げ。§4 の i32 等価
   チェッカと SMT 基盤を共有できる）。
 
+  **実装済み（M44-G・境界付き translation validation）.** SMT を導入する前の実用的な第一歩として、
+  **アセンブラのパス・パイプライン全体**（M30/M44-D 定数分割・M28/M29/M32/M34 MBA 置換・M33/M44-F
+  ダミー織り込み・M27 interning/masking）が i32 意味を保つことを**境界付きで検証するゲート**を
+  コンパイラテストに追加（`M44-G`）。方式: 対象 op（ADD/SUB/MUL/BAND/BOR/BXOR）＋定数を含む算術
+  カーネルを**全パス既定 ON** で assemble → `decodeModule` で難読化後ストリームへ復号 → `evalStream`
+  （VM の wrap 意味＋STOREG をモデル）で実行し、難読化なしの直接評価（oracle）と突き合わせる。
+  入力は符号エッジ×代表値の密グリッド（a,b,c）× 多数 layout seed = 数千 (seed,input) 対。差分ファザー
+  が「プログラム全体 vs 参照インタプリタ」を見るのに対し、これは**アセンブラ層の単体的な等価検証**で
+  相補的。悪い MBA 恒等式・非 net-zero スニペット・誤った分割はどれかの (seed,input) で食い違う。
+  「境界付き」= 全 2⁹⁶ の証明ではなく有限グリッド（mba.js `verifyRewrite`・ファザーと同じ現実的方針）。
+  将来の SMT 化（§4 の i32 等価チェッカと基盤共有）はこの上に積める。
+
 ---
 
 ## 6. 実装順（優先度・リスク順）
