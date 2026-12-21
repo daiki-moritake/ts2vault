@@ -1023,6 +1023,76 @@ test("M44-G: bounded translation validation — the full obfuscation pipeline pr
   assert.ok(checks >= 5000, `expected a dense bounded grid, only ran ${checks} checks`);
 });
 
+test("M45-B: FUSE folds the pure-arithmetic pool and emits select(k)(a,b)", () => {
+  // Handler semantic merging (Loki core 2) body. No compiler emits FUSE yet
+  // (that is the later assembler-pass step), so — like the M44-G gate — we hand
+  // a FUSE kernel to the assembler directly, decode the obfuscated module back
+  // to a stream, run it on evalStream (whose FUSE case mirrors the VM's h_fuse),
+  // and compare to a direct oracle. This pins that the VM body, the evalStream
+  // mirror, and the shared pool order (0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR)
+  // all agree, for every selected semantic, over a signed-edge i32 grid × seeds.
+  //
+  // Kernel: [PUSHI a, PUSHI b, PUSHI k, FUSE, STOREG g0, HALT]. The key k is
+  // popped from the stack (not a bytecode operand) — the shape a later step uses
+  // to make k the result of an opaque predicate.
+  const POOL_OPS = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR"];
+  const sel = (k) => ((k % 6) + 6) % 6;
+  const base = (name, a, b) => {
+    switch (name) {
+      case "ADD":
+        return (a + b) | 0;
+      case "SUB":
+        return (a - b) | 0;
+      case "MUL":
+        return Math.imul(a, b);
+      case "BAND":
+        return (a & b) | 0;
+      case "BOR":
+        return a | b | 0;
+      case "BXOR":
+        return (a ^ b) | 0;
+    }
+  };
+  const kernel = (a, b, k) => [
+    { op: "PUSHI", i: a, noSplit: true },
+    { op: "PUSHI", i: b, noSplit: true },
+    { op: "PUSHI", i: k, noSplit: true },
+    { op: "FUSE" },
+    { op: "STOREG", g: 0 },
+    { op: "HALT" },
+  ];
+
+  const as = [0, 1, -1, 2, 255, -256, 0x7fffffff, -0x80000000, 0x40000000, 7, -7];
+  const bs = [1, -1, 7, 0x7fffffff, -0x80000000, 123456];
+  // keys spanning every residue class + negatives + signed edges
+  const ks = [0, 1, 2, 3, 4, 5, 6, 11, -1, -6, -7, 0x7fffffff, -0x80000000];
+  const covered = new Set();
+  let checks = 0;
+  for (let layoutSeed = 1; layoutSeed <= 8; layoutSeed++) {
+    for (const a of as) {
+      for (const b of bs) {
+        for (const k of ks) {
+          const asm = new Assembler(1, layoutSeed);
+          const mod = asm.assemble(kernel(a, b, k));
+          const { stream, pool } = decodeModule(mod, layoutSeed);
+          const got = evalStream(stream, pool);
+          const want = base(POOL_OPS[sel(k)], a, b);
+          assert.equal(
+            got | 0,
+            want | 0,
+            `FUSE seed ${layoutSeed} (a,b,k)=(${a},${b},${k}) idx ${sel(k)} -> got ${got}, want ${want}`,
+          );
+          covered.add(sel(k));
+          checks++;
+        }
+      }
+    }
+  }
+  // Every pool entry must have been selected (the keys span all 6 residues).
+  assert.equal(covered.size, 6, `all 6 FUSE pool semantics must be exercised, got ${covered.size}`);
+  assert.ok(checks >= 5000, `expected a dense FUSE grid, only ran ${checks} checks`);
+});
+
 test("assembler: code over the u16 jump-target limit is rejected (not silently truncated)", () => {
   // Jump/const operands are u16, so the whole code region must fit in 65535
   // bytes (assembler.js Pass 1). This is a HARD limit — a real game's logic is
