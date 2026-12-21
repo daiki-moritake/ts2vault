@@ -79,10 +79,21 @@ pub enum Op {
     // Appended at the end so every existing opcode keeps its canonical slot.
     MulFP, // [.. a b s] -> ((a*b) >> (s & 31))      (i64 intermediate)
     DivFP, // [.. a b s] -> ((a << (s & 31)) / b)    (i64 intermediate; traps on b==0)
+    // Handler semantic merging (M45, Loki core 2 — see
+    // docs/design/handler-semantic-merging.md). A "superoperator": one opcode
+    // that folds several PURE-arithmetic core semantics and selects the output
+    // by an opaque key, so a static analysis can't read "this instruction is an
+    // add" off a 1:1 opcode tag. M45 lands only the SKELETON — the opcode exists
+    // in the layout/dispatch/wire format and bumps VERSION, but no compiler emits
+    // it yet, so `h_fuse` is a stub that traps if ever reached. The body + key
+    // encoding + compiler pass come in later steps. Appended at the end so every
+    // existing opcode keeps its canonical slot index (the layout permutation
+    // depends on slot order).
+    Fuse, // [.. a b] -> select(key)(a, b)   (pure-arithmetic superoperator; stub in M45)
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 42;
+pub const NUM_OPS: usize = 43;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 // rustfmt::skip keeps this as a hand-aligned table (opcodes grouped by role,
@@ -99,13 +110,14 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::BAnd, Op::BOr, Op::BXor, Op::Shl, Op::Shr, Op::UShr,
     Op::Over, Op::Swap,
     Op::MulFP, Op::DivFP,
+    Op::Fuse,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-// v7: MulFP/DivFP fixed-point ops; v6 = OVER/SWAP stack shuffles; v5 = bitwise
-// ops; v4 = call frames; v3 = digest
-pub const VERSION: u16 = 7;
+// v8: Fuse superoperator skeleton (M45); v7 = MulFP/DivFP fixed-point ops;
+// v6 = OVER/SWAP stack shuffles; v5 = bitwise ops; v4 = call frames; v3 = digest
+pub const VERSION: u16 = 8;
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS
