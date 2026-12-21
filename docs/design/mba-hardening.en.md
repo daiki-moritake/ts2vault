@@ -191,6 +191,23 @@ inexpressible), so for now the variants stay `BXOR`/`ADD`/`SUB`.
 - **Formal verification (Alive2-style translation validation)** is a separate note (an
   upgrade of verification; it can share the i32 equivalence checker and SMT base from §4).
 
+  **Implemented (M44-G, bounded translation validation).** A pragmatic first step
+  before bringing in an SMT solver: a compiler-test gate (`M44-G`) that checks the
+  WHOLE assembler pass pipeline (M30/M44-D constant splitting, M28/M29/M32/M34 MBA
+  substitution, M33/M44-F dummy-op weaving, M27 interning/masking) preserves i32
+  semantics. Method: assemble an arithmetic kernel (covering ADD/SUB/MUL/BAND/BOR/
+  BXOR + a constant, so splitting fires) with ALL passes at their defaults, decode
+  the obfuscated module back to a stream with `decodeModule`, run it on `evalStream`
+  (which models the VM's wrapping ops + STOREG), and compare to a direct,
+  obfuscation-free evaluation (the oracle). Inputs are a dense grid of signed
+  edges × representative values (a,b,c) crossed with many layout seeds = thousands
+  of (seed, input) pairs. Where the differential fuzzer validates whole PROGRAMS
+  against the reference interpreter, this is the complementary, focused check at
+  the ASSEMBLER level: a bad MBA identity, a non-net-zero snippet, or a wrong split
+  disagrees on some (seed, input). "Bounded" = a finite grid, not a proof over all
+  2^96 (a,b,c) — the same pragmatic stance as mba.js' verifyRewrite and the fuzzer.
+  A future SMT upgrade (sharing §4's i32 equivalence checker) can build on this.
+
 ---
 
 ## 6. Implementation order (priority / risk)
