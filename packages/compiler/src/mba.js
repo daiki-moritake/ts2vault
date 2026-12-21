@@ -227,3 +227,180 @@ export function verifyPool(pool = POOL) {
   }
   return { ok: failures.length === 0, failures };
 }
+
+// --- M44-H: SMT (Z3) proof of pool equivalence over ALL 2^32 inputs ----------
+//
+// verifyRewrite/verifyPool above are a GATE on every build's trust in the pool,
+// but they are *bounded*: 61 sample values crossed per operand, dense enough to
+// catch the wrapping/sign bugs that bit the hand-written identities, yet still a
+// finite grid — exactly the "pragmatic stance" §5 of mba-hardening.md calls out.
+// This section lifts the weakest word in that sentence, "finite", to a PROOF:
+// each rewrite is encoded as a 32-bit-bitvector function of its operands and a
+// solver is asked whether it can ever DIFFER from the base op. `unsat` means no
+// such input exists anywhere in 2^32 (or 2^64 for a binary op) — a real proof of
+// equivalence, Alive2-style, not a sample.
+//
+// The encoder is the symbolic mirror of evalOps: BitVec add/sub/mul/neg/and/or/
+// xor map 1:1 onto the VM's wrapping i32 ops (two's-complement wrap is the native
+// bitvector semantics, and bvmul is exactly Math.imul). DIV/MOD are deliberately
+// OUT OF SCOPE for the proof: their value depends on the b==0 trap and the
+// INT_MIN/-1 wrap, which are control-flow / special-case facts rather than a pure
+// bitvector identity, so modeling them faithfully would add more surface than it
+// proves. Those rewrites stay covered by verifyRewrite's sample (which DOES model
+// the trap and the wrap), and proveRewrite reports them as `skipped`, never as a
+// silent pass. So the two gates are complementary: SMT proves the algebraic core
+// (ADD/SUB/MUL/BAND/BOR/BXOR/NEG) for all inputs; the sample guards the trapping
+// ops. Neither is weaker where it applies.
+//
+// Z3 is INJECTED, not imported: `mba.js` ships in the compiler and must not carry
+// a solver dependency, so the Z3 Context (from the `z3-solver` devDependency) is
+// passed in by the test. These functions are pure given that Context.
+
+// Which base ops the SMT encoder can model as a pure bitvector identity. DIV/MOD
+// are excluded on purpose (trap + INT_MIN/-1 wrap); see the block comment.
+const SMT_MODELABLE = new Set(["ADD", "SUB", "MUL", "NEG", "BAND", "BOR", "BXOR"]);
+
+// Symbolic evaluator: run an op sequence over a stack of Z3 BitVec(32) terms,
+// the exact mirror of evalOps but symbolic. `Z3` is a Context's API object
+// (needs nothing beyond the BitVec ops used here). Throws on an op outside
+// SMT_MODELABLE so the caller can classify the rewrite as skipped rather than
+// emit an unsound model. Stack-underflow throws too (an operand that isn't there).
+export function symEvalOps(ops, stack) {
+  const st = stack.slice();
+  const need = (n) => {
+    if (st.length < n) throw new Error(`mba symEvalOps: stack underflow for '${ops}'`);
+  };
+  for (const op of ops) {
+    switch (op) {
+      case "ADD": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a.add(b));
+        break;
+      }
+      case "SUB": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a.sub(b));
+        break;
+      }
+      case "MUL": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a.mul(b)); // bvmul == Math.imul (low 32 bits, two's complement)
+        break;
+      }
+      case "NEG": {
+        need(1);
+        st.push(st.pop().neg());
+        break;
+      }
+      case "BAND": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a.and(b));
+        break;
+      }
+      case "BOR": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a.or(b));
+        break;
+      }
+      case "BXOR": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a.xor(b));
+        break;
+      }
+      case "DUP":
+        need(1);
+        st.push(st[st.length - 1]);
+        break;
+      case "DROP":
+        need(1);
+        st.pop();
+        break;
+      case "OVER":
+        need(2);
+        st.push(st[st.length - 2]);
+        break;
+      case "SWAP": {
+        need(2);
+        const n = st.length;
+        const t = st[n - 1];
+        st[n - 1] = st[n - 2];
+        st[n - 2] = t;
+        break;
+      }
+      default:
+        // DIV/MOD and anything else: not a pure bitvector identity here.
+        throw new Error(`mba symEvalOps: op '${op}' is not SMT-modelable`);
+    }
+  }
+  return st;
+}
+
+// Prove ONE rewrite equivalent to `baseOp` over all 32-bit inputs, or report why
+// it cannot be (skipped) or is not (a concrete counterexample). `Z3` is a Context
+// API object exposing `BitVec` and `Solver` (from `z3-solver`). Returns one of:
+//   { status: "proven" }
+//   { status: "skipped", reason }          // DIV/MOD or an op outside the model
+//   { status: "counterexample", model }    // the base op and rewrite disagree
+//   { status: "unknown" }                  // solver returned 'unknown' (shouldn't)
+export async function proveRewrite(baseOp, ops, Z3) {
+  if (!SMT_MODELABLE.has(baseOp)) {
+    return { status: "skipped", reason: `base op '${baseOp}' is not SMT-modelable (trap/wrap)` };
+  }
+  const { BitVec, Solver } = Z3;
+  const arity = ARITY[baseOp];
+  const a = BitVec.const("a", 32);
+  const b = BitVec.const("b", 32);
+  const operands = arity === 1 ? [a] : [a, b];
+  let want, got;
+  try {
+    want = symEvalOps([baseOp], operands.slice());
+    got = symEvalOps(ops, operands.slice());
+  } catch (e) {
+    return { status: "skipped", reason: e.message };
+  }
+  // stack-neutral: exactly one result, like verifyRewrite.
+  if (got.length !== 1 || want.length !== 1) {
+    return { status: "counterexample", model: `not stack-neutral (|got|=${got.length})` };
+  }
+  const solver = new Solver();
+  solver.add(got[0].neq(want[0])); // seek an input where rewrite != base op
+  const res = await solver.check();
+  if (res === "unsat") return { status: "proven" };
+  if (res === "sat") {
+    const m = solver.model();
+    const detail = arity === 1 ? `a=${m.eval(a)}` : `a=${m.eval(a)}, b=${m.eval(b)}`;
+    return { status: "counterexample", model: detail };
+  }
+  return { status: "unknown" };
+}
+
+// Prove the WHOLE pool. Returns { ok, proven, skipped, failures } where failures
+// lists any rewrite the solver found a counterexample for (ok iff none). Skipped
+// (DIV/MOD) are counted but are not failures — they are covered by verifyPool.
+export async function provePool(Z3, pool = POOL) {
+  let proven = 0,
+    skipped = 0;
+  const failures = [];
+  for (const [op, rewrites] of Object.entries(pool)) {
+    for (let index = 0; index < rewrites.length; index++) {
+      const ops = rewrites[index];
+      const r = await proveRewrite(op, ops, Z3);
+      if (r.status === "proven") proven++;
+      else if (r.status === "skipped") skipped++;
+      else failures.push({ op, index, ops, status: r.status, model: r.model });
+    }
+  }
+  return { ok: failures.length === 0, proven, skipped, failures };
+}

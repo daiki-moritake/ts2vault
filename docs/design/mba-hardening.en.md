@@ -208,6 +208,29 @@ inexpressible), so for now the variants stay `BXOR`/`ADD`/`SUB`.
   2^96 (a,b,c) — the same pragmatic stance as mba.js' verifyRewrite and the fuzzer.
   A future SMT upgrade (sharing §4's i32 equivalence checker) can build on this.
 
+  **Implemented (M44-H, SMT proof of the MBA pool over all i32).** This lifts the
+  weakest word above — "finite" — to a real PROOF for the MBA substitution layer.
+  mba.js gains a symbolic evaluator `symEvalOps` (the symbolic mirror of evalOps:
+  BitVec add/sub/mul/neg/and/or/xor map 1:1 onto the VM's wrapping i32 ops, since
+  two's-complement wrap is the native bitvector semantics and `bvmul` is exactly
+  `Math.imul`), plus `proveRewrite` (one rewrite vs its base op) and `provePool`
+  (the whole pool). Method, Alive2-style: ask the solver whether any a,b make the
+  rewrite DIFFER from the base op; `unsat` (no counterexample) means equivalent
+  across all 2^32 (or 2^64 for a binary op) — a genuine proof, not a sample. Z3 is
+  injected as the `z3-solver` devDependency (a wasm build of Z3) and used only in
+  the test; the shipped mba.js never imports a solver (the functions take a Context
+  as an argument and are pure given it). The compiler test `mba.smt.test.js`
+  (`M44-H`) asserts that every algebraic rewrite (ADD/SUB/MUL/BAND/BOR/BXOR/NEG) is
+  proven and that a DELIBERATELY WRONG rewrite is caught as a counterexample (the
+  gate's own soundness). DIV/MOD are OUT OF SCOPE for the proof — the b==0 trap and
+  the INT_MIN/-1 wrap are control-flow / special-case facts, not a pure bitvector
+  identity — and are reported `skipped`, staying covered by verifyRewrite's sample
+  (which does model the trap and the wrap). So the two gates are complementary and
+  neither is weaker where it applies: SMT proves the algebraic core for all inputs;
+  the sample guards the trapping ops. Cost: the full proof + soundness + guard
+  checks run in ~0.3 s (Z3 wasm init included) inside the default `node --test`.
+  The VM, the opcodes, and VERSION are unchanged (a verification-only addition).
+
 ---
 
 ## 6. Implementation order (priority / risk)

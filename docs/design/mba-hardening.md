@@ -168,6 +168,22 @@ combiner に混ぜる案は §4-3 と同じ VM 制約（ビット NOT 不在・2
   「境界付き」= 全 2⁹⁶ の証明ではなく有限グリッド（mba.js `verifyRewrite`・ファザーと同じ現実的方針）。
   将来の SMT 化（§4 の i32 等価チェッカと基盤共有）はこの上に積める。
 
+  **実装済み（M44-H・SMT による MBA プールの全 i32 証明）.** 上記の「境界付き」の最も弱い語＝
+  「有限」を、MBA 置換層について**本物の証明**へ格上げした。mba.js に記号評価器 `symEvalOps`
+  （`evalOps` の記号版：BitVec の add/sub/mul/neg/and/or/xor が VM の wrap i32 op に 1:1 対応、
+  2 の補数 wrap は BitVec の native 意味、`bvmul` は `Math.imul` と厳密一致）と、1 書き換えを
+  全入力で base op と突き合わせる `proveRewrite`・プール全体の `provePool` を追加。手法は Alive2 式＝
+  「書き換えと base op が**異なる** a,b が存在するか」を Z3 に問い、`unsat`（反例なし）なら全 2³²
+  （2 項なら 2⁶⁴）で等価＝証明成立。Z3 は `z3-solver`（Z3 の wasm ビルド）を**テスト専用の
+  devDependency** として注入し、shipped な mba.js はソルバに依存しない（Context を引数で受ける純関数）。
+  コンパイラテスト `mba.smt.test.js`（`M44-H`）が、代数系の全書き換え（ADD/SUB/MUL/BAND/BOR/BXOR/NEG）
+  が証明されること・**意図的に壊した書き換えが反例として検出されること**（ゲート自体の健全性）を assert。
+  DIV/MOD は b==0 トラップと INT_MIN/-1 wrap が純粋な bitvector 恒等式でない（制御フロー/特殊ケース）ため
+  **証明対象外**とし、`skipped` と明示報告して従来どおり `verifyRewrite` の有限サンプル（トラップと wrap を
+  モデルする）で担保する。よって二つのゲートは相補的で、適用範囲のどこでも弱くならない：SMT が代数コアを
+  全入力で証明し、サンプルがトラップ系を守る。計測: 証明全体＋健全性＋境界ガードで ~0.3 秒（Z3 wasm 初期化
+  込み、既定の `node --test` に同居）。VM・opcode・VERSION は不変（検証のみの追加）。
+
 ---
 
 ## 6. 実装順（優先度・リスク順）

@@ -39,6 +39,9 @@
   "dependencies": {
     "typescript": "^5.9.3"
   },
+  "devDependencies": {
+    "z3-solver": "^4.16.0"
+  },
   "engines": {
     "node": ">=20"
   },
