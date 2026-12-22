@@ -67,13 +67,25 @@ export class Assembler {
   constructor(
     numGlobals,
     layoutSeed,
-    { weave = true, weaveRate = DEFAULT_WEAVE_RATE, splitDepth = DEFAULT_SPLIT_DEPTH } = {},
+    {
+      weave = true,
+      weaveRate = DEFAULT_WEAVE_RATE,
+      splitDepth = DEFAULT_SPLIT_DEPTH,
+      fuse = false,
+    } = {},
   ) {
     this.numGlobals = numGlobals >>> 0;
     this.layoutSeed = layoutSeed >>> 0;
     this.layout = deriveLayout(this.layoutSeed);
     this.consts = []; // interned i32 values
     this.weaveEnabled = weave !== false;
+    // M45-C: handler-merging emit pass (Loki core 2). DEFAULT OFF while the
+    // superoperator bakes — same default-then-pin rollout M44-D used for
+    // splitDepth. When on, #fusePass rewrites each pure-arithmetic binary op
+    // (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) into an opaque-keyed FUSE so a static
+    // 1:1 opcode→semantics read no longer holds (docs/design/
+    // handler-semantic-merging.md). See #fusePass for the rate rationale.
+    this.fuseEnabled = fuse === true;
     if (!(weaveRate > 0 && weaveRate < 1)) {
       throw new Error(`weaveRate must be in (0, 1), got ${weaveRate}`);
     }
@@ -113,14 +125,24 @@ export class Assembler {
     // Obfuscation passes run in a fixed order; each is value-/stack-preserving
     // and threads the instruction list. Their full rationale lives on the method
     // definitions below.
+    //   Pass -4  handler-merging FUSE emit (M45-C)      — #fusePass (opt-in)
     //   Pass -3  dummy-op weaving (M33)                 — #weavePass
     //   Pass -2  constant arithmetic-splitting (M30)    — #splitConstPass
     //   Pass -1  instruction substitution / MBA         — #substPass
     //            (M28 add/sub, M29 xor, M32 mul, M34 div/mod)
-    // Order matters: weaving runs first so its filler flows through the split
-    // and substitution passes like real code; splitting runs before substitution
-    // so the combining op it emits is itself substituted. Interning (Pass 0)
-    // then rewrites every surviving PUSHI into a masked PUSHC.
+    // Order matters: FUSE emission runs FIRST so the opaque-key arithmetic it
+    // injects (PUSHI/DUP/MUL/BAND/SWAP/ADD) then flows through weaving, splitting
+    // and substitution like real code — the key computation is itself split and
+    // MBA-rewritten, so it does not read as a fixed "key = quadratic-residue"
+    // template. The FUSE op and the key instructions it emits are marked
+    // noSubst (substitution has no FUSE/key-specific rewrite and must not fold the
+    // stack shape the opaque key depends on), but they are NOT noSplit/noWeave, so
+    // the earlier-numbered passes still obfuscate their constants and surroundings.
+    // Then: weaving so its filler flows through split/subst like real code;
+    // splitting before substitution so the combining op it emits is itself
+    // substituted. Interning (Pass 0) then rewrites every surviving PUSHI into a
+    // masked PUSHC.
+    if (this.fuseEnabled) instrs = this.#fusePass(instrs);
     if (this.weaveEnabled) instrs = this.#weavePass(instrs);
     instrs = this.#splitConstPass(instrs);
     instrs = this.#substPass(instrs);
@@ -476,6 +498,99 @@ export class Assembler {
     for (const op of seq) expanded.push(...this.#substOne({ op }, r, depth - 1));
     return expanded;
   }
+
+  // M45-C: handler-merging emit pass (Loki core 2 — docs/design/
+  // handler-semantic-merging.md). Rewrite each PURE-arithmetic binary op into an
+  // opaque-keyed FUSE superoperator. Where `op` is one of ADD/SUB/MUL/BAND/BOR/
+  // BXOR/SHL/SHR, with probability 1/2 (per op, like #substPass) emit
+  //   [ opaque-key(idx) ... , FUSE ]
+  // which leaves the op's two operands on the stack, pushes a key k with
+  // k & 7 == idx, and lets the VM's h_fuse compute the whole 8-entry pool and
+  // select pool[idx] == the original op's result. The point is that a static
+  // read no longer sees "this instruction is an ADD": every FUSE is the same
+  // opcode and the selector is an arithmetic value, not a tag. The VM computes
+  // ALL eight semantics (Loki raising semantic depth against program synthesis).
+  //
+  // Only POOL-equivalent pure ops qualify. DIV/MOD/MULFP/DIVFP are NOT in the
+  // FUSE pool (they trap or are composite) and never fold here, matching the §3
+  // NO-GO: trapping/side-effecting ops stay their own opcodes.
+  #fusePass(instrs) {
+    const r = fuseRng(this.layoutSeed);
+    const out = [];
+    for (const ins of instrs) out.push(...this.#fuseOne(ins, r));
+    return out;
+  }
+
+  // Pool index of an op within h_fuse's fixed order, or undefined if the op is
+  // not a FUSE-poolable pure binary op. MUST match the Rust h_fuse / decode.js
+  // evalStream / mba.js evalOps pool order exactly.
+  static #FUSE_IDX = {
+    ADD: 0,
+    SUB: 1,
+    MUL: 2,
+    BAND: 3,
+    BOR: 4,
+    BXOR: 5,
+    SHL: 6,
+    SHR: 7,
+  };
+
+  // Expand one instruction. A poolable pure binary op becomes an opaque-keyed
+  // FUSE with probability 1/2; everything else (and `noFuse`-marked ops, and ops
+  // carrying an operand we must preserve) passes through unchanged. The emitted
+  // FUSE and key ops are marked `noSubst` so #substPass neither rewrites FUSE
+  // (it has no pool entry anyway) nor reshapes the key arithmetic the selector
+  // depends on; they are left open to #splitConstPass and #weavePass.
+  #fuseOne(ins, r) {
+    const idx = Assembler.#FUSE_IDX[ins.op];
+    // Only a bare pure binary op qualifies: no operand, not opted out, coin says yes.
+    if (idx === undefined || ins.noFuse || (r() & 1) !== 0) return [ins];
+    const key = this.#opaqueKeyInstrs(idx, r);
+    // Preserve the source position of the op being replaced so the M36 source
+    // map still attributes these bytes to the original statement.
+    const src = ins.src;
+    const fuse = { op: "FUSE", noSubst: true, src };
+    return src === undefined ? [...key, fuse] : key.map((k) => ({ ...k, src })).concat(fuse);
+  }
+
+  // Build the opaque key: a run of instructions that, given the operand stack
+  // [.. a b], pushes exactly one value k with (k & 7) === idx, leaving a and b
+  // untouched. The key uses a quadratic-residue identity, not a constant: with a
+  // build-time seed s, let r = (s*s) & 7. The only squares mod 8 are {0,1,4}, and
+  // for each of those 2*r*r + 6*r ≡ 0 (mod 8), so k = 2*r*r + 6*r + idx always
+  // has k & 7 == idx — yet the low three bits depend on s through a genuine
+  // squares-mod-8 computation, not a term that is self-evidently a multiple of 8.
+  // (A mod-6 attempt only yields 6*s*s + idx, whose idx is exposed because 6*s*s
+  // is trivially 0 mod 6; mod 8 = 2^3 is what makes the residue load-bearing.)
+  // Emitted as PUSHI immediates so #splitConstPass/#substPass obfuscate them like
+  // real constants; each is noSubst (see #fuseOne) but still split/woven.
+  #opaqueKeyInstrs(idx, r) {
+    // A fresh per-call odd seed from the fuse stream. Value is irrelevant to the
+    // result (any s gives k & 7 == idx); varying it per site keeps the key bytes
+    // from being identical across FUSE sites in the same module.
+    const s = r() | 1 | 0;
+    const P = (i) => ({ op: "PUSHI", i: i | 0, noSubst: true });
+    const O = (op) => ({ op, noSubst: true });
+    // [.. a b] -> compute r=(s*s)&7, then 2*r*r + 6*r + idx; net push of ONE value.
+    return [
+      P(s), // [a b s]
+      O("DUP"), // [a b s s]
+      O("MUL"), // [a b s*s]
+      P(7), // [a b s*s 7]
+      O("BAND"), // [a b r]          r=(s*s)&7
+      O("DUP"), // [a b r r]
+      O("DUP"), // [a b r r r]
+      O("MUL"), // [a b r r*r]
+      P(2), // [a b r r*r 2]
+      O("MUL"), // [a b r 2*r*r]
+      O("SWAP"), // [a b 2*r*r r]
+      P(6), // [a b 2*r*r r 6]
+      O("MUL"), // [a b 2*r*r 6*r]
+      O("ADD"), // [a b 2*r*r+6*r]
+      P(idx), // [a b 2*r*r+6*r idx]
+      O("ADD"), // [a b k]          k=2*r*r+6*r+idx, k&7==idx
+    ];
+  }
 }
 
 /** Byte size of an instruction including its operand. */
@@ -542,6 +657,8 @@ const substRng = (layoutSeed) => makeRng(layoutSeed, 0x1b873593, 15, 0x2c1b3c6d)
 const splitRng = (layoutSeed) => makeRng(layoutSeed, 0x6b43a9b5, 13, 0x85ebca6b);
 // Dummy-op weaving (M33).
 const weaveRng = (layoutSeed) => makeRng(layoutSeed, 0x27d4eb2f, 16, 0xc2b2ae35);
+// M45-C: the FUSE emit pass's own stream (distinct avalanche constants).
+const fuseRng = (layoutSeed) => makeRng(layoutSeed, 0x9e3779b1, 14, 0x7feb352d);
 
 // M38: a boolean mask over `instrs` — true where the instruction is inside a
 // loop body. A loop body is the range a BACKWARD jump encloses: a jump

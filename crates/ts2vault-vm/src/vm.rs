@@ -797,32 +797,44 @@ fn h_divfp(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
 // opaque predicate rather than a constant visible in the code (M45-B keeps the
 // selector minimal; the opaque key encoding is the next step).
 //
-// The pool is PURE arithmetic only — ADD/SUB/MUL/BAND/BOR/BXOR — so every folded
-// semantic is total (no trap) and side-effect-free: computing the unselected
-// ones changes nothing observable, which is exactly what keeps Fuse
+// The pool is PURE arithmetic only — ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR — so every
+// folded semantic is total (no trap) and side-effect-free: computing the
+// unselected ones changes nothing observable, which is exactly what keeps Fuse
 // deterministic and lets the differential fuzzer reconcile ref == VM. Trapping
-// or side-effecting semantics are deliberately NOT in the pool (§3 NO-GO). The
-// pool ORDER is the shared contract with the JS evalStream/evalOps/symEvalOps
-// mirrors: 0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR.
-const FUSE_POOL_LEN: i32 = 6;
+// or side-effecting semantics are deliberately NOT in the pool (§3 NO-GO; that is
+// why DIV/MOD/DIVFP are absent). The pool has EIGHT entries and the selector is
+// `k & 7`, a power-of-two size on purpose: it lets the compiler build the key
+// with a quadratic-residue opaque expression (M45-C). Squares mod 8 are in
+// {0,1,4}, which is a fact mod 2^k but NOT mod 6 — so a 6-entry pool could not
+// carry a genuine residue-opaque key (the 3 factor in 6 kills the low-bit
+// argument); the shifts SHL/SHR round the pool out to 8 and stay pure (the count
+// is masked to 5 bits, so no out-of-range shift). The pool ORDER is the shared
+// contract with the JS evalStream/evalOps mirrors:
+// 0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR 6=SHL 7=SHR.
+const FUSE_POOL_LEN: i32 = 8;
 
 fn h_fuse(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let k = vm.pop()?;
     let b = vm.pop()?;
     let a = vm.pop()?;
     // Compute the WHOLE pool (Loki: the unselected semantics are evaluated too).
-    // All are pure, wrapping i32 — no trap, no side effect.
+    // All are pure, wrapping i32 — no trap, no side effect. The shift count is
+    // masked to 5 bits exactly like h_shl/h_shr, so the shift is always in range.
+    let sh = (b & 31) as u32;
     let pool = [
-        a.wrapping_add(b), // 0 ADD
-        a.wrapping_sub(b), // 1 SUB
-        a.wrapping_mul(b), // 2 MUL
-        a & b,             // 3 BAND
-        a | b,             // 4 BOR
-        a ^ b,             // 5 BXOR
+        a.wrapping_add(b),  // 0 ADD
+        a.wrapping_sub(b),  // 1 SUB
+        a.wrapping_mul(b),  // 2 MUL
+        a & b,              // 3 BAND
+        a | b,              // 4 BOR
+        a ^ b,              // 5 BXOR
+        a.wrapping_shl(sh), // 6 SHL  (a << (b & 31))
+        a.wrapping_shr(sh), // 7 SHR  (a >> (b & 31), arithmetic)
     ];
-    // Select by the key. rem_euclid keeps the index in 0..FUSE_POOL_LEN for any
-    // i32 key, negatives included (plain `%` would give a negative index).
-    let idx = k.rem_euclid(FUSE_POOL_LEN) as usize;
+    // Select by the key's low 3 bits. `& 7` is total for any i32 key (negatives
+    // included) with no out-of-bounds index, and is what the opaque key builder
+    // targets (a residue expression that is constant mod 8).
+    let idx = (k & (FUSE_POOL_LEN - 1)) as usize;
     vm.push(pool[idx])?;
     Ok(Cont::Go)
 }
@@ -1655,17 +1667,20 @@ mod tests {
 
     #[test]
     fn fuse_selects_each_pure_arithmetic_semantic_by_key() {
-        // M45-B: Fuse folds the pure-arithmetic pool and emits select(k)(a, b).
+        // M45-B/M45-C: Fuse folds the pure-arithmetic pool and emits select(k)(a,b).
         // The pool order is the shared contract 0=ADD 1=SUB 2=MUL 3=BAND 4=BOR
-        // 5=BXOR; k picks the entry by rem_euclid(6). Check every entry is
-        // reachable and bit-exact against the base op over a signed-edge grid.
-        let pool: [(&str, fn(i32, i32) -> i32); 6] = [
+        // 5=BXOR 6=SHL 7=SHR; k picks the entry by (k & 7). Check every entry is
+        // reachable and bit-exact against the base op over a signed-edge grid. The
+        // shifts mask the count to 5 bits like h_shl/h_shr.
+        let pool: [(&str, fn(i32, i32) -> i32); 8] = [
             ("ADD", |a, b| a.wrapping_add(b)),
             ("SUB", |a, b| a.wrapping_sub(b)),
             ("MUL", |a, b| a.wrapping_mul(b)),
             ("BAND", |a, b| a & b),
             ("BOR", |a, b| a | b),
             ("BXOR", |a, b| a ^ b),
+            ("SHL", |a, b| a.wrapping_shl((b & 31) as u32)),
+            ("SHR", |a, b| a.wrapping_shr((b & 31) as u32)),
         ];
         let grid = [
             0i32,
@@ -1692,11 +1707,12 @@ mod tests {
     }
 
     #[test]
-    fn fuse_key_is_rem_euclid_so_negatives_and_wrap_stay_in_range() {
+    fn fuse_key_low_bits_select_so_negatives_and_wrap_stay_in_range() {
         // The selector must be total over all i32 keys with NO panic (panic=abort)
-        // and NO out-of-bounds index. Negative keys and the signed edges must map
-        // into 0..6 the same way rem_euclid does: idx = k.rem_euclid(6).
+        // and NO out-of-bounds index. idx = k & 7, so negatives and the signed
+        // edges map in range by their low 3 bits (two's complement: -1 & 7 == 7).
         let (a, b) = (0x1234_5678_i32, -0x0abc_def0_i32);
+        let sh = (b & 31) as u32;
         let base = [
             a.wrapping_add(b),
             a.wrapping_sub(b),
@@ -1704,24 +1720,25 @@ mod tests {
             a & b,
             a | b,
             a ^ b,
+            a.wrapping_shl(sh),
+            a.wrapping_shr(sh),
         ];
         for k in [
             0i32,
             5,
-            6,
             7,
-            11,
-            12,
+            8,
+            15,
             -1,
-            -6,
             -7,
-            -12,
+            -8,
+            -9,
             0x7fff_ffff,
             -0x8000_0000,
             123_457,
             -123_457,
         ] {
-            let idx = k.rem_euclid(6) as usize;
+            let idx = (k & 7) as usize;
             assert_eq!(run_fuse(a, b, k), base[idx], "Fuse key {k} -> idx {idx}");
         }
     }

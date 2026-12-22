@@ -153,3 +153,40 @@ VM 本体に触る初めての難読化変更なので、各ステップを「�
 - 次アクション: 上記ステップ 1（`Op::Fuse` 骨格 + VERSION 8 + 回帰ゲート）を 1 PR として起こすか、
   あるいは本メモをレビューしてから着手するかはユーザー判断。VM 本体・VERSION に初めて触るため、
   着手前にこのメモの GO/NO-GO に合意を取る。
+
+---
+
+## 7. 実装ログ
+
+設計スケッチ（§4）を 1 PR = 1 ステップで積んだ記録。実装中に §4 から変えた点も併記する。
+
+- **step1 — `Op::Fuse` 骨格（M45, PR #76）**: enum 末尾 slot 42、`NUM_OPS` 42→43、`LOGICAL`/
+  `canonical`/JS `OP`・`NUM_OPS` を同時更新、`VERSION` 7→8。`h_fuse` は到達したら trap するスタブ。
+  コンパイラは FUSE を一切 emit しないので既存モジュールはバイト不変・差分ファザー不変・VM は v8 のまま。
+- **step2 — `h_fuse` 本体（M45-B, PR #77）**: 純粋算術プールを全計算し `select(k)` を push。
+  **§4 からの変更**: 鍵 `k` を `read_u16`（命令オペランド）ではなく**スタックから pop** する形に確定
+  （`[.. a b k] -> [.. select(k)(a,b)]`）。理由は step3 で `k` を不透明述語の実行時値にできるようにするため
+  （オペランドだと静的値に固定されてしまう）。ref 側は AST 解釈なので FUSE 実装は不要——VM が FUSE 済み
+  バイトコードを走らせ、両者一致を要求するだけ。
+- **step3+step4 — FUSE emit パス + 不透明鍵（M45-C, 本 PR）**: §4 の step3（鍵符号化）と step4
+  （コンパイラ置換パス）を 1 PR に統合。
+  - **プール 6→8 にリセット**: selector を `k.rem_euclid(6)` から `k & 7`（mod 8）へ。理由は不透明鍵に
+    二次剰余を使うため——mod 6 = 2×3 の 3 因子が低位ビットの剰余論法を壊す。プールは
+    `0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR 6=SHL 7=SHR`（SHL/SHR を追加）。
+  - **不透明鍵（§4-5 の二次剰余 mod 8）**: ビルド時定数 `s` から `r = (s*s) & 7`、鍵
+    `k = 2*r*r + 6*r + idx`。mod 8 の平方剰余は `{0,1,4}` のみで、そのいずれでも `2r²+6r ≡ 0 (mod 8)`
+    なので `k & 7 == idx` が常に成立。idx が自明な 8 の倍数の項として露出しない（mod 6 案は
+    `6*s*s + idx` となり 6*s*s が自明に 0 mod 6 で idx が露出するため却下）。鍵計算は PUSHI/DUP/MUL/
+    BAND/SWAP/ADD だけで `[.. a b]` を保ったまま `k` を 1 個 push する純粋算術列として emit。
+  - **アセンブラパス `#fusePass`**: `#substPass` の**前**（Pass -4）に置く。純粋二項演算
+    （ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR）を確率 1/2 で `[不透明鍵列 …, FUSE]` に置換。FUSE と鍵命令は
+    `noSubst`（subst が鍵のスタック形を壊さないため）だが `noSplit`/`noWeave` ではない——鍵の定数・周辺は
+    後段の split/weave でさらに難読化される。トラップ・副作用を持つ DIV/MOD/MULFP/DIVFP はプール外なので
+    融合しない（§3 NO-GO に一致）。
+  - **コンパイル option `fuse`（DEFAULT OFF）**: M44-D の splitDepth と同じ「デフォルト OFF → 後で既定化」の
+    段階導入。`compile({ fuse: true })` で有効。
+  - **検証**: (a) h_fuse の全意味ビット一致テスト（Rust 57/57）、(b) emit パスの値一致 + 全 8 プール網羅 +
+    デフォルト OFF/byte 一致テスト（compiler 171/171）、(c) 差分ファザーで `fuse` を flatten と連動させ
+    両設定を網羅（750 runs ref==VM、FUSE 命令 10 万個超を走行）、(d) ランタイム 105/105。
+  - **step5（次 PR 予定）**: M44-H `symEvalOps` による FUSE の SMT 証明（鍵固定時の全 i32 等価）、
+    `select` の網羅、M20/M21 決定的ステップ予算の再チューニング、将来的な既定 ON 化。

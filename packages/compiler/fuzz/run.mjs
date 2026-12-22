@@ -88,6 +88,13 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
   }
 
   for (const flatten of [true, false]) {
+    // M45-C: exercise the FUSE emit pass (handler semantic merging) on one of the
+    // two codegens per seed, so the VM's h_fuse + opaque-key path is checked
+    // against the reference interpreter over the whole generated corpus. The
+    // reference models `.ts2` source, not bytecode, so FUSE needs no ref-side
+    // change — it must simply agree. Alternating by `flatten` keeps both the
+    // fuse-on and fuse-off byte shapes covered without doubling the run count.
+    const fuse = flatten;
     let compiled;
     try {
       // Vary the flattener's block-merge cap across seeds (M21) so chain
@@ -99,6 +106,7 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
         hashSeed: 0x51ed + s,
         flatten,
         flattenChunk: 1 + (s % 6),
+        fuse,
       });
     } catch (e) {
       // The generator can emit a program so large its assembled code exceeds the
@@ -135,7 +143,7 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
     const r = await differential(src, makeVm, { ticks: TICKS, seed: s, hashSeed: 0x51ed + s });
     if (!r.ok) {
       console.error(
-        `\nMISMATCH seed=${s} flatten=${flatten} tick=${r.tick}\n  ${r.msg}\n--- source ---\n${src}\n`,
+        `\nMISMATCH seed=${s} flatten=${flatten} fuse=${fuse} tick=${r.tick}\n  ${r.msg}\n--- source ---\n${src}\n`,
       );
       process.exit(1);
     }

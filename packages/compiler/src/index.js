@@ -18,7 +18,7 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
  *           hashSeed?: number, keyB?: number, nonce?: number, flatten?: boolean,
  *           flattenChunk?: number, weave?: boolean, weaveRate?: number,
- *           splitDepth?: number }} [opts]
+ *           splitDepth?: number, fuse?: boolean }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening; `hashSeed` (M43-B) keys the hash() finalizer
@@ -45,7 +45,12 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *   integer >= 0, default DEFAULT_SPLIT_DEPTH): 0 reproduces M30's single-level
  *   split, higher turns a split constant into a deeper arithmetic tree whose
  *   leaves — the only pool entries — carry no obvious relation to the constant,
- *   at a modest size/step cost.
+ *   at a modest size/step cost. `fuse` (M45-C, handler semantic merging / Loki
+ *   core 2) defaults to FALSE: when true, each pure-arithmetic binary op
+ *   (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) is rewritten (per-op, ~1/2) into an
+ *   opaque-keyed FUSE superoperator so a static 1:1 opcode→semantics read no
+ *   longer holds (docs/design/handler-semantic-merging.md). Off by default while
+ *   the superoperator bakes; the differential fuzzer exercises both settings.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
  *            globals: string[], globalIndex: Map<string,number>,
@@ -88,6 +93,7 @@ export function compile(source, opts = {}) {
   if (opts.weave !== undefined) asmOpts.weave = opts.weave;
   if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
   if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;
+  if (opts.fuse !== undefined) asmOpts.fuse = opts.fuse;
   const asm = new Assembler(program.globals.length, layoutSeed, asmOpts);
   const plaintext = asm.assemble(instrs);
   const plaintextSize = plaintext.length;

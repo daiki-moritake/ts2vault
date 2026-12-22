@@ -81,8 +81,9 @@ export function decodeModule(plaintext, layoutSeed) {
 /**
  * Evaluate a decoded `stream` on a tiny i32 stack, enough to reconstruct the
  * value a simple test program stores to g0. Covers every op the obfuscation
- * passes can emit (PUSHC/PUSHI/ADD/SUB/MUL/BXOR/BAND/BOR/NEG/DUP/DROP/OVER/SWAP)
- * plus STOREG (returns the stored value) and HALT. i32-wrapping, MUL via imul.
+ * passes can emit (PUSHC/PUSHI/ADD/SUB/MUL/BXOR/BAND/BOR/SHL/SHR/USHR/NEG/DUP/
+ * DROP/OVER/SWAP/FUSE) plus STOREG (returns the stored value) and HALT.
+ * i32-wrapping, MUL via imul, shifts mask the count to 5 bits (b & 31).
  * @returns the value stored by the first STOREG, else top-of-stack, else undefined.
  */
 export function evalStream(stream, pool) {
@@ -131,6 +132,24 @@ export function evalStream(stream, pool) {
         st.push(a | b | 0);
         break;
       }
+      case "SHL": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push((a << (b & 31)) | 0);
+        break;
+      }
+      case "SHR": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push(a >> (b & 31)); // arithmetic / sign-preserving
+        break;
+      }
+      case "USHR": {
+        const b = st.pop(),
+          a = st.pop();
+        st.push((a >>> (b & 31)) | 0); // logical / zero-fill
+        break;
+      }
       case "NEG": {
         const a = st.pop();
         st.push(-a | 0);
@@ -166,14 +185,15 @@ export function evalStream(stream, pool) {
         break;
       }
       case "FUSE": {
-        // Handler semantic merging (M45-B). Mirrors the VM's h_fuse bit-for-bit:
-        // pop k, b, a; compute the whole pure-arithmetic pool (ADD/SUB/MUL/BAND/
-        // BOR/BXOR in that fixed order); push select(k) where idx = k rem_euclid 6
-        // (Euclidean so a negative key still lands in 0..6). Pure + total, so the
-        // unselected semantics change nothing.
+        // Handler semantic merging (M45-B/M45-C). Mirrors the VM's h_fuse
+        // bit-for-bit: pop k, b, a; compute the whole 8-entry pure-arithmetic pool
+        // (0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR 6=SHL 7=SHR, fixed order); push
+        // select(k) where idx = k & 7. The shifts mask the count to 5 bits like
+        // SHL/SHR. Pure + total, so the unselected semantics change nothing.
         const k = st.pop() | 0;
         const bb = st.pop() | 0;
         const aa = st.pop() | 0;
+        const sh = bb & 31;
         const pool = [
           (aa + bb) | 0,
           (aa - bb) | 0,
@@ -181,8 +201,10 @@ export function evalStream(stream, pool) {
           (aa & bb) | 0,
           aa | bb | 0,
           (aa ^ bb) | 0,
+          (aa << sh) | 0,
+          aa >> sh,
         ];
-        st.push(pool[((k % 6) + 6) % 6]);
+        st.push(pool[k & 7]);
         break;
       }
       case "STOREG":
