@@ -88,12 +88,12 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
   }
 
   for (const flatten of [true, false]) {
-    // M45-C: exercise the FUSE emit pass (handler semantic merging) on one of the
-    // two codegens per seed, so the VM's h_fuse + opaque-key path is checked
-    // against the reference interpreter over the whole generated corpus. The
-    // reference models `.ts2` source, not bytecode, so FUSE needs no ref-side
-    // change — it must simply agree. Alternating by `flatten` keeps both the
-    // fuse-on and fuse-off byte shapes covered without doubling the run count.
+    // M45-C/E: exercise the FUSE emit pass (handler semantic merging). FUSE is now
+    // ON by default, but the fuzzer pins `fuse` explicitly per seed so BOTH shapes
+    // stay covered — alternating with `flatten` checks the h_fuse + opaque-key path
+    // (fuse-on) and the fuse-off path over the whole corpus without doubling runs.
+    // The reference models `.ts2` source, not bytecode, so FUSE needs no ref-side
+    // change — it must simply agree.
     const fuse = flatten;
     let compiled;
     try {

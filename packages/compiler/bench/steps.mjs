@@ -80,12 +80,15 @@ const PROGRAMS = {
 // Configs: the full build, then each layer turned off in isolation. Comparing a
 // layer-off config to "full" gives that layer's marginal step cost. (MBA and
 // const-split are seed-driven and have no public on/off flag; they are part of
-// "full" and we isolate the two flags the compiler exposes: flatten, weave.)
+// "full" and we isolate the flags the compiler exposes: flatten, weave, fuse.)
+// `fuse` is ON by default (M45-E), so it is pinned explicitly here — "full"
+// includes it and "no-fuse" turns only it off, keeping each layer's cost clean.
 const CONFIGS = {
-  full: { flatten: true, weave: true },
-  "no-weave": { flatten: true, weave: false },
-  "no-flatten": { flatten: false, weave: true },
-  straight: { flatten: false, weave: false },
+  full: { flatten: true, weave: true, fuse: true },
+  "no-fuse": { flatten: true, weave: true, fuse: false },
+  "no-weave": { flatten: true, weave: false, fuse: true },
+  "no-flatten": { flatten: false, weave: true, fuse: true },
+  straight: { flatten: false, weave: false, fuse: false },
 };
 
 function parseArgs(argv) {
@@ -163,10 +166,11 @@ async function main() {
   }
   console.log("\nLayer marginal cost (steps/tick, vs. the config without it):");
   for (const row of rows) {
+    const fuseCost = row.full - row["no-fuse"];
     const weaveCost = row.full - row["no-weave"];
     const flattenCost = row["no-weave"] - row.straight;
     console.log(
-      `  ${pad(row.program, PW)} weave +${padL(weaveCost, 6)}   flatten +${padL(flattenCost, 6)}`,
+      `  ${pad(row.program, PW)} fuse +${padL(fuseCost, 6)}   weave +${padL(weaveCost, 6)}   flatten +${padL(flattenCost, 6)}`,
     );
   }
 }
