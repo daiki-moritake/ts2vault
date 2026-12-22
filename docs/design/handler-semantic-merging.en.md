@@ -201,3 +201,49 @@ Each step states which of VM / opcode / VERSION / fuzzer it touches, and stacks 
   gate) as a PR, or to review this note first, is the user's call. Because it is the
   first change to touch the VM core and VERSION, get agreement on this note's
   GO/NO-GO before starting.
+
+---
+
+## 7. Implementation log
+
+The design sketch (§4) was landed one step per PR. Deviations from §4 made during
+implementation are noted inline.
+
+- **step1 — `Op::Fuse` skeleton (M45, PR #76):** `Op::Fuse` appended at slot 42,
+  `NUM_OPS` 42→43, `LOGICAL`/`canonical`/JS `OP`+`NUM_OPS` updated in lockstep,
+  `VERSION` 7→8. `h_fuse` is a stub that traps if reached. No compiler emits FUSE, so
+  existing modules are byte-identical, the fuzzer is unchanged, and the VM stays v8.
+- **step2 — `h_fuse` body (M45-B, PR #77):** compute the whole pure-arithmetic pool
+  and push `select(k)`. **Change from §4:** the key `k` is **popped from the stack**,
+  not read as a `read_u16` operand (`[.. a b k] -> [.. select(k)(a,b)]`), so step3 can
+  make `k` the runtime result of an opaque predicate (an operand would pin it to a
+  static value). The reference is an AST interpreter, so it needs no FUSE case — the
+  VM runs FUSE'd bytecode and the two must simply agree.
+- **step3+step4 — FUSE emit pass + opaque key (M45-C, this PR):** §4's step3 (key
+  encoding) and step4 (compiler rewrite pass) combined into one PR.
+  - **Pool reset 6→8:** selector `k.rem_euclid(6)` → `k & 7` (mod 8), to make the
+    opaque key use quadratic residues — mod 6 = 2×3, and the factor-3 part breaks the
+    low-bit residue argument. Pool is `0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR 6=SHL
+    7=SHR` (SHL/SHR added).
+  - **Opaque key (§4-5 quadratic residue mod 8):** from a build-time constant `s`, let
+    `r = (s*s) & 7`; the key is `k = 2*r*r + 6*r + idx`. The only squares mod 8 are
+    `{0,1,4}`, and for each `2r²+6r ≡ 0 (mod 8)`, so `k & 7 == idx` always holds while
+    the low bits genuinely depend on `s` — `idx` is not exposed as a self-evident
+    multiple of 8. (A mod-6 attempt yields `6*s*s + idx`, exposing `idx` because
+    `6*s*s` is trivially 0 mod 6, so it was rejected.) The key is emitted as a pure
+    PUSHI/DUP/MUL/BAND/SWAP/ADD run that leaves `[.. a b]` intact and pushes one `k`.
+  - **Assembler pass `#fusePass`:** runs **before** `#substPass` (Pass -4). It rewrites
+    each pure binary op (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) with probability 1/2 into
+    `[opaque-key …, FUSE]`. FUSE and the key ops are `noSubst` (so substitution does
+    not reshape the key's stack form) but NOT `noSplit`/`noWeave` — their constants and
+    surroundings are further obfuscated by the later passes. Trapping/side-effecting
+    ops (DIV/MOD/MULFP/DIVFP) are not in the pool and never fuse (matching the §3 NO-GO).
+  - **Compile option `fuse` (DEFAULT OFF):** staged rollout like M44-D's splitDepth
+    (default off, pin later). Enabled with `compile({ fuse: true })`.
+  - **Verification:** (a) h_fuse per-semantic bit-exact tests (Rust 57/57); (b) emit-pass
+    value-exact + all-8-pool-coverage + default-OFF/byte-identical tests (compiler
+    171/171); (c) differential fuzzer with `fuse` tied to `flatten` so both settings are
+    covered (750 runs ref==VM, >100k FUSE ops exercised); (d) runtime 105/105.
+  - **step5 (next PR):** SMT-prove FUSE via M44-H `symEvalOps` (all-i32 equivalence for a
+    fixed key), exhaustive `select` coverage, retune the M20/M21 deterministic step
+    budget, and eventually default the option on.

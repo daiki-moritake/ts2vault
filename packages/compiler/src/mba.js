@@ -107,13 +107,15 @@ export function evalOps(ops, stack) {
         break;
       }
       case "FUSE": {
-        // Handler semantic merging (M45-B). Pop k, b, a; compute the whole
-        // pure-arithmetic pool (ADD/SUB/MUL/BAND/BOR/BXOR, fixed order); push
-        // select(k) with idx = k rem_euclid 6. Mirrors the VM's h_fuse and the
-        // evalStream FUSE case. Pure + total, so modeling it here is exact.
+        // Handler semantic merging (M45-B/M45-C). Pop k, b, a; compute the whole
+        // 8-entry pure-arithmetic pool (0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR
+        // 6=SHL 7=SHR, fixed order); push select(k) with idx = k & 7. Mirrors the
+        // VM's h_fuse and the evalStream FUSE case; the shifts mask the count to
+        // 5 bits. Pure + total, so modeling it here is exact.
         const k = pop();
         const fb = pop();
         const fa = pop();
+        const fsh = fb & 31;
         const fpool = [
           (fa + fb) | 0,
           (fa - fb) | 0,
@@ -121,8 +123,10 @@ export function evalOps(ops, stack) {
           (fa & fb) | 0,
           fa | fb | 0,
           (fa ^ fb) | 0,
+          (fa << fsh) | 0,
+          fa >> fsh,
         ];
-        st.push(fpool[((k % 6) + 6) % 6]);
+        st.push(fpool[k & 7]);
         break;
       }
       default:

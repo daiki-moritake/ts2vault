@@ -1035,8 +1035,8 @@ test("M45-B: FUSE folds the pure-arithmetic pool and emits select(k)(a,b)", () =
   // Kernel: [PUSHI a, PUSHI b, PUSHI k, FUSE, STOREG g0, HALT]. The key k is
   // popped from the stack (not a bytecode operand) — the shape a later step uses
   // to make k the result of an opaque predicate.
-  const POOL_OPS = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR"];
-  const sel = (k) => ((k % 6) + 6) % 6;
+  const POOL_OPS = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR", "SHL", "SHR"];
+  const sel = (k) => k & 7;
   const base = (name, a, b) => {
     switch (name) {
       case "ADD":
@@ -1051,6 +1051,10 @@ test("M45-B: FUSE folds the pure-arithmetic pool and emits select(k)(a,b)", () =
         return a | b | 0;
       case "BXOR":
         return (a ^ b) | 0;
+      case "SHL":
+        return (a << (b & 31)) | 0;
+      case "SHR":
+        return a >> (b & 31);
     }
   };
   const kernel = (a, b, k) => [
@@ -1064,8 +1068,8 @@ test("M45-B: FUSE folds the pure-arithmetic pool and emits select(k)(a,b)", () =
 
   const as = [0, 1, -1, 2, 255, -256, 0x7fffffff, -0x80000000, 0x40000000, 7, -7];
   const bs = [1, -1, 7, 0x7fffffff, -0x80000000, 123456];
-  // keys spanning every residue class + negatives + signed edges
-  const ks = [0, 1, 2, 3, 4, 5, 6, 11, -1, -6, -7, 0x7fffffff, -0x80000000];
+  // keys spanning every low-3-bit class (0..7) + negatives + signed edges
+  const ks = [0, 1, 2, 3, 4, 5, 6, 7, 15, -1, -7, -8, -9, 0x7fffffff, -0x80000000];
   const covered = new Set();
   let checks = 0;
   for (let layoutSeed = 1; layoutSeed <= 8; layoutSeed++) {
@@ -1088,9 +1092,121 @@ test("M45-B: FUSE folds the pure-arithmetic pool and emits select(k)(a,b)", () =
       }
     }
   }
-  // Every pool entry must have been selected (the keys span all 6 residues).
-  assert.equal(covered.size, 6, `all 6 FUSE pool semantics must be exercised, got ${covered.size}`);
+  // Every pool entry must have been selected (the keys span all 8 low-3-bit classes).
+  assert.equal(covered.size, 8, `all 8 FUSE pool semantics must be exercised, got ${covered.size}`);
   assert.ok(checks >= 5000, `expected a dense FUSE grid, only ran ${checks} checks`);
+});
+
+test("M45-C: the fuse:true emit pass rewrites pure binary ops to opaque-keyed FUSE, value-exact", () => {
+  // Handler semantic merging emit (Loki core 2, step 3+4). With `fuse:true`, the
+  // assembler's #fusePass replaces each pure-arithmetic binary op (ADD/SUB/MUL/
+  // BAND/BOR/BXOR/SHL/SHR) with [opaque-key(idx) ..., FUSE]: the key leaves the
+  // two operands in place and pushes k with k&7==idx, and the VM's h_fuse selects
+  // pool[idx] == the original op. We assemble a program exercising every poolable
+  // op, decode it, and check (a) FUSE appears in the stream, (b) the original op
+  // opcodes are GONE for the fused ops, and (c) the decoded value still matches a
+  // direct oracle — over many seeds so the per-build layout + per-site key vary.
+  //
+  // The key arithmetic is pure/total, so even though the VM computes all eight
+  // pool semantics, the unselected ones have no observable effect — determinism
+  // holds and evalStream (the ref mirror) reconciles. Jumps/STOREG frame the run.
+  const POOL_OPS = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR", "SHL", "SHR"];
+  const oracle = (name, a, b) => {
+    switch (name) {
+      case "ADD":
+        return (a + b) | 0;
+      case "SUB":
+        return (a - b) | 0;
+      case "MUL":
+        return Math.imul(a, b);
+      case "BAND":
+        return (a & b) | 0;
+      case "BOR":
+        return a | b | 0;
+      case "BXOR":
+        return (a ^ b) | 0;
+      case "SHL":
+        return (a << (b & 31)) | 0;
+      case "SHR":
+        return a >> (b & 31);
+    }
+  };
+  // Program: g0 = a OP b, one op per run. noSplit on the operands so evalStream's
+  // value check is about FUSE, not the (separately tested) split pass; weave left
+  // ON so the key instructions genuinely flow through later passes as designed.
+  const prog = (op, a, b) => [
+    { op: "PUSHI", i: a, noSplit: true },
+    { op: "PUSHI", i: b, noSplit: true },
+    { op },
+    { op: "STOREG", g: 0 },
+    { op: "HALT" },
+  ];
+
+  const as = [0, 1, -1, 2, 255, -256, 0x7fffffff, -0x80000000, 7, -7, 0x40000000];
+  const bs = [1, -1, 3, 7, 0x7fffffff, -0x80000000, 123456];
+  let checks = 0;
+  const fusedOps = new Set();
+  let sawFuse = false;
+  for (let layoutSeed = 1; layoutSeed <= 12; layoutSeed++) {
+    for (const op of POOL_OPS) {
+      for (const a of as) {
+        for (const b of bs) {
+          const mod = new Assembler(1, layoutSeed, { fuse: true }).assemble(prog(op, a, b));
+          const { ops, stream, pool } = decodeModule(mod, layoutSeed);
+          const got = evalStream(stream, pool);
+          assert.equal(
+            got | 0,
+            oracle(op, a, b) | 0,
+            `fuse:true seed ${layoutSeed} ${op}(${a},${b}) -> got ${got}, want ${oracle(op, a, b)}`,
+          );
+          if (ops.includes("FUSE")) {
+            sawFuse = true;
+            fusedOps.add(op);
+          }
+          checks++;
+        }
+      }
+    }
+  }
+  // The pass is probabilistic (1/2 per op), but over 12 seeds × every op it must
+  // fire for every poolable op at least once, and never miscompute.
+  assert.ok(sawFuse, "fuse:true must emit at least one FUSE opcode");
+  assert.equal(
+    fusedOps.size,
+    POOL_OPS.length,
+    `every poolable op must be fused in some build, got ${[...fusedOps].join(",")}`,
+  );
+  assert.ok(checks >= 900, `expected a dense fuse-emit grid, only ran ${checks} checks`);
+});
+
+test("M45-C: fuse is OFF by default and the fuse:true module stays decodable/value-identical", () => {
+  // Default-OFF rollout (like splitDepth): with no `fuse` option the stream must
+  // contain no FUSE and must match the explicit fuse:false build byte-for-byte.
+  // And fusing must not change the computed value vs the non-fused build.
+  const prog = [
+    { op: "PUSHI", i: 1000, noSplit: true },
+    { op: "PUSHI", i: 337, noSplit: true },
+    { op: "ADD" },
+    { op: "STOREG", g: 0 },
+    { op: "HALT" },
+  ];
+  for (let layoutSeed = 1; layoutSeed <= 6; layoutSeed++) {
+    const def = new Assembler(1, layoutSeed, { weave: false }).assemble(prog);
+    const off = new Assembler(1, layoutSeed, { weave: false, fuse: false }).assemble(prog);
+    assert.deepEqual([...def], [...off], `seed ${layoutSeed}: fuse default must equal fuse:false`);
+
+    const defDec = decodeModule(def, layoutSeed);
+    assert.ok(!defDec.ops.includes("FUSE"), `seed ${layoutSeed}: default build must not emit FUSE`);
+    assert.equal(evalStream(defDec.stream, defDec.pool), 1337, `seed ${layoutSeed}: default value`);
+
+    const on = new Assembler(1, layoutSeed, { weave: false, fuse: true }).assemble(prog);
+    const onDec = decodeModule(on, layoutSeed);
+    assert.equal(
+      evalStream(onDec.stream, onDec.pool),
+      1337,
+      `seed ${layoutSeed}: fuse:true must preserve the value`,
+    );
+  }
 });
 
 test("assembler: code over the u16 jump-target limit is rejected (not silently truncated)", () => {
