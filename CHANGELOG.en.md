@@ -15,16 +15,16 @@ adheres to [Semantic Versioning](https://semver.org/).
 >   and compiler ship and update together, so this is never a compatibility
 >   problem, but when the format changes this number bumps and an old module is
 >   rejected by a new VM with `bad-version` (a module is a per-build artifact, so
->   there is no operational impact). Currently **7**.
+>   there is no operational impact). Currently **8**.
 >
 > The packages are not on npm yet (`private: true`). Install via tarball / npm
 > workspace / Vite `resolve.alias` (see [docs/quickstart.en.md](docs/quickstart.en.md)).
 
 ## [Unreleased]
 
-Changes since the 0.1.0 snapshot (M1–M41). Bytecode VERSION stays **7** (none of
-these add a VM opcode). The npm packages are unpublished, so the next versioning
-promotes this section.
+Changes since the 0.1.0 snapshot (M1–M41). Bytecode VERSION is now **8** (M45's
+`FUSE` superoperator bumped it 7→8). The npm packages are unpublished, so the
+next versioning promotes this section.
 
 ### Added — language (`.ts2`)
 
@@ -36,6 +36,13 @@ promotes this section.
   test `hash(input) === hash("literal")`, so no plaintext stays in the bundle or
   VM memory. `hash("literal")` folds at compile time; `hash(buf, N)` lowers to
   existing MUL/XOR/SHR. (M43)
+- **i32 / fixed-point helpers `avg` / `tofp` / `fromfp` / `lerp`** (M46).
+  `avg(a,b)` = overflow-safe floor mean; `tofp`/`fromfp` = integer⇔Q(shift)
+  fixed-point conversion (`shift` a constant 0..31; `fromfp` rounds to nearest);
+  `lerp(a,b,t,shift)` = fixed-point linear interpolation (reuses `mulfp`'s 64-bit
+  intermediate). All lower to existing IR (no new VM op) and const-fold.
+  **Breaking:** these names are now reserved built-ins, so a user function of the
+  same name is no longer allowed.
 
 ### Added — obfuscation & protection
 
@@ -54,6 +61,19 @@ promotes this section.
   identities (squares mod 2ᵏ) to the CFG-flattening opaque predicates
   (3 algebraic + 4 number-theoretic = 7, chosen by seed). Verified exhaustively
   under the 2³² wrap. SMT/Z3-stressing diversity.
+- **Full-2³² SMT proof of the MBA pool (M44-H).** Prove each `mba.js` rewrite
+  equivalent to its base op **over all 32-bit inputs** with Z3 (BitVec), an
+  upgrade from sampled verification. DIV/MOD stay sample-covered (trap/wrap), a
+  complementary gate; Z3 is a test-only devDependency.
+- **Handler semantic merging `FUSE` (M45, Loki core 2).** Rewrite pure-arithmetic
+  binary ops (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) into an **opaque-keyed
+  superoperator** `FUSE`, breaking the static "one opcode = one meaning" read
+  (every FUSE is the same opcode; the meaning is picked by the key's arithmetic
+  value). The key is a quadratic residue mod 8 (`k & 7 == idx`). The VM computes
+  all 8 meanings (Loki: program-synthesis resistance). FUSE is proven equivalent
+  over all inputs by the M44-H Z3 harness (M45-D). On by default, rate-limited in
+  hot loops via loopBodyMask (~1.1× per-tick step increase). **Bytecode VERSION
+  7→8** (an append-only new opcode). (M45-A–E)
 
 ### Added — diagnostics & design notes
 
@@ -62,12 +82,17 @@ promotes this section.
 - Design notes (GO/NO-GO with rationale): `docs/design/hash-reduction.md`,
   `mba-hardening.md`, `exotic-math-analogies.md` (applicability of inverse
   scattering and the Riemann Hypothesis), `numtheory-opaque-predicates.md`,
-  `ts-compat-mechanisms.md`, `f64-floats.md`.
+  `ts-compat-mechanisms.md`, `f64-floats.md`,
+  `handler-semantic-merging.md` (the M45 GO/NO-GO and an implementation log of
+  every step).
 
 ### Notes
 
-- Every change is **value- and behavior-preserving** (obfuscation preserves
-  values; `hash()` is deterministic); bytecode VERSION stays 7 with no new VM op.
+- The obfuscation and helper changes are **value- and behavior-preserving**
+  (obfuscation preserves values; `FUSE` is SMT-proven; `hash()` and the new
+  helpers are deterministic). Only `FUSE` (M45) adds a VM op, bumping bytecode
+  VERSION 7→8. A shipped module is a per-build artifact, so there is no
+  operational impact.
 - `hash()` is **obfuscation, not encryption**. Low-entropy secrets are breakable
   by dictionary/brute force. Real secret protection belongs on the server
   (`docs/design/hash-reduction.md` §6–§7).

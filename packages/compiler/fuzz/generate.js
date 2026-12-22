@@ -286,6 +286,18 @@ export function generate(seed) {
       const k = pick(["abs", "sign", "clamp"]);
       return k === "clamp" ? `clamp(${pure()}, ${pure()}, ${pure()})` : `${k}(${pure()})`;
     }
+    if (r < 0.84) {
+      // M46 i32 / fixed-point helpers. avg and lerp's a/b duplicate their
+      // operands, so those must be call-free (like abs/clamp); tofp/fromfp use
+      // their value once (a call is fine) but need a CONSTANT shift literal. lerp
+      // reuses mulfp's 64-bit intermediate; its t and shift are evaluated once.
+      const pure = () => expr(depth - 1, env, true);
+      const sh = pick(["0", "4", "8", "12", "16"]);
+      const k = pick(["tofp", "fromfp", "avg", "lerp"]);
+      if (k === "avg") return `avg(${pure()}, ${pure()})`;
+      if (k === "lerp") return `lerp(${pure()}, ${pure()}, ${sub()}, ${sh})`;
+      return `${k}(${sub()}, ${sh})`; // tofp / fromfp
+    }
     if (r < 0.86) return arrayRead(env, noCall);
     if (r < 0.9) return pick(["-", "~", "!", "+"]) + `(${sub()})`;
     if (r < 0.93) return `(${sub()} as i32)`;

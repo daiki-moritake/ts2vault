@@ -2980,6 +2980,68 @@ test("recipe fixed-point: Q8 compound interest, lerp, and a >i32 multiply (mulfp
   }
 });
 
+test("M46: tofp/fromfp/lerp/avg lower to IR and compute exactly on the real VM", async () => {
+  // The four fixed-point / integer helpers (M46) are compile-time macros over
+  // existing ops (tofp=SHL, fromfp=(x+half)>>shift, lerp=a+mulfp(b-a,t,shift),
+  // avg=(a&b)+((a^b)>>1)). Run each through the real VM and check against an
+  // exact oracle, including the overflow-safe cases a naive formula would miss.
+  const FP = 8;
+  const ONE = 1 << FP;
+  const src = `
+    let xi: i32; let xq: i32; let la: i32; let lb: i32; let lt: i32; let p: i32; let q: i32;
+    let up: i32; let down: i32; let mid: i32; let mean: i32;
+    export function tick(): void {
+      up = tofp(xi, 8);          // xi << 8
+      down = fromfp(xq, 8);      // round(xq / 256)
+      mid = lerp(la, lb, lt, 8); // la + (lb-la)*lt >> 8
+      mean = avg(p, q);          // floor((p+q)/2), overflow-safe
+    }
+  `;
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 7 });
+  const vm = await freshVm();
+  const run = (inputs) => {
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    for (const [k, v] of Object.entries(inputs)) m.set(k, v);
+    assert.equal(m.tick(), "ok");
+    return { up: m.get("up"), down: m.get("down"), mid: m.get("mid"), mean: m.get("mean") };
+  };
+  const i32 = (x) => Number(BigInt.asIntN(32, BigInt(x)));
+  const refMid = (a, b, t) => (a + i32((BigInt((b - a) | 0) * BigInt(t)) >> BigInt(FP))) | 0;
+  const refMean = (a, b) => Number((BigInt(a | 0) + BigInt(b | 0)) >> 1n);
+
+  // tofp / fromfp round-trip and rounding.
+  {
+    const r = run({ xi: 37, xq: 0x180, la: 0, lb: 0, lt: 0, p: 0, q: 0 }); // 0x180 = 1.5 in Q8
+    assert.equal(r.up, 37 * ONE, "tofp(37,8) == 37 << 8");
+    assert.equal(r.down, 2, "fromfp(1.5 Q8) rounds to 2");
+  }
+  // lerp endpoints and midpoint.
+  {
+    assert.equal(run({ la: 10 * ONE, lb: 20 * ONE, lt: 0 }).mid, 10 * ONE, "lerp t=0 -> a");
+    assert.equal(run({ la: 10 * ONE, lb: 20 * ONE, lt: ONE }).mid, 20 * ONE, "lerp t=1 -> b");
+    assert.equal(
+      run({ la: 10 * ONE, lb: 20 * ONE, lt: ONE / 4 }).mid,
+      refMid(10 * ONE, 20 * ONE, ONE / 4),
+    );
+  }
+  // avg is overflow-safe where (a+b)>>1 would wrap.
+  {
+    assert.equal(run({ p: 2, q: 5 }).mean, 3, "avg floors");
+    assert.equal(
+      run({ p: 0x7fffffff, q: 0x7fffffff }).mean,
+      0x7fffffff,
+      "avg of two INT_MAX stays INT_MAX",
+    );
+    assert.equal(run({ p: 0x7fffffff, q: 0x7fffffff }).mean, refMean(0x7fffffff, 0x7fffffff));
+    const naive = ((0x7fffffff + 0x7fffffff) >> 1) | 0; // wraps to -1
+    assert.notEqual(
+      run({ p: 0x7fffffff, q: 0x7fffffff }).mean,
+      naive,
+      "and differs from the wrapping (a+b)>>1",
+    );
+  }
+});
+
 test('M43: hash(buf,N) on the real VM equals the JS reference, and matches a folded hash("literal")', async () => {
   // Decisive check: the runtime hash lowered to VM ops and the compile-time
   // folded hash("admin") agree bit-for-bit with the JS reference (hash.js).

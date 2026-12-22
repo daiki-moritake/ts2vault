@@ -13,16 +13,16 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 > - **バイトコード VERSION** — 出荷モジュールのワイヤ形式の版。VM とコンパイラが
 >   同梱・同時更新されるので互換性の問題にはなりませんが、形式が変わるとこの番号が
 >   上がり、古いモジュールは新 VM に `bad-version` で拒否されます（モジュールは毎
->   ビルドの生成物なので運用影響はありません）。現在 **7**。
+>   ビルドの生成物なので運用影響はありません）。現在 **8**。
 >
 > パッケージはまだ npm 未公開（`private: true`）です。導入は tarball / npm
 > workspace / Vite の `resolve.alias` で行います（[docs/quickstart.md](docs/quickstart.md)）。
 
 ## [Unreleased]
 
-0.1.0 スナップショット（M1〜M41）以降の変更。バイトコード VERSION は **7** のまま
-（下記はいずれも新 VM 命令を追加しません）。npm 版は未公開のため、次のバージョン付けで
-ここが昇格します。
+0.1.0 スナップショット（M1〜M41）以降の変更。バイトコード VERSION は **8**（M45 の
+`FUSE` スーパーオペレータで 7→8）。npm 版は未公開のため、次のバージョン付けでここが
+昇格します。
 
 ### Added — 言語（`.ts2`）
 
@@ -34,6 +34,11 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   `hash(input) === hash("リテラル")` で判定 → 平文がバンドル／VM メモリに残りません。
   `hash("リテラル")` はコンパイル時畳み込み、`hash(buf, N)` は既存 MUL/XOR/SHR へ脱糖。
   (M43)
+- **i32 / 固定小数点ヘルパ `avg` / `tofp` / `fromfp` / `lerp`**（M46）。`avg(a,b)` =
+  オーバーフロー安全な床平均、`tofp`/`fromfp` = 整数⇔Q(shift) 固定小数点変換（`shift` は
+  定数 0..31、`fromfp` は四捨五入）、`lerp(a,b,t,shift)` = 固定小数点線形補間（`mulfp` の
+  64bit 中間を再利用）。いずれも既存 IR へ脱糖（新 VM 命令なし）・定数畳み込み可。
+  **破壊的**: これらの名前は組み込み予約語になったので、同名のユーザー関数は定義不可。
 
 ### Added — 難読化・保護
 
@@ -48,6 +53,16 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 - **数論オパーク述語（M44-B）**。CFG 平坦化の不透明述語に二次剰余の恒等式
   （平方数 mod 2ᵏ）を追加（代数的 3 + 数論的 4 = 7、seed で選択）。2³² ラップ下で
   網羅検証済み。SMT/Z3 を失速させる多様化です。
+- **MBA プールの全 2³² SMT 証明（M44-H）**。`mba.js` の各書き換えを Z3（BitVec）で
+  ベース演算と**全 32bit 入力で等価**だと証明（サンプル検証からの格上げ）。DIV/MOD は
+  トラップ/ラップのためサンプル側が担保（相補的ゲート、test-only devDependency）。
+- **ハンドラ意味マージ `FUSE`（M45, Loki core 2）**。純粋算術の二項演算
+  （ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR）を**不透明鍵付きスーパーオペレータ** `FUSE` に
+  書き換え → 静的な「1 命令 = 1 意味」の読みを崩す（全 FUSE が同一オペコード、意味は
+  鍵の算術値で選択）。鍵は二次剰余 mod 8（`k & 7 == idx`）。VM は全 8 意味を計算（Loki：
+  program synthesis 耐性）。FUSE は M44-H の Z3 で全入力等価を証明済み（M45-D）。既定 ON、
+  ホットループは loopBodyMask でレート制限（per-tick step 増 ~1.1×）。**バイトコード
+  VERSION 7→8**（append-only の新オペコード）。(M45-A〜E)
 
 ### Added — 診断・設計メモ
 
@@ -55,12 +70,14 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   教えるコンパイルエラーになります。
 - 設計メモ（GO/NO-GO と根拠）: `docs/design/hash-reduction.md`・`mba-hardening.md`・
   `exotic-math-analogies.md`（波動散乱の逆問題・リーマン予想の応用可否）・
-  `numtheory-opaque-predicates.md`・`ts-compat-mechanisms.md`・`f64-floats.md`。
+  `numtheory-opaque-predicates.md`・`ts-compat-mechanisms.md`・`f64-floats.md`・
+  `handler-semantic-merging.md`（M45 の GO/NO-GO と全ステップの実装ログ）。
 
 ### Notes
 
-- いずれの変更も**出力値・挙動は不変**（難読化は値を保存、`hash()` は決定的）で、
-  バイトコード VERSION は 7 のまま、新 VM 命令はありません。
+- 難読化・ヘルパ系の変更は**出力値・挙動は不変**（難読化は値を保存、`FUSE` は SMT 証明済み、
+  `hash()` と新ヘルパは決定的）。`FUSE`（M45）のみ新 VM 命令を追加し、バイトコード VERSION は
+  7→8。出荷モジュールは毎ビルド生成物なので運用影響はありません。
 - `hash()` は**難読化であって暗号ではありません**。低エントロピーの秘密は辞書/総当たりで
   破れます。真の秘密保護はサーバー側で（`docs/design/hash-reduction.md` §6–§7）。
 

@@ -78,8 +78,19 @@ const BUILTIN_PURE = new Set([
   "abs",
   "sign",
   "clamp",
+  "avg",
   "mulfp",
   "divfp",
+  // Fixed-point conversions (M46). tofp(x, shift) = x << shift (integer -> Q(shift));
+  // fromfp(x, shift) = round(Q(shift) -> integer) = (x + half) >> shift, half being
+  // the compile-time 1<<(shift-1) (0 when shift==0). Both require a CONSTANT shift so
+  // `half` folds and the shift stays in 0..31. lerp(a, b, t, shift) = a + mulfp(b-a,
+  // t, shift): fixed-point linear interpolation with a Q(shift) parameter t, reusing
+  // the MULFP opcode's 64-bit intermediate so (b-a)*t does not overflow. All lower to
+  // existing IR; see docs/bytecode.md and examples/recipes/fixed-point/.
+  "tofp",
+  "fromfp",
+  "lerp",
   // hash() reduces a string/char-code sequence to an i32 (FNV-1a + triple32,
   // M43). It is pure and foldable but handled specially in call() because a
   // `hash("literal")` form accepts a multi-char string literal (which the
@@ -703,9 +714,38 @@ class Builder {
         }
         return r;
       }
+      // M46 helpers folded in a constant context, mirroring their IR expansion
+      // bit-for-bit (so a const init and a runtime use agree).
+      if (fn === "avg" && node.arguments.length === 2) {
+        const a = this.evalConst(node.arguments[0]) | 0;
+        const b = this.evalConst(node.arguments[1]) | 0;
+        return ((a & b) + ((a ^ b) >> 1)) | 0;
+      }
+      if ((fn === "tofp" || fn === "fromfp") && node.arguments.length === 2) {
+        const x = this.evalConst(node.arguments[0]) | 0;
+        const shift = this.evalConst(node.arguments[1]) | 0;
+        if (shift < 0 || shift > 31) {
+          throw this.err(
+            node.arguments[1],
+            `${fn}(): shift ${shift} is out of range (must be 0..31)`,
+          );
+        }
+        if (fn === "tofp") return (x << shift) | 0;
+        const half = shift === 0 ? 0 : 1 << (shift - 1);
+        return ((x + half) >> shift) | 0;
+      }
+      if (fn === "lerp" && node.arguments.length === 4) {
+        const a = this.evalConst(node.arguments[0]) | 0;
+        const b = this.evalConst(node.arguments[1]) | 0;
+        const t = this.evalConst(node.arguments[2]) | 0;
+        const s = this.evalConst(node.arguments[3]) | 0;
+        // a + mulfp(b - a, t, s): reuse the MULFP fold for the 64-bit intermediate.
+        const prod = foldFixedPointBin("MULFP", (b - a) | 0, t, s);
+        return (a + prod) | 0;
+      }
       throw this.err(
         node,
-        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/mulfp()/divfp() may be called in a constant expression",
+        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/avg()/mulfp()/divfp()/tofp()/fromfp()/lerp() may be called in a constant expression",
       );
     }
     if (ts.isBinaryExpression(node)) {
@@ -1993,13 +2033,39 @@ class Builder {
       return { kind: "fpop", op: fn === "mulfp" ? "MULFP" : "DIVFP", a, b, shift: s };
     }
 
+    // lerp(a, b, t, shift) = a + mulfp(b - a, t, shift): fixed-point linear
+    // interpolation (M46). t is a Q(shift) fraction (0 -> a, 1<<shift -> b). It
+    // reuses the MULFP opcode so (b-a)*t keeps its 64-bit intermediate, exact for
+    // any i32 endpoints. `a` is used twice (a + mulfp(b - a, ...)), so — like the
+    // abs/clamp macros — a call-bearing argument is rejected (it could run twice).
+    // t and shift are each evaluated once inside the fpop, so a call is fine there.
+    if (fn === "lerp") {
+      if (node.arguments.length !== 4) {
+        throw this.err(node, "lerp() takes exactly 4 arguments (a, b, t, shift)");
+      }
+      const [a, b, t, s] = node.arguments.map((x) => this.expr(x));
+      if (containsCall(a) || containsCall(b)) {
+        throw this.err(
+          node,
+          "a function call may not appear in lerp()'s a or b argument (they may be evaluated more than once); assign it to a local first",
+        );
+      }
+      const delta = { kind: "binop", op: "SUB", left: b, right: a };
+      return {
+        kind: "binop",
+        op: "ADD",
+        left: a,
+        right: { kind: "fpop", op: "MULFP", a: delta, b: t, shift: s },
+      };
+    }
+
     // Built-in pure helpers that lower to existing IR (no new VM op, no call
     // frame). Each is a macro over min/max/compare, so its argument(s) may be
     // evaluated more than once — a function call there could run twice (or run
     // at all when it shouldn't), so reject a call-bearing argument, exactly as
     // the branch-free `?:` does. All operands in this subset are otherwise pure.
-    if (fn === "abs" || fn === "sign" || fn === "clamp") {
-      const want = fn === "clamp" ? 3 : 1;
+    if (fn === "abs" || fn === "sign" || fn === "clamp" || fn === "avg") {
+      const want = fn === "clamp" ? 3 : fn === "avg" ? 2 : 1;
       if (node.arguments.length !== want) {
         throw this.err(node, `${fn}() takes exactly ${want} argument${want === 1 ? "" : "s"}`);
       }
@@ -2024,12 +2090,67 @@ class Builder {
           right: { kind: "binop", op: "LT", left: args[0], right: zero },
         };
       }
+      if (fn === "avg") {
+        // Overflow-safe floor average (M46): (a & b) + ((a ^ b) >> 1). Unlike
+        // (a + b) >> 1 this never overflows i32 — a+b can wrap, but a&b and a^b
+        // cannot, and SHR is arithmetic so the result is floor((a+b)/2) for all
+        // i32. Each operand is used twice, hence the call-rejection above.
+        return {
+          kind: "binop",
+          op: "ADD",
+          left: { kind: "binop", op: "BAND", left: args[0], right: args[1] },
+          right: {
+            kind: "binop",
+            op: "SHR",
+            left: { kind: "binop", op: "BXOR", left: args[0], right: args[1] },
+            right: { kind: "num", v: 1 },
+          },
+        };
+      }
       // clamp(x, lo, hi) = min(max(x, lo), hi)
       return {
         kind: "binop",
         op: "MIN",
         left: { kind: "binop", op: "MAX", left: args[0], right: args[1] },
         right: args[2],
+      };
+    }
+
+    // Fixed-point conversions with a CONSTANT shift (M46): tofp(x, shift) and
+    // fromfp(x, shift). The shift must fold to a constant in 0..31 — tofp is
+    // `x << shift`; fromfp rounds via `(x + half) >> shift` where half = the
+    // compile-time 1<<(shift-1) (0 for shift 0), so the rounding bias is a folded
+    // literal, not a runtime branch. x appears exactly once in each, so a
+    // call-bearing x is safe (evaluated once) and is allowed, unlike the
+    // duplicating macros above.
+    if (fn === "tofp" || fn === "fromfp") {
+      if (node.arguments.length !== 2) {
+        throw this.err(node, `${fn}() takes exactly 2 arguments (value, shift)`);
+      }
+      const x = this.expr(node.arguments[0]);
+      const shiftIr = this.expr(node.arguments[1]);
+      const shift = foldIr(shiftIr);
+      if (shift === undefined) {
+        throw this.err(
+          node,
+          `${fn}(): the shift must be a constant in 0..31 (the fixed-point scale is fixed at compile time)`,
+        );
+      }
+      if (shift < 0 || shift > 31) {
+        throw this.err(node, `${fn}(): shift ${shift} is out of range (must be 0..31)`);
+      }
+      if (fn === "tofp") {
+        // x << shift
+        return { kind: "binop", op: "SHL", left: x, right: { kind: "num", v: shift } };
+      }
+      // fromfp: round to nearest, half away from zero toward +inf via +half then
+      // arithmetic SHR. half is 0 when shift==0 (SHR by 0 is identity).
+      const half = shift === 0 ? 0 : 1 << (shift - 1);
+      return {
+        kind: "binop",
+        op: "SHR",
+        left: { kind: "binop", op: "ADD", left: x, right: { kind: "num", v: half } },
+        right: { kind: "num", v: shift },
       };
     }
 

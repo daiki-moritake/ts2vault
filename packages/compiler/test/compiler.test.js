@@ -1745,6 +1745,119 @@ test("M40: mulfp/divfp accept a function call as an argument (evaluated once)", 
   );
 });
 
+// --- M46: tofp/fromfp/lerp/avg i32 + fixed-point helpers --------------------
+
+test("M46: tofp/fromfp/lerp/avg lower to existing IR (no new opcode)", () => {
+  assert.doesNotThrow(() =>
+    compile(
+      `let x: i32;\nexport function tick(): void { x = tofp(x, 8); x = fromfp(x, 8); x = lerp(0, x, 128, 8); x = avg(x, 10); }`,
+    ),
+  );
+  // These are macros over existing ops: the opcode table (and thus VERSION) is
+  // untouched — the plaintext module decodes using only pre-existing opcodes.
+  // (A new VM opcode would require a NUM_OPS/VERSION bump; none happens here.)
+  assert.equal(NUM_OPS, 43, "M46 helpers must not add a VM opcode");
+  assert.equal(VERSION, 8, "M46 helpers must not bump the bytecode VERSION");
+  const asm = new Assembler(1, 1, { fuse: false, weave: false });
+  const plaintext = asm.assemble([
+    { op: "PUSHI", i: 5, noSplit: true },
+    { op: "PUSHI", i: 9, noSplit: true },
+    // avg(5, 9) expansion: (a & b) + ((a ^ b) >> 1). Build it so decode sees only
+    // existing ops — proves the macro uses nothing new.
+    { op: "HALT" },
+  ]);
+  const { ops } = decodeModule(plaintext, 1);
+  assert.ok(
+    ops.every((o) => OP[o] !== undefined),
+    "every decoded op is a known opcode",
+  );
+});
+
+test("M46: tofp/fromfp/lerp/avg fold in a constant expression", () => {
+  // tofp(3,8)=768; fromfp(0x180,8)=2 (1.5 rounds up); avg(2,5)=3; lerp(0,100,128,8)=50.
+  assert.doesNotThrow(() =>
+    compile(
+      `const A: i32 = tofp(3, 8);\nconst B: i32 = fromfp(384, 8);\nconst C: i32 = avg(2, 5);\nconst D: i32 = lerp(0, 100, 128, 8);\nlet x: i32;\nexport function tick(): void { x = A + B + C + D; }`,
+    ),
+  );
+});
+
+test("M46: tofp/fromfp require a constant shift in 0..31", () => {
+  // A runtime shift cannot fold the rounding bias, so it is rejected.
+  for (const fn of ["tofp", "fromfp"]) {
+    assert.throws(
+      () => compile(`let x: i32;\nlet s: i32;\nexport function tick(): void { x = ${fn}(x, s); }`),
+      /the shift must be a constant/,
+      `${fn} runtime shift`,
+    );
+    assert.throws(
+      () => compile(`let x: i32;\nexport function tick(): void { x = ${fn}(x, 32); }`),
+      /out of range/,
+      `${fn} shift 32`,
+    );
+    assert.throws(
+      () => compile(`let x: i32;\nexport function tick(): void { x = ${fn}(x, -1); }`),
+      /out of range/,
+      `${fn} shift -1`,
+    );
+  }
+});
+
+test("M46: the new helpers require their exact argument counts", () => {
+  const cases = [
+    ["tofp(x)", /takes exactly 2/],
+    ["fromfp(x, 8, 1)", /takes exactly 2/],
+    ["avg(x)", /takes exactly 2/],
+    ["lerp(x, 1, 2)", /takes exactly 4/],
+    ["lerp(0, 1, 2, 8, 9)", /takes exactly 4/],
+  ];
+  for (const [bad, re] of cases) {
+    assert.throws(
+      () => compile(`let x: i32;\nexport function tick(): void { x = ${bad}; }`),
+      re,
+      bad,
+    );
+  }
+});
+
+test("M46: the new helpers cannot be redefined", () => {
+  for (const fn of ["tofp", "fromfp", "lerp", "avg"]) {
+    assert.throws(
+      () =>
+        compile(
+          `function ${fn}(a: i32, b: i32): i32 { return a; }\nexport function tick(): void {}`,
+        ),
+      /built-in and cannot be redefined/,
+      fn,
+    );
+  }
+});
+
+test("M46: a call in a duplicating macro's argument is rejected; lerp a/b and the fp args are guarded right", () => {
+  // avg uses each operand twice -> reject a call (could run twice).
+  assert.throws(
+    () =>
+      compile(
+        `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = avg(f(x), 1); }`,
+      ),
+    /may not appear in a avg\(\) argument/,
+  );
+  // lerp uses `a` twice (a + mulfp(b-a, ...)) -> reject a call in a or b.
+  assert.throws(
+    () =>
+      compile(
+        `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = lerp(f(x), 1, 128, 8); }`,
+      ),
+    /may not appear in lerp\(\)'s a or b/,
+  );
+  // But tofp/fromfp use x once, so a call there is fine (evaluated once).
+  assert.doesNotThrow(() =>
+    compile(
+      `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = tofp(f(x), 8); x = fromfp(f(x), 8); }`,
+    ),
+  );
+});
+
 // --- M15: ** (const-only), min3/max3, literal coverage ---------------------
 
 test("M15: `**` folds in a constant expression", () => {

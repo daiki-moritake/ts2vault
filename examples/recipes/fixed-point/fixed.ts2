@@ -61,11 +61,10 @@ function applyRate(balance: i32, rate: i32): i32 {
   return mul(balance, ONE + rate);
 }
 
-// Linear interpolation a + (b - a) * t, with t in Q8 (0.0..1.0). A staple of
-// animation/easing. All three operands and the result are Q8.
-function lerp(a: i32, b: i32, t: i32): i32 {
-  return a + mul(b - a, t);
-}
+// Linear interpolation a + (b - a) * t, with t in Q8 (0.0..1.0) — a staple of
+// animation/easing — is now a built-in: `lerp(a, b, t, FP)`. It lowers to the
+// same `a + mulfp(b - a, t, FP)` this recipe used to hand-write (see tick()),
+// so no helper function is needed; the built-in keeps the 64-bit intermediate.
 
 // --- state (all Q8 unless named *_int) ------------------------------
 let principalInt: i32; // host sets a plain integer (e.g. 1000 dollars)
@@ -97,7 +96,7 @@ function tick(): void {
   balance = b;
   balanceInt = roundFp(b);
 
-  lerpOut = lerp(lerpA, lerpB, lerpT);
+  lerpOut = lerp(lerpA, lerpB, lerpT, FP);
 
   mulOut = mul(mulA, mulB);
 }
