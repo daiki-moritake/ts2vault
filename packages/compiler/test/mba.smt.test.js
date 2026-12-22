@@ -16,7 +16,15 @@
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
 import { init } from "z3-solver";
-import { POOL, provePool, proveRewrite, symEvalOps } from "../src/mba.js";
+import {
+  POOL,
+  provePool,
+  proveRewrite,
+  symEvalOps,
+  proveFuse,
+  proveFuseKey,
+  FUSE_POOL,
+} from "../src/mba.js";
 
 let Z3; // a Z3 Context's API object, shared across tests (init is the slow part)
 
@@ -94,4 +102,77 @@ test("M44-H: symEvalOps rejects non-modelable ops and stack underflow", () => {
   assert.throws(() => symEvalOps(["DIV"], [{}, {}]), /not SMT-modelable/);
   // ADD with no operands underflows.
   assert.throws(() => symEvalOps(["ADD"], []), /underflow/);
+});
+
+test("M45-D: the FUSE superoperator is PROVEN equivalent to its selected pool op for all inputs", async () => {
+  // Handler semantic merging (Loki core 2), verification step. FUSE computes the
+  // whole pure-arithmetic pool and pushes pool[k & 7]; the compiler emits it with
+  // a build-time-constant key, so each FUSE instance is exactly one pool op. This
+  // proves that over ALL 2^32×2^32 inputs, for every key residue class — not a
+  // sample. proveFuse checks every idx 0..7 across representative keys (idx,
+  // idx+8, idx-8) so it also pins that the selector is the low 3 bits in two's
+  // complement (idx-8 is a negative key whose low bits are idx).
+  const { ok, proven, failures } = await proveFuse(Z3);
+  assert.ok(
+    ok,
+    `SMT found a FUSE counterexample:\n` +
+      failures
+        .map((f) => `  idx ${f.idx} (${f.op}) key ${f.key} — ${f.status} ${f.model}`)
+        .join("\n"),
+  );
+  // 8 pool entries × 3 key classes each, all proven (none skipped — the whole
+  // FUSE pool is SMT-modelable, unlike DIV/MOD).
+  assert.equal(
+    proven,
+    FUSE_POOL.length * 3,
+    `expected ${FUSE_POOL.length * 3} FUSE proofs, got ${proven}`,
+  );
+});
+
+test("M45-D: SHL/SHR are modeled exactly (bvshl / arithmetic bvashr, count masked to 5 bits)", async () => {
+  // SHL/SHR entered the SMT model only for FUSE (they are FUSE_POOL[6]/[7]).
+  // Prove the shift semantics directly: FUSE with key 6 is a << (b & 31), key 7
+  // is an ARITHMETIC a >> (b & 31). A wrong model (logical shift, or an unmasked
+  // count) would be caught as a counterexample against the signed-edge behavior.
+  const shl = await proveFuseKey(6, 6, Z3);
+  assert.equal(
+    shl.status,
+    "proven",
+    `SHL model must be proven, got ${shl.status} ${shl.model ?? ""}`,
+  );
+  const shr = await proveFuseKey(7, 7, Z3);
+  assert.equal(
+    shr.status,
+    "proven",
+    `SHR (arithmetic) model must be proven, got ${shr.status} ${shr.model ?? ""}`,
+  );
+});
+
+test("M45-D: the FUSE SMT gate is sound — a mis-keyed selection is caught", async () => {
+  // If the FUSE model silently picked the wrong pool op (or ignored the key), a
+  // deliberately mismatched (idx, op) pairing would spuriously prove. It must not:
+  // claim idx 0 computes SUB — but idx 0 is ADD, and ADD != SUB whenever b != 0.
+  const { BitVec, Solver } = Z3;
+  const a = BitVec.const("a", 32);
+  const b = BitVec.const("b", 32);
+  const sub = symEvalOps(["SUB"], [a, b]);
+  const fuseAdd = symEvalOps(["FUSE"], [a, b, BitVec.val(0, 32)]); // key 0 -> ADD
+  const solver = new Solver();
+  solver.add(fuseAdd[0].neq(sub[0]));
+  assert.equal(
+    await solver.check(),
+    "sat",
+    "FUSE(k=0)=ADD must differ from SUB (gate not vacuous)",
+  );
+});
+
+test("M45-D: symEvalOps rejects a FUSE with a symbolic (non-constant) key", () => {
+  // A sound symbolic model needs a CONCRETE key (a symbolic k makes the selected
+  // index symbolic, so the result isn't one bitvector term). The compiler always
+  // emits a constant key, so rejecting a symbolic one is correct, not a gap.
+  const { BitVec } = Z3;
+  const a = BitVec.const("a", 32);
+  const b = BitVec.const("b", 32);
+  const kSym = BitVec.const("k", 32); // symbolic key
+  assert.throws(() => symEvalOps(["FUSE"], [a, b, kSym]), /FUSE key must be a concrete/);
 });
