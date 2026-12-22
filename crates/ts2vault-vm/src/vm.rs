@@ -782,20 +782,49 @@ fn h_divfp(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     Ok(Cont::Go)
 }
 
-// Handler semantic merging (M45, Loki core 2) — SKELETON STUB.
+// Handler semantic merging (M45-B, Loki core 2) — the superoperator BODY.
 //
-// The Fuse opcode exists in the layout, the dispatch table, and the wire format
-// (VERSION 8), but no compiler emits it yet (the body, the opaque key encoding,
-// and the compiler rewrite pass are later steps; see
-// docs/design/handler-semantic-merging.md §4). So reaching this handler means a
-// module carries a Fuse byte that nothing is supposed to have produced — a
-// corrupt or crafted module. Trap instead of doing anything: this crate is
-// panic=abort, so a stub must never panic (that would be a DoS on untrusted
-// input), and it must stay deterministic for the differential fuzzer. We reuse
-// UnknownOpcode (carrying the Fuse slot) rather than add a Trap variant for a
-// temporary stub; the real body in the next step replaces this wholesale.
-fn h_fuse(_vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
-    Err(Trap::UnknownOpcode(op::Op::Fuse as u8))
+// Fuse is a "superoperator": one opcode that folds several independent PURE
+// core semantics and emits the one a key selects — so a static analysis can't
+// read "this instruction is an add" off a 1:1 opcode tag (see
+// docs/design/handler-semantic-merging.md §3). Loki's point is that the
+// UNSELECTED semantics are computed too, raising the semantic depth a program
+// synthesizer must account for.
+//
+// Stack contract: `[.. a b k] -> [.. select(k)(a, b)]`. The key `k` is popped
+// from the stack (like MulFP/DivFP take their shift from the stack), NOT a
+// bytecode operand — so a later step can make `k` the runtime result of an
+// opaque predicate rather than a constant visible in the code (M45-B keeps the
+// selector minimal; the opaque key encoding is the next step).
+//
+// The pool is PURE arithmetic only — ADD/SUB/MUL/BAND/BOR/BXOR — so every folded
+// semantic is total (no trap) and side-effect-free: computing the unselected
+// ones changes nothing observable, which is exactly what keeps Fuse
+// deterministic and lets the differential fuzzer reconcile ref == VM. Trapping
+// or side-effecting semantics are deliberately NOT in the pool (§3 NO-GO). The
+// pool ORDER is the shared contract with the JS evalStream/evalOps/symEvalOps
+// mirrors: 0=ADD 1=SUB 2=MUL 3=BAND 4=BOR 5=BXOR.
+const FUSE_POOL_LEN: i32 = 6;
+
+fn h_fuse(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let k = vm.pop()?;
+    let b = vm.pop()?;
+    let a = vm.pop()?;
+    // Compute the WHOLE pool (Loki: the unselected semantics are evaluated too).
+    // All are pure, wrapping i32 — no trap, no side effect.
+    let pool = [
+        a.wrapping_add(b), // 0 ADD
+        a.wrapping_sub(b), // 1 SUB
+        a.wrapping_mul(b), // 2 MUL
+        a & b,             // 3 BAND
+        a | b,             // 4 BOR
+        a ^ b,             // 5 BXOR
+    ];
+    // Select by the key. rem_euclid keeps the index in 0..FUSE_POOL_LEN for any
+    // i32 key, negatives included (plain `%` would give a negative index).
+    let idx = k.rem_euclid(FUSE_POOL_LEN) as usize;
+    vm.push(pool[idx])?;
+    Ok(Cont::Go)
 }
 
 fn h_neg(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
@@ -1605,30 +1634,112 @@ mod tests {
         assert_eq!(vm.tick().unwrap_err(), Trap::UnknownOpcode(unassigned));
     }
 
-    #[test]
-    fn fuse_opcode_skeleton_decodes_but_stub_traps() {
-        // M45 skeleton: unlike an unassigned byte, Fuse IS a valid opcode — it has
-        // a physical byte, a layout slot, and a dispatch-table handler, so it
-        // decodes cleanly (proving the opcode is wired into the per-build layout
-        // for NUM_OPS = 43 and VERSION = 8). But no compiler emits it yet, so the
-        // stub handler must trap rather than run anything, and must do so WITHOUT
-        // panicking (panic=abort crate) and deterministically (differential
-        // fuzzer). It reports UnknownOpcode carrying the Fuse slot. The real body
-        // replaces this in a later step.
+    // Run a Fuse: push a, b, k, FUSE, store to g0, HALT; return g0. (Operands are
+    // named va/vb/vk here because `b` is the physical-byte helper in this module.)
+    fn run_fuse(va: i32, vb: i32, vk: i32) -> i32 {
         let l = OpLayout::derive(TEST_SEED);
-        let fuse_byte = b(&l, Op::Fuse);
-        // It is a real, decodable opcode (not an unassigned byte).
-        assert_eq!(l.decode(fuse_byte), Some(Op::Fuse));
         let mut code = Vec::new();
-        code.push(fuse_byte);
+        for v in [va, vb, vk] {
+            code.push(b(&l, Op::PushI));
+            code.extend_from_slice(&v.to_le_bytes());
+        }
+        code.push(b(&l, Op::Fuse));
+        code.push(b(&l, Op::StoreG));
+        code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        vm.get_global(0)
+    }
+
+    #[test]
+    fn fuse_selects_each_pure_arithmetic_semantic_by_key() {
+        // M45-B: Fuse folds the pure-arithmetic pool and emits select(k)(a, b).
+        // The pool order is the shared contract 0=ADD 1=SUB 2=MUL 3=BAND 4=BOR
+        // 5=BXOR; k picks the entry by rem_euclid(6). Check every entry is
+        // reachable and bit-exact against the base op over a signed-edge grid.
+        let pool: [(&str, fn(i32, i32) -> i32); 6] = [
+            ("ADD", |a, b| a.wrapping_add(b)),
+            ("SUB", |a, b| a.wrapping_sub(b)),
+            ("MUL", |a, b| a.wrapping_mul(b)),
+            ("BAND", |a, b| a & b),
+            ("BOR", |a, b| a | b),
+            ("BXOR", |a, b| a ^ b),
+        ];
+        let grid = [
+            0i32,
+            1,
+            -1,
+            2,
+            255,
+            -256,
+            0x7fff_ffff,
+            -0x8000_0000,
+            0x4000_0000,
+            7,
+            -7,
+            123_456,
+        ];
+        for (idx, (name, f)) in pool.iter().enumerate() {
+            for &a in &grid {
+                for &bb in &grid {
+                    let got = run_fuse(a, bb, idx as i32);
+                    assert_eq!(got, f(a, bb), "Fuse idx {idx} ({name}) a={a} b={bb}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fuse_key_is_rem_euclid_so_negatives_and_wrap_stay_in_range() {
+        // The selector must be total over all i32 keys with NO panic (panic=abort)
+        // and NO out-of-bounds index. Negative keys and the signed edges must map
+        // into 0..6 the same way rem_euclid does: idx = k.rem_euclid(6).
+        let (a, b) = (0x1234_5678_i32, -0x0abc_def0_i32);
+        let base = [
+            a.wrapping_add(b),
+            a.wrapping_sub(b),
+            a.wrapping_mul(b),
+            a & b,
+            a | b,
+            a ^ b,
+        ];
+        for k in [
+            0i32,
+            5,
+            6,
+            7,
+            11,
+            12,
+            -1,
+            -6,
+            -7,
+            -12,
+            0x7fff_ffff,
+            -0x8000_0000,
+            123_457,
+            -123_457,
+        ] {
+            let idx = k.rem_euclid(6) as usize;
+            assert_eq!(run_fuse(a, b, k), base[idx], "Fuse key {k} -> idx {idx}");
+        }
+    }
+
+    #[test]
+    fn fuse_underflows_on_a_short_stack() {
+        // Fuse pops three (a, b, k); with fewer it must underflow-trap, not panic.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&1i32.to_le_bytes());
+        code.push(b(&l, Op::PushI));
+        code.extend_from_slice(&2i32.to_le_bytes());
+        code.push(b(&l, Op::Fuse)); // only two on the stack, needs three
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
-        assert_eq!(
-            vm.tick().unwrap_err(),
-            Trap::UnknownOpcode(Op::Fuse as u8),
-            "the M45 Fuse stub must trap if reached (no compiler emits it yet)"
-        );
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
     }
 
     #[test]

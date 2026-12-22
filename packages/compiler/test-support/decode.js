@@ -165,6 +165,26 @@ export function evalStream(stream, pool) {
         st[n - 2] = t;
         break;
       }
+      case "FUSE": {
+        // Handler semantic merging (M45-B). Mirrors the VM's h_fuse bit-for-bit:
+        // pop k, b, a; compute the whole pure-arithmetic pool (ADD/SUB/MUL/BAND/
+        // BOR/BXOR in that fixed order); push select(k) where idx = k rem_euclid 6
+        // (Euclidean so a negative key still lands in 0..6). Pure + total, so the
+        // unselected semantics change nothing.
+        const k = st.pop() | 0;
+        const bb = st.pop() | 0;
+        const aa = st.pop() | 0;
+        const pool = [
+          (aa + bb) | 0,
+          (aa - bb) | 0,
+          Math.imul(aa, bb),
+          (aa & bb) | 0,
+          aa | bb | 0,
+          (aa ^ bb) | 0,
+        ];
+        st.push(pool[((k % 6) + 6) % 6]);
+        break;
+      }
       case "STOREG":
         return st.pop() | 0;
       case "HALT":

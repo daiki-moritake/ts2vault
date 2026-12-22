@@ -106,6 +106,25 @@ export function evalOps(ops, stack) {
         st[n - 2] = t;
         break;
       }
+      case "FUSE": {
+        // Handler semantic merging (M45-B). Pop k, b, a; compute the whole
+        // pure-arithmetic pool (ADD/SUB/MUL/BAND/BOR/BXOR, fixed order); push
+        // select(k) with idx = k rem_euclid 6. Mirrors the VM's h_fuse and the
+        // evalStream FUSE case. Pure + total, so modeling it here is exact.
+        const k = pop();
+        const fb = pop();
+        const fa = pop();
+        const fpool = [
+          (fa + fb) | 0,
+          (fa - fb) | 0,
+          Math.imul(fa, fb),
+          (fa & fb) | 0,
+          fa | fb | 0,
+          (fa ^ fb) | 0,
+        ];
+        st.push(fpool[((k % 6) + 6) % 6]);
+        break;
+      }
       default:
         throw new Error(`mba evalOps: unsupported op '${op}'`);
     }
