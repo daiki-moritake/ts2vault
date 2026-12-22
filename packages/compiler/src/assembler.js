@@ -41,6 +41,19 @@ export const LOOP_WEAVE_DIVISOR = 8;
 // decaying 1/2 split probability per deeper node so most trees stay shallow.
 export const DEFAULT_SPLIT_DEPTH = 2;
 
+// M45-E: probability of fusing a poolable pure binary op into an opaque-keyed
+// FUSE (handler semantic merging). Each FUSE adds an opaque-key run (~16 ops) in
+// place of one op, so the cost is similar to weaving one snippet per fused op —
+// measured at ~2x the per-tick steps when applied to EVERY op in a hot loop.
+// Like weaveRate it is a module-wide probability; a straight-line op is fused at
+// this rate, but a LOOP-BODY op is fused at this rate / FUSE_LOOP_DIVISOR, since
+// a FUSE there costs once per iteration (the same hot-loop tax weaving avoids via
+// LOOP_WEAVE_DIVISOR). A loop body is NOT fuse-free (that would be a static tell);
+// it is fused, just sparsely. 1/2 outside loops keeps a dense rewrite where it is
+// cheap; /8 inside brings the worst-case hot-loop inflation back toward ~1.1-1.2x.
+export const DEFAULT_FUSE_RATE = 1 / 2;
+export const FUSE_LOOP_DIVISOR = 8;
+
 /**
  * An instruction is one of:
  *   { op: "ADD" }                          — no operand
@@ -71,7 +84,8 @@ export class Assembler {
       weave = true,
       weaveRate = DEFAULT_WEAVE_RATE,
       splitDepth = DEFAULT_SPLIT_DEPTH,
-      fuse = false,
+      fuse = true,
+      fuseRate = DEFAULT_FUSE_RATE,
     } = {},
   ) {
     this.numGlobals = numGlobals >>> 0;
@@ -79,13 +93,17 @@ export class Assembler {
     this.layout = deriveLayout(this.layoutSeed);
     this.consts = []; // interned i32 values
     this.weaveEnabled = weave !== false;
-    // M45-C: handler-merging emit pass (Loki core 2). DEFAULT OFF while the
-    // superoperator bakes — same default-then-pin rollout M44-D used for
-    // splitDepth. When on, #fusePass rewrites each pure-arithmetic binary op
-    // (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) into an opaque-keyed FUSE so a static
-    // 1:1 opcode→semantics read no longer holds (docs/design/
-    // handler-semantic-merging.md). See #fusePass for the rate rationale.
-    this.fuseEnabled = fuse === true;
+    // M45-E: handler-merging emit pass (Loki core 2) is ON by default now that it
+    // is SMT-proven (M45-D) and loop-rate-limited (below). When on, #fusePass
+    // rewrites poolable pure binary ops (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) into an
+    // opaque-keyed FUSE so a static 1:1 opcode→semantics read no longer holds
+    // (docs/design/handler-semantic-merging.md). `fuse: false` opts out (used by
+    // byte-identical and layer-isolation tests). See #fusePass for the rate model.
+    this.fuseEnabled = fuse !== false;
+    if (!(fuseRate > 0 && fuseRate < 1)) {
+      throw new Error(`fuseRate must be in (0, 1), got ${fuseRate}`);
+    }
+    this.fuseRate = fuseRate;
     if (!(weaveRate > 0 && weaveRate < 1)) {
       throw new Error(`weaveRate must be in (0, 1), got ${weaveRate}`);
     }
@@ -514,10 +532,21 @@ export class Assembler {
   // Only POOL-equivalent pure ops qualify. DIV/MOD/MULFP/DIVFP are NOT in the
   // FUSE pool (they trap or are composite) and never fold here, matching the §3
   // NO-GO: trapping/side-effecting ops stay their own opcodes.
+  //
+  // Rate model (M45-E): a straight-line poolable op is fused with probability
+  // `fuseRate` (default 1/2); a LOOP-BODY op at `fuseRate / FUSE_LOOP_DIVISOR`,
+  // because each FUSE adds ~16 key ops that run once per iteration — the same
+  // hot-loop tax weaving limits via loopBodyMask + LOOP_WEAVE_DIVISOR. A loop
+  // body is still fused (just sparsely), so there is no "no FUSE here" tell.
   #fusePass(instrs) {
     const r = fuseRng(this.layoutSeed);
+    const uniform = () => (r() >>> 0) / 0x100000000;
+    const loopBody = loopBodyMask(instrs);
     const out = [];
-    for (const ins of instrs) out.push(...this.#fuseOne(ins, r));
+    for (let i = 0; i < instrs.length; i++) {
+      const rate = loopBody[i] ? this.fuseRate / FUSE_LOOP_DIVISOR : this.fuseRate;
+      out.push(...this.#fuseOne(instrs[i], r, uniform, rate));
+    }
     return out;
   }
 
@@ -536,15 +565,16 @@ export class Assembler {
   };
 
   // Expand one instruction. A poolable pure binary op becomes an opaque-keyed
-  // FUSE with probability 1/2; everything else (and `noFuse`-marked ops, and ops
-  // carrying an operand we must preserve) passes through unchanged. The emitted
-  // FUSE and key ops are marked `noSubst` so #substPass neither rewrites FUSE
-  // (it has no pool entry anyway) nor reshapes the key arithmetic the selector
-  // depends on; they are left open to #splitConstPass and #weavePass.
-  #fuseOne(ins, r) {
+  // FUSE with probability `rate`; everything else (and `noFuse`-marked ops) passes
+  // through unchanged. The emitted FUSE and key ops are marked `noSubst` so
+  // #substPass neither rewrites FUSE (it has no pool entry anyway) nor reshapes
+  // the key arithmetic the selector depends on; they are left open to
+  // #splitConstPass and #weavePass. `uniform()` draws from the same fuse stream as
+  // the key seeds, so the decision stays deterministic per build.
+  #fuseOne(ins, r, uniform, rate) {
     const idx = Assembler.#FUSE_IDX[ins.op];
-    // Only a bare pure binary op qualifies: no operand, not opted out, coin says yes.
-    if (idx === undefined || ins.noFuse || (r() & 1) !== 0) return [ins];
+    // Only a bare pure binary op qualifies: poolable, not opted out, coin says yes.
+    if (idx === undefined || ins.noFuse || uniform() >= rate) return [ins];
     const key = this.#opaqueKeyInstrs(idx, r);
     // Preserve the source position of the op being replaced so the M36 source
     // map still attributes these bytes to the original statement.

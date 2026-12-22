@@ -464,9 +464,10 @@ test("M32: a seed-chosen MUL is rewritten to a sign-cancelling MBA sequence", ()
   let intact = 0;
   for (let layoutSeed = 1; layoutSeed <= 40; layoutSeed++) {
     // weave:false isolates M32 from M33 dummy-op weaving (snippets emit
-    // NEG/MUL that would break the `ops.includes("NEG")` detection); noSplit
-    // keeps the two operands literal. This test is about M32 only.
-    const asm = new Assembler(1, layoutSeed, { weave: false });
+    // NEG/MUL that would break the `ops.includes("NEG")` detection); fuse:false
+    // isolates it from M45 FUSE emit (which would fold the MUL into a FUSE before
+    // substitution runs); noSplit keeps the two operands literal. M32 only.
+    const asm = new Assembler(1, layoutSeed, { weave: false, fuse: false });
     const plaintext = asm.assemble([
       { op: "PUSHI", i: 0x1234, noSplit: true },
       { op: "PUSHI", i: 0x5678, noSplit: true },
@@ -1179,34 +1180,49 @@ test("M45-C: the fuse:true emit pass rewrites pure binary ops to opaque-keyed FU
   assert.ok(checks >= 900, `expected a dense fuse-emit grid, only ran ${checks} checks`);
 });
 
-test("M45-C: fuse is OFF by default and the fuse:true module stays decodable/value-identical", () => {
-  // Default-OFF rollout (like splitDepth): with no `fuse` option the stream must
-  // contain no FUSE and must match the explicit fuse:false build byte-for-byte.
-  // And fusing must not change the computed value vs the non-fused build.
+test("M45-E: fuse is ON by default; fuse:false opts out byte-identically; both preserve the value", () => {
+  // Default flipped to ON (M45-E): with no `fuse` option the default build must
+  // equal the explicit fuse:true build byte-for-byte, and fuse:false must opt out
+  // byte-identically to a build that never ran the pass. The computed value is
+  // the same whichever way — FUSE is value-exact (SMT-proven, M45-D). Several ops
+  // outside any loop so the 1/2 rate fuses at least one across the seed sweep.
   const prog = [
     { op: "PUSHI", i: 1000, noSplit: true },
     { op: "PUSHI", i: 337, noSplit: true },
-    { op: "ADD" },
+    { op: "ADD" }, // 1337
+    { op: "PUSHI", i: 3, noSplit: true },
+    { op: "MUL" }, // 4011
+    { op: "PUSHI", i: 11, noSplit: true },
+    { op: "SUB" }, // 4000
     { op: "STOREG", g: 0 },
     { op: "HALT" },
   ];
-  for (let layoutSeed = 1; layoutSeed <= 6; layoutSeed++) {
+  const WANT = 4000;
+  let sawFuseInDefault = 0;
+  for (let layoutSeed = 1; layoutSeed <= 12; layoutSeed++) {
     const def = new Assembler(1, layoutSeed, { weave: false }).assemble(prog);
+    const on = new Assembler(1, layoutSeed, { weave: false, fuse: true }).assemble(prog);
+    assert.deepEqual(
+      [...def],
+      [...on],
+      `seed ${layoutSeed}: default must equal explicit fuse:true`,
+    );
+
     const off = new Assembler(1, layoutSeed, { weave: false, fuse: false }).assemble(prog);
-    assert.deepEqual([...def], [...off], `seed ${layoutSeed}: fuse default must equal fuse:false`);
+    const offDec = decodeModule(off, layoutSeed);
+    assert.ok(!offDec.ops.includes("FUSE"), `seed ${layoutSeed}: fuse:false must emit no FUSE`);
 
     const defDec = decodeModule(def, layoutSeed);
-    assert.ok(!defDec.ops.includes("FUSE"), `seed ${layoutSeed}: default build must not emit FUSE`);
-    assert.equal(evalStream(defDec.stream, defDec.pool), 1337, `seed ${layoutSeed}: default value`);
+    if (defDec.ops.includes("FUSE")) sawFuseInDefault++;
 
-    const on = new Assembler(1, layoutSeed, { weave: false, fuse: true }).assemble(prog);
-    const onDec = decodeModule(on, layoutSeed);
+    assert.equal(evalStream(defDec.stream, defDec.pool), WANT, `seed ${layoutSeed}: default value`);
     assert.equal(
-      evalStream(onDec.stream, onDec.pool),
-      1337,
-      `seed ${layoutSeed}: fuse:true must preserve the value`,
+      evalStream(offDec.stream, offDec.pool),
+      WANT,
+      `seed ${layoutSeed}: fuse:false value`,
     );
   }
+  assert.ok(sawFuseInDefault > 0, "the default (fuse-on) build must emit FUSE for some seed");
 });
 
 test("assembler: code over the u16 jump-target limit is rejected (not silently truncated)", () => {

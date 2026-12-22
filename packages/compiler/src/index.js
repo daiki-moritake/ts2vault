@@ -18,7 +18,7 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
  *           hashSeed?: number, keyB?: number, nonce?: number, flatten?: boolean,
  *           flattenChunk?: number, weave?: boolean, weaveRate?: number,
- *           splitDepth?: number, fuse?: boolean }} [opts]
+ *           splitDepth?: number, fuse?: boolean, fuseRate?: number }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening; `hashSeed` (M43-B) keys the hash() finalizer
@@ -45,12 +45,15 @@ import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
  *   integer >= 0, default DEFAULT_SPLIT_DEPTH): 0 reproduces M30's single-level
  *   split, higher turns a split constant into a deeper arithmetic tree whose
  *   leaves — the only pool entries — carry no obvious relation to the constant,
- *   at a modest size/step cost. `fuse` (M45-C, handler semantic merging / Loki
- *   core 2) defaults to FALSE: when true, each pure-arithmetic binary op
- *   (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) is rewritten (per-op, ~1/2) into an
- *   opaque-keyed FUSE superoperator so a static 1:1 opcode→semantics read no
- *   longer holds (docs/design/handler-semantic-merging.md). Off by default while
- *   the superoperator bakes; the differential fuzzer exercises both settings.
+ *   at a modest size/step cost. `fuse` (M45, handler semantic merging / Loki
+ *   core 2) defaults to TRUE (since M45-E): each poolable pure binary op
+ *   (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) is rewritten into an opaque-keyed FUSE
+ *   superoperator so a static 1:1 opcode→semantics read no longer holds (docs/
+ *   design/handler-semantic-merging.md). The rewrite is SMT-proven (M45-D). Pass
+ *   `fuse: false` to disable. `fuseRate` (in (0,1), default DEFAULT_FUSE_RATE) is
+ *   the per-op fuse probability outside loops; inside a loop body it is divided by
+ *   FUSE_LOOP_DIVISOR, because each FUSE adds an opaque-key run that costs once per
+ *   iteration (the same hot-loop limiting weave does).
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
  *            globals: string[], globalIndex: Map<string,number>,
@@ -94,6 +97,7 @@ export function compile(source, opts = {}) {
   if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
   if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;
   if (opts.fuse !== undefined) asmOpts.fuse = opts.fuse;
+  if (opts.fuseRate !== undefined) asmOpts.fuseRate = opts.fuseRate;
   const asm = new Assembler(program.globals.length, layoutSeed, asmOpts);
   const plaintext = asm.assemble(instrs);
   const plaintextSize = plaintext.length;

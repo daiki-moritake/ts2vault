@@ -1886,12 +1886,23 @@ test("differential fuzz: reference interpreter == VM over fixed seeds (both code
       // hashSeed varies per seed (M43-B) and is given to the reference too, so
       // the keyed hash() finalizer is fuzzed and both engines use the same key.
       const hashSeed = 0x51ed + s;
-      const { module, seed, globalIndex } = compile(src, {
-        seed: 0x1234 + s,
-        hashSeed,
-        flatten,
-        flattenChunk: 1 + (s % 6),
-      });
+      let compiled;
+      try {
+        compiled = compile(src, {
+          seed: 0x1234 + s,
+          hashSeed,
+          flatten,
+          flattenChunk: 1 + (s % 6),
+        });
+      } catch (e) {
+        // A generated program whose assembled code exceeds the u16 jump-target
+        // limit (65535 bytes) is a HARD, documented constraint, not a miscompile
+        // (assembler.js Pass 1) — the obfuscation passes, FUSE emit included, only
+        // ADD bytes. Skip it like fuzz/run.mjs does; a real game is nowhere near.
+        if (/code too large for u16 jump targets/.test(e.message)) continue;
+        throw e;
+      }
+      const { module, seed, globalIndex } = compiled;
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
       const r = await differential(src, makeVm, { ticks: TICKS, seed: s, hashSeed });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);
@@ -1938,12 +1949,21 @@ test("M31: the fuzz generator still exercises the trap paths (shrink guard)", as
     }
     for (const flatten of [true, false]) {
       const hashSeed = 0x51ed + s;
-      const { module, seed, globalIndex } = compile(src, {
-        seed: 0x1234 + s,
-        hashSeed,
-        flatten,
-        flattenChunk: 1 + (s % 6),
-      });
+      let compiled;
+      try {
+        compiled = compile(src, {
+          seed: 0x1234 + s,
+          hashSeed,
+          flatten,
+          flattenChunk: 1 + (s % 6),
+        });
+      } catch (e) {
+        // u16 jump-target limit (65535 bytes): a hard constraint, not a
+        // miscompile — skip like fuzz/run.mjs and the differential slice above.
+        if (/code too large for u16 jump targets/.test(e.message)) continue;
+        throw e;
+      }
+      const { module, seed, globalIndex } = compiled;
       const makeVm = () => freshVm().then((v) => VaultModule.create(v, module, seed, globalIndex));
       const r = await differential(src, makeVm, { ticks: TICKS, seed: s, hashSeed });
       assert.ok(r.ok, r.ok ? "" : `seed ${s} flatten=${flatten} tick ${r.tick}: ${r.msg}`);

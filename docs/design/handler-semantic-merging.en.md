@@ -265,7 +265,26 @@ implementation are noted inline.
     discipline as the M44-H tests.
   - **Verification:** compiler 175/175 (4 M45-D tests added), lint clean, differential
     fuzzer 230 runs ref==VM (no fuse-path regression).
-  - **Remaining (future default-on PR):** retune the M20/M21 deterministic step budget
-    (a fused instruction runs several arithmetic ops, so the step count grows — pin it in
-    the budget boundary tests) and flip the `fuse` default to true. With the proof gate in
-    place the precondition for defaulting on is met.
+- **step5 cont. — FUSE default-on + loop rate limiting (M45-E, this PR):** the rest of
+  §4 step5 (default-on + step budget). JS only; VM/wire/VERSION unchanged.
+  - **Measured cost:** fusing every op naively inflates hot-loop per-tick steps ~1.9–2.2x
+    (counter-loop 2.24x, branchy-bits 1.89x, divmod 1.92x), because the opaque-key run
+    (~16 ops per fused op) runs once per iteration — a real STEP_LIMIT (1,000,000) risk.
+  - **Loop rate limiting:** adopt weave's `loopBodyMask` + `LOOP_WEAVE_DIVISOR` pattern.
+    `#fusePass` fuses a straight-line op at `fuseRate` (default 1/2) and a LOOP-BODY op at
+    `fuseRate / FUSE_LOOP_DIVISOR` (default 8); a loop body is still fused (sparsely), so
+    there is no "no FUSE here" tell. Hot-loop inflation drops to ~1.04–1.12x while
+    straight-line code keeps the 1/2 density. The fixed `r() & 1` coin became a
+    `uniform() < rate` draw.
+  - **Default on:** `Assembler` and `compile` default `fuse` to true; `fuse: false` opts
+    out (byte-identical); `fuseRate` is exposed as an option.
+  - **Test follow-ups:** M32 (MUL-substitution isolation) gains `fuse: false`; the M45-C
+    "default off" test becomes M45-E "default on; fuse:false is a byte-identical opt-out";
+    the runtime differential-fuzz / shrink-guard tests gain a u16 code-size-overflow skip
+    (FUSE adds ~16 ops, so the fuzzer's large generated programs can hit the 65535-byte
+    limit — a real game is nowhere near it); bench/steps.mjs gains a fuse column.
+  - **Verification:** compiler 175/175, runtime 105/105 (incl. the M20 budget-boundary
+    tests — the rate limit keeps the boundary intact), differential fuzzer 598 runs
+    ref==VM, lint clean.
+  - This completes handler semantic merging (the M45 series: skeleton → body → emit +
+    opaque key → SMT proof → default on).

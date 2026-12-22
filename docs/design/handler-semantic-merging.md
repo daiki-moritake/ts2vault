@@ -202,5 +202,21 @@ VM 本体に触る初めての難読化変更なので、各ステップを「�
   - **健全性ゲート**: 誤キー（idx 0=ADD を SUB と主張）が counterexample になること、記号鍵が reject される
     ことをテスト（M44-H の「わざと壊す」テストと同型）。
   - **検証**: compiler 175/175（M45-D 4 件追加）、lint クリーン、差分ファザー 230 runs ref==VM（fuse 経路回帰なし）。
-  - **残り（将来の既定 ON 化 PR）**: M20/M21 決定的ステップ予算の再チューニング（融合 1 命令が複数算術を実行する
-    分の step 増を予算境界テストで pin）と `fuse` デフォルト true 化。証明ゲートが入ったので既定化の前提は整った。
+- **step5 続き — FUSE 既定 ON 化 + ループレート制限（M45-E, 本 PR）**: §4 step5 の残り（既定化 + ステップ予算）。
+  JS のみ、VM・wire・VERSION 不変。
+  - **コスト実測**: 単純に全 op を融合すると、不透明鍵列（1 op ≒ 16 命令追加）が毎イテレーション走るため
+    ホットループの per-tick step が **約 1.9〜2.2 倍**（counter-loop 2.24×, branchy-bits 1.89×, divmod 1.92×）。
+    STEP_LIMIT=1,000,000 に対するリスクが大きい。
+  - **ループレート制限**: weave の `loopBodyMask` + `LOOP_WEAVE_DIVISOR` と同型の対策を導入。`#fusePass` が
+    各命令のループ本体内判定を行い、融合確率を**非ループ `fuseRate`（既定 1/2）/ ループ本体 `fuseRate ÷ FUSE_LOOP_DIVISOR`
+    （既定 8）**に分ける。ループ本体も融合ゼロにはしない（それ自体が静的 tell になる）。結果、ホットループの step 増は
+    **~1.04〜1.12 倍**に低下し、非ループ部は 1/2 の密度を維持。固定 `r() & 1` を `uniform() < rate` のレート判定に変更。
+  - **既定 ON**: `Assembler` と `compile` の `fuse` デフォルトを true に。`fuse: false` で opt-out（byte 一致のまま）。
+    `fuseRate` option も公開。
+  - **テスト追従**: M32（MUL 置換の分離）に `fuse: false` を追加、M45-C「既定 OFF」テストを M45-E「既定 ON・
+    fuse:false は byte 一致 opt-out」に書き換え。runtime の差分 fuzz / shrink guard に u16 コードサイズ超過の
+    skip を追加（fuse で ~16 命令増え、fuzz の巨大生成プログラムが 65535 バイト上限に当たるため。実ゲームは遠く及ばない）。
+    bench/steps.mjs に fuse 列を追加し各層のコストを分離。
+  - **検証**: compiler 175/175、runtime 105/105（M20 予算境界テスト含め全緑——レート制限で境界が崩れない）、
+    差分ファザー 598 runs ref==VM、lint クリーン。
+  - これで handler-semantic-merging（M45 系列: 骨格→本体→emit+不透明鍵→SMT 証明→既定 ON）は完了。
