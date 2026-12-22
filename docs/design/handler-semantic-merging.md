@@ -188,5 +188,19 @@ VM 本体に触る初めての難読化変更なので、各ステップを「�
   - **検証**: (a) h_fuse の全意味ビット一致テスト（Rust 57/57）、(b) emit パスの値一致 + 全 8 プール網羅 +
     デフォルト OFF/byte 一致テスト（compiler 171/171）、(c) 差分ファザーで `fuse` を flatten と連動させ
     両設定を網羅（750 runs ref==VM、FUSE 命令 10 万個超を走行）、(d) ランタイム 105/105。
-  - **step5（次 PR 予定）**: M44-H `symEvalOps` による FUSE の SMT 証明（鍵固定時の全 i32 等価）、
-    `select` の網羅、M20/M21 決定的ステップ予算の再チューニング、将来的な既定 ON 化。
+- **step5 — FUSE の SMT 証明（M45-D, 本 PR）**: §4 step5 の検証(a)(b)を実装。JS のみ（mba.js +
+  mba.smt.test.js）、VM・wire フォーマット・VERSION は不変。
+  - **`symEvalOps` に SHL/SHR/FUSE を追加**: SHL=`bvshl`、SHR=`bvashr`（算術右シフト。VM の h_shr /
+    Rust `wrapping_shr` / JS `>>` と一致）。カウントは `b & 31` を BitVec 定数でマスク（term の
+    `.ctx` から生成し、`symEvalOps` のシグネチャは不変）。FUSE は鍵を**具体 BitVecVal** に限定し
+    （記号鍵だとインデックスが記号化して単一式にならない——コンパイラは常に定数鍵を emit するので正当）、
+    `pool[k & 7]` の該当 base op だけを同じ `symEvalOps` で記号計算（モデルが per-op モデルから乖離しない）。
+  - **`proveFuse(Z3)`**: 各 idx 0..7 × 代表鍵 3 クラス（idx, idx+8, idx-8）について、`FUSE`（具体鍵）が
+    `FUSE_POOL[idx](a,b)` と全 2^32×2^32 入力で等価であることを `unsat` で証明（計 24 proofs）。idx-8 は
+    低 3 ビットが idx の負鍵なので、セレクタが two's complement の下位 3 ビットであること（不透明鍵が依存する
+    性質）も同時に pin。`FUSE_POOL` を mba.js からエクスポートし、VM プール順の JS 側単一の真実にする。
+  - **健全性ゲート**: 誤キー（idx 0=ADD を SUB と主張）が counterexample になること、記号鍵が reject される
+    ことをテスト（M44-H の「わざと壊す」テストと同型）。
+  - **検証**: compiler 175/175（M45-D 4 件追加）、lint クリーン、差分ファザー 230 runs ref==VM（fuse 経路回帰なし）。
+  - **残り（将来の既定 ON 化 PR）**: M20/M21 決定的ステップ予算の再チューニング（融合 1 命令が複数算術を実行する
+    分の step 増を予算境界テストで pin）と `fuse` デフォルト true 化。証明ゲートが入ったので既定化の前提は整った。

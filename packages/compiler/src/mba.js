@@ -157,6 +157,14 @@ function baseResult(op, a, b) {
   return evalOps([op], op === "NEG" ? [a] : [a, b]);
 }
 
+// The FUSE superoperator's pure-arithmetic pool, in slot order. This is the JS
+// single source of truth for the pool the VM's h_fuse computes and selects from
+// (crates/ts2vault-vm/src/vm.rs) and that evalOps/evalStream mirror: FUSE pushes
+// FUSE_POOL[k & 7] applied to (a, b). The entries are exactly the i32 binary ops
+// SMT can model, which is what lets proveFuse treat FUSE as a verifiable rewrite.
+// Order MUST match vm.rs / decode.js / mba.js evalOps.
+export const FUSE_POOL = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR", "SHL", "SHR"];
+
 // How many operands a base op consumes.
 const ARITY = {
   ADD: 2,
@@ -165,6 +173,8 @@ const ARITY = {
   BAND: 2,
   BOR: 2,
   BXOR: 2,
+  SHL: 2,
+  SHR: 2,
   DIV: 2,
   MOD: 2,
   NEG: 1,
@@ -280,8 +290,10 @@ export function verifyPool(pool = POOL) {
 // passed in by the test. These functions are pure given that Context.
 
 // Which base ops the SMT encoder can model as a pure bitvector identity. DIV/MOD
-// are excluded on purpose (trap + INT_MIN/-1 wrap); see the block comment.
-const SMT_MODELABLE = new Set(["ADD", "SUB", "MUL", "NEG", "BAND", "BOR", "BXOR"]);
+// are excluded on purpose (trap + INT_MIN/-1 wrap); see the block comment. SHL/SHR
+// (M45-D) are modelable — bvshl / bvashr with the count masked to 5 bits — and are
+// needed because they are FUSE_POOL entries that proveFuse verifies as base ops.
+const SMT_MODELABLE = new Set(["ADD", "SUB", "MUL", "NEG", "BAND", "BOR", "BXOR", "SHL", "SHR"]);
 
 // Symbolic evaluator: run an op sequence over a stack of Z3 BitVec(32) terms,
 // the exact mirror of evalOps but symbolic. `Z3` is a Context's API object
@@ -342,6 +354,30 @@ export function symEvalOps(ops, stack) {
         st.push(a.xor(b));
         break;
       }
+      case "SHL": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        // The VM masks the shift count to 5 bits (b & 31) before shifting, so the
+        // count is always in 0..31 and bvshl is exactly the VM's wrapping SHL.
+        // The mask constant is built from the term's own Context (symEvalOps takes
+        // no Z3 handle), matching the operand's 32-bit sort.
+        const mask = a.ctx.BitVec.val(31, 32);
+        st.push(a.shl(b.and(mask)));
+        break;
+      }
+      case "SHR": {
+        need(2);
+        const b = st.pop(),
+          a = st.pop();
+        // Arithmetic (sign-preserving) right shift: Z3's `.shr` is bvashr, which
+        // matches the VM's h_shr / Rust `wrapping_shr` and JS `>>`. (`.lshr` is
+        // the logical one, used by USHR — not in the FUSE pool.) Count masked to
+        // 5 bits like SHL.
+        const mask = a.ctx.BitVec.val(31, 32);
+        st.push(a.shr(b.and(mask)));
+        break;
+      }
       case "DUP":
         need(1);
         st.push(st[st.length - 1]);
@@ -360,6 +396,33 @@ export function symEvalOps(ops, stack) {
         const t = st[n - 1];
         st[n - 1] = st[n - 2];
         st[n - 2] = t;
+        break;
+      }
+      case "FUSE": {
+        // Handler semantic merging (M45). Pop k, b, a. The key k selects one of
+        // the FUSE_POOL semantics; the VM computes the whole pool and pushes
+        // pool[k & 7]. For a SOUND symbolic model the key MUST be CONCRETE — a
+        // symbolic k would make the selected index symbolic, so the result would
+        // not be a single bitvector term. The compiler always emits FUSE with a
+        // fixed key (the opaque-key run reduces to a build-time constant), so the
+        // proof models exactly that: one idx per invocation. Reject a symbolic key
+        // rather than silently branch, mirroring the SMT_MODELABLE discipline.
+        need(3);
+        const k = st.pop();
+        const b = st.pop(),
+          a = st.pop();
+        if (!a.ctx.isBitVecVal(k)) {
+          throw new Error("mba symEvalOps: FUSE key must be a concrete BitVec value for SMT");
+        }
+        // k is a bitvector literal; read its low 3 bits as the pool index.
+        // `.value()` is a BigInt in 0..2^32 (negatives in two's complement), so
+        // `& 7n` gives the same index as the VM's `k & 7` (e.g. -1 -> 7).
+        const idx = Number(k.value() & 7n);
+        // Model the selected semantic ONLY — the unselected pool entries are pure
+        // and side-effect-free, so they are irrelevant to the pushed value (and
+        // modeling them would just add dead terms). Reuse this same evaluator so
+        // the FUSE model can never drift from the per-op models above.
+        st.push(...symEvalOps([FUSE_POOL[idx]], [a, b]));
         break;
       }
       default:
@@ -426,4 +489,72 @@ export async function provePool(Z3, pool = POOL) {
     }
   }
   return { ok: failures.length === 0, proven, skipped, failures };
+}
+
+// --- M45-D: SMT proof of the FUSE superoperator -----------------------------
+//
+// FUSE folds the whole FUSE_POOL and pushes pool[k & 7] (vm.rs h_fuse). The
+// compiler emits it with a build-time-constant key, so for a given build each
+// FUSE instance behaves as exactly one pool op. This proves that behavior is
+// EXACT over all 2^32 inputs, for every residue class of the key: for each idx
+// 0..7, `FUSE` with any key k where k & 7 == idx computes FUSE_POOL[idx](a, b)
+// for all a, b. We check representative keys per class — idx itself, idx + 8
+// (a higher multiple), and a NEGATIVE key whose low 3 bits are idx — so the
+// proof also pins that the selector is the low 3 bits (two's complement), the
+// property the opaque-key builder relies on (docs/design/
+// handler-semantic-merging.md §7). Each check is a real `unsat` over symbolic
+// a, b — a proof, not a sample — reusing the same symEvalOps model as the VM.
+
+// The key values proved per index: the index, a wrapped-around higher value, and
+// a negative whose low 3 bits equal the index (two's complement).
+function fuseKeysFor(idx) {
+  return [idx, idx + 8, idx - 8];
+}
+
+// Prove FUSE for one (idx, key) pair: FUSE with that concrete key equals
+// FUSE_POOL[idx] over all a, b. Returns a proveRewrite-shaped result.
+export async function proveFuseKey(idx, key, Z3) {
+  const { BitVec, Solver } = Z3;
+  const baseOp = FUSE_POOL[idx];
+  const a = BitVec.const("a", 32);
+  const b = BitVec.const("b", 32);
+  let want, got;
+  try {
+    want = symEvalOps([baseOp], [a, b]);
+    // FUSE consumes [a, b, k]; the key is a concrete bitvector literal.
+    got = symEvalOps(["FUSE"], [a, b, BitVec.val(key, 32)]);
+  } catch (e) {
+    return { status: "skipped", reason: e.message };
+  }
+  if (got.length !== 1 || want.length !== 1) {
+    return { status: "counterexample", model: `not stack-neutral (|got|=${got.length})` };
+  }
+  const solver = new Solver();
+  solver.add(got[0].neq(want[0])); // seek a, b where FUSE(key) != base op
+  const res = await solver.check();
+  if (res === "unsat") return { status: "proven" };
+  if (res === "sat") {
+    const m = solver.model();
+    return {
+      status: "counterexample",
+      model: `key=${key} idx=${idx}: a=${m.eval(a)}, b=${m.eval(b)}`,
+    };
+  }
+  return { status: "unknown" };
+}
+
+// Prove the WHOLE FUSE superoperator: every pool index, every representative key
+// class. Returns { ok, proven, failures } (ok iff no counterexample), with
+// `failures` listing any (idx, key) the solver disproved or could not model.
+export async function proveFuse(Z3) {
+  let proven = 0;
+  const failures = [];
+  for (let idx = 0; idx < FUSE_POOL.length; idx++) {
+    for (const key of fuseKeysFor(idx)) {
+      const r = await proveFuseKey(idx, key, Z3);
+      if (r.status === "proven") proven++;
+      else failures.push({ idx, key, op: FUSE_POOL[idx], status: r.status, model: r.model });
+    }
+  }
+  return { ok: failures.length === 0, proven, failures };
 }

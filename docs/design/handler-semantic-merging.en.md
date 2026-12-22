@@ -244,6 +244,28 @@ implementation are noted inline.
     value-exact + all-8-pool-coverage + default-OFF/byte-identical tests (compiler
     171/171); (c) differential fuzzer with `fuse` tied to `flatten` so both settings are
     covered (750 runs ref==VM, >100k FUSE ops exercised); (d) runtime 105/105.
-  - **step5 (next PR):** SMT-prove FUSE via M44-H `symEvalOps` (all-i32 equivalence for a
-    fixed key), exhaustive `select` coverage, retune the M20/M21 deterministic step
-    budget, and eventually default the option on.
+- **step5 — SMT proof of FUSE (M45-D, this PR):** implements §4 step5's verification
+  (a)/(b). JS only (mba.js + mba.smt.test.js); the VM, wire format, and VERSION are
+  unchanged.
+  - **`symEvalOps` gains SHL/SHR/FUSE:** SHL is `bvshl`, SHR is `bvashr` (arithmetic
+    right shift — matches the VM's h_shr / Rust `wrapping_shr` / JS `>>`). The count is
+    masked `b & 31` with a BitVec constant built from the term's own `.ctx` (so
+    `symEvalOps`'s signature is unchanged). FUSE requires a **concrete BitVec** key (a
+    symbolic key would make the index symbolic, so the result wouldn't be one term — and
+    the compiler always emits a constant key), then models only `FUSE_POOL[k & 7]` via
+    the same `symEvalOps`, so the FUSE model can't drift from the per-op models.
+  - **`proveFuse(Z3)`:** for each idx 0..7 × three representative key classes (idx,
+    idx+8, idx-8), prove `FUSE` (concrete key) equals `FUSE_POOL[idx](a,b)` over all
+    2^32×2^32 inputs (`unsat`; 24 proofs total). idx-8 is a negative key whose low 3
+    bits are idx, so it also pins that the selector is the two's-complement low 3 bits
+    (the property the opaque key relies on). `FUSE_POOL` is exported from mba.js as the
+    JS single source of truth for the VM's pool order.
+  - **Soundness gate:** a mis-keyed claim (idx 0 = ADD asserted equal to SUB) must be a
+    counterexample, and a symbolic key must be rejected — the same "deliberately broken"
+    discipline as the M44-H tests.
+  - **Verification:** compiler 175/175 (4 M45-D tests added), lint clean, differential
+    fuzzer 230 runs ref==VM (no fuse-path regression).
+  - **Remaining (future default-on PR):** retune the M20/M21 deterministic step budget
+    (a fused instruction runs several arithmetic ops, so the step count grows — pin it in
+    the budget boundary tests) and flip the `fuse` default to true. With the proof gate in
+    place the precondition for defaulting on is met.
