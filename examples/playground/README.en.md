@@ -27,7 +27,8 @@ npm -w ts2vault-playground run preview
 
 ## What it does
 
-- Write `.ts2` in the left editor (one-click to switch examples).
+- Write `.ts2` in the left editor (one-click to switch examples — calculation,
+  state, drawing, built-ins, fixed-point helpers, and integer `isqrt`).
 - **Compile & Run** compiles with the real compiler in the browser, loads the
   module into the VM, and runs ticks.
 - **Run** tab: paints `draw()` output on a `<canvas>`; step frames with Tick / Loop.

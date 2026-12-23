@@ -8,7 +8,7 @@
 // API (loadVm + VaultModule), the same core the React/Vue/Svelte bindings wrap.
 
 import "./style.css";
-import { compile, CompileError } from "@ts2vault/compiler";
+import { compile, CompileError, VERSION as BYTECODE_VERSION } from "@ts2vault/compiler";
 import { loadVm, VaultModule } from "@ts2vault/runtime";
 import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
 import { EXAMPLES } from "./examples.js";
@@ -287,7 +287,8 @@ $loop.addEventListener("click", () => (state.running ? stopLoop() : startLoop())
 $reset.addEventListener("click", resetRun);
 
 // --- renderers --------------------------------------------------------------
-const BYTECODE_VERSION = 7; // informational; matches opcodes.js VERSION
+// BYTECODE_VERSION is imported from the compiler (its real VERSION), so the
+// Bytecode pane never shows a stale hardcoded number when a new opcode bumps it.
 
 function renderRunStats() {
   $runStats.textContent = `ticks ${state.ticks} · ${state.lastSteps} VM steps/tick`;

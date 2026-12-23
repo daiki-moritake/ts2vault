@@ -127,3 +127,8 @@ export function compile(source, opts = {}) {
 }
 
 export { CompileError } from "./frontend-ts.js";
+
+// The current bytecode wire-format VERSION, re-exported so a consumer (e.g. the
+// playground's Bytecode pane) can display it without hardcoding a number that
+// goes stale when a new opcode bumps it. See src/opcodes.js.
+export { VERSION } from "./opcodes.js";

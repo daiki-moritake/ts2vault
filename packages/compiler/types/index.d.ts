@@ -102,3 +102,10 @@ export class CompileError extends Error {
   /** A rendered source-frame excerpt, when known. */
   frame?: string;
 }
+
+/**
+ * The current bytecode wire-format VERSION a {@link compile} result targets.
+ * Re-exported so a consumer can display it without hardcoding a number that
+ * goes stale when a new opcode bumps it.
+ */
+export const VERSION: number;
