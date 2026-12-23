@@ -12,8 +12,9 @@ async function compileRun(page) {
 test("boots with the first example and a source editor", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("#src")).toBeVisible();
-  const src = await page.locator("#src").inputValue();
-  expect(src).toContain("export function tick");
+  // Boot populates the editor asynchronously (it awaits a possible shared-link
+  // decode), so wait for the value rather than reading it once.
+  await expect(page.locator("#src")).toHaveValue(/export function tick/);
   // Starts in the ready (not-yet-compiled) state.
   await expect(page.locator("#status")).toContainText(/Ready/i);
   const s = await pgState(page);
@@ -145,4 +146,35 @@ test("the Bytecode pane shows the current wire VERSION (not a stale literal)", a
   expect(version).toBeGreaterThanOrEqual(9); // ISQRT (M47) bumped it to 9
   // The status line reports the same VERSION the Bytecode pane shows.
   await expect(page.locator("#status")).toContainText(`VERSION ${version}`);
+});
+
+test("Share link encodes the source into the URL fragment and it round-trips", async ({ page }) => {
+  await page.goto("/");
+  const unique = `let shared_marker_42: i32;\nexport function tick(): void { shared_marker_42 = isqrt(2025); }`;
+  await page.locator("#src").fill(unique);
+  // Click Share: it writes the fragment into the address bar (clipboard may be
+  // blocked in headless, but the address-bar reflection does not depend on it).
+  await page.getByRole("button", { name: /Share link|Copied|address bar/ }).click();
+  await expect(page).toHaveURL(/#.+/); // a non-empty fragment appeared
+  const sharedUrl = page.url();
+  expect(sharedUrl).toContain("#");
+
+  // Open the shared URL fresh: the editor must restore the exact source.
+  const page2 = await page.context().newPage();
+  await page2.goto(sharedUrl);
+  await expect(page2.locator("#src")).toHaveValue(unique);
+  await expect(page2.locator("#status")).toContainText(/shared program/i);
+  // And it actually compiles + runs: isqrt(2025) == 45.
+  await page2.getByRole("button", { name: /Compile & Run/ }).click();
+  await expect(page2.locator("#status")).toContainText(/compiled/i);
+  const s = await page2.evaluate(() => window.__ts2vaultPlayground.getState());
+  expect(s.slots.shared_marker_42).toBe(45);
+  await page2.close();
+});
+
+test("a malformed share fragment falls back to the default example", async ({ page }) => {
+  await page.goto("/#1@@@not-a-valid-token@@@");
+  // Bad token -> null -> the first example loads, no crash, ready state.
+  await expect(page.locator("#src")).toHaveValue(/export function tick/);
+  await expect(page.locator("#status")).toContainText(/Ready/i);
 });

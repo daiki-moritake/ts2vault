@@ -12,6 +12,7 @@ import { compile, CompileError, VERSION as BYTECODE_VERSION } from "@ts2vault/co
 import { loadVm, VaultModule } from "@ts2vault/runtime";
 import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
 import { EXAMPLES } from "./examples.js";
+import { shareUrl, decodeShare, tokenFromLocation } from "./share.js";
 
 const WASM_URL = "/ts2vault_vm.wasm";
 
@@ -52,7 +53,10 @@ $app.innerHTML = `
     <section class="pane editor-pane">
       <div class="pane-head">
         <span>source<span class="muted"> · .ts2</span></span>
-        <button id="run" class="btn">Compile &amp; Run ▶</button>
+        <div class="pane-head-actions">
+          <button id="share" class="btn small ghost" title="Copy a link that reopens this exact program">Share link 🔗</button>
+          <button id="run" class="btn">Compile &amp; Run ▶</button>
+        </div>
       </div>
       <div class="editor-wrap">
         <pre class="gutter" id="gutter" aria-hidden="true"></pre>
@@ -95,6 +99,7 @@ const $src = document.getElementById("src");
 const $gutter = document.getElementById("gutter");
 const $status = document.getElementById("status");
 const $run = document.getElementById("run");
+const $share = document.getElementById("share");
 const $tick = document.getElementById("tick");
 const $loop = document.getElementById("loop");
 const $reset = document.getElementById("reset");
@@ -145,6 +150,15 @@ function loadExample(ex, btn) {
   btn.classList.add("active");
   stopLoop();
   setStatus("", "");
+  // Switching to an example drops any shared-program fragment so the address bar
+  // no longer points at the old shared source.
+  if (location.hash) {
+    try {
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch {
+      // non-fatal (sandboxed context)
+    }
+  }
 }
 
 // --- tabs -------------------------------------------------------------------
@@ -286,6 +300,49 @@ $tick.addEventListener("click", doTick);
 $loop.addEventListener("click", () => (state.running ? stopLoop() : startLoop()));
 $reset.addEventListener("click", resetRun);
 
+// --- share link -------------------------------------------------------------
+// Build a link that carries the current source in the URL fragment (never sent
+// to a server), put it on the clipboard, and reflect it in the address bar so a
+// manual copy works too. The fragment is updated without reloading the page.
+let shareResetTimer = 0;
+async function copyShareLink() {
+  let url;
+  try {
+    url = await shareUrl($src.value);
+  } catch (err) {
+    setStatus("could not build a share link: " + String(err.message || err), "err");
+    return;
+  }
+  // Reflect it in the address bar (history.replaceState avoids a reload / new
+  // history entry and does not trigger our hashchange guard).
+  try {
+    history.replaceState(null, "", url);
+  } catch {
+    // Non-fatal (e.g. sandboxed about:blank); the clipboard copy still works.
+  }
+  let copied = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    }
+  } catch {
+    copied = false; // clipboard blocked (permissions / insecure context)
+  }
+  $share.textContent = copied ? "Copied ✓" : "Link in address bar";
+  setStatus(
+    copied
+      ? "Share link copied to the clipboard — it reopens this exact program."
+      : "Share link is in the address bar (clipboard was blocked) — copy it from there.",
+    "ok",
+  );
+  clearTimeout(shareResetTimer);
+  shareResetTimer = setTimeout(() => {
+    $share.textContent = "Share link 🔗";
+  }, 2000);
+}
+$share.addEventListener("click", copyShareLink);
+
 // --- renderers --------------------------------------------------------------
 // BYTECODE_VERSION is imported from the compiler (its real VERSION), so the
 // Bytecode pane never shows a stale hardcoded number when a new opcode bumps it.
@@ -375,15 +432,32 @@ function escapeHtml(s) {
 }
 
 // --- boot -------------------------------------------------------------------
-$src.value = state.example.source;
-syncGutter();
-renderRunStats();
-setStatus("Ready. Press Compile & Run.", "");
+// If the URL fragment carries a shared program, restore it into the editor
+// (overriding the default example); otherwise start on the first example. The
+// decode is async (gzip), so booting is too.
+async function boot() {
+  const shared = await decodeShare(tokenFromLocation());
+  if (shared !== null) {
+    $src.value = shared;
+    // A shared program doesn't match any example chip; clear the active state.
+    document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+    state.example = { source: shared }; // no initial/screen: a shared snippet is standalone
+    setStatus("Loaded a shared program from the link. Press Compile & Run.", "");
+  } else {
+    $src.value = state.example.source;
+    setStatus("Ready. Press Compile & Run.", "");
+  }
+  syncGutter();
+  renderRunStats();
+}
+boot();
 
 // Expose a couple of hooks for the e2e suite (mirrors the demos).
 window.__ts2vaultPlayground = {
   compileAndRun,
   doTick,
+  copyShareLink,
+  getSource: () => $src.value,
   getState: () => ({ ticks: state.ticks, trap: state.trap, slots: readAllSlots() }),
 };
 function readAllSlots() {
