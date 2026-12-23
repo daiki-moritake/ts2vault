@@ -25,6 +25,25 @@ npm -w ts2vault-playground run build
 npm -w ts2vault-playground run preview
 ```
 
+## Deploy (GitHub Pages)
+
+`.github/workflows/pages.yml` builds the playground and deploys it to GitHub
+Pages on every push to `main` (fully static, no backend). A project site is
+served from a sub-path (`https://<owner>.github.io/<repo>/`), so the Pages build
+sets that sub-path as its base; the wasm fetch follows it via
+`import.meta.env.BASE_URL`.
+
+Reproduce the Pages build locally:
+
+```bash
+PLAYGROUND_BASE=/ts2vault/ npm -w ts2vault-playground run build:pages
+```
+
+> **Prerequisite:** enable Pages with **Source: GitHub Actions** (Settings →
+> Pages). Pages on a private repo needs a paid plan; once the repo is public it
+> works on the free tier. Until it is enabled, only the deploy step fails
+> ("Pages not enabled") — nothing else is affected.
+
 ## What it does
 
 - Write `.ts2` in the left editor (one-click to switch examples — calculation,

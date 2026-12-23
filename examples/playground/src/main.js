@@ -14,7 +14,10 @@ import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
 import { EXAMPLES } from "./examples.js";
 import { shareUrl, decodeShare, tokenFromLocation } from "./share.js";
 
-const WASM_URL = "/ts2vault_vm.wasm";
+// Base-relative so a sub-path deploy (GitHub Pages serves at /<repo>/) resolves
+// the VM wasm correctly. BASE_URL is "/" in dev and "/<repo>/" in a Pages build;
+// it always ends in "/", so a bare filename appends cleanly.
+const WASM_URL = import.meta.env.BASE_URL + "ts2vault_vm.wasm";
 
 // --- one-time VM wasm load (shared by every compile) ------------------------
 let vmPromise = null;

@@ -24,6 +24,23 @@ npm -w ts2vault-playground run build
 npm -w ts2vault-playground run preview
 ```
 
+## 公開（GitHub Pages）
+
+`main` への push ごとに `.github/workflows/pages.yml` がプレイグラウンドをビルドして
+GitHub Pages に自動デプロイします（完全静的・バックエンド不要）。プロジェクトサイトは
+`https://<owner>.github.io/<repo>/` のサブパスで配信されるため、Pages 用ビルドは
+そのサブパスを base に設定します（wasm の fetch は `import.meta.env.BASE_URL` 経由で追従）。
+
+ローカルで同じビルドを再現:
+
+```bash
+PLAYGROUND_BASE=/ts2vault/ npm -w ts2vault-playground run build:pages
+```
+
+> **前提**: リポジトリ設定の Settings → Pages で **Source: GitHub Actions** を有効化して
+> ください。private リポジトリの Pages は有料プランが必要で、public 化後は無料枠で使えます。
+> 有効化前はデプロイ step が「Pages not enabled」で失敗するだけで、他には影響しません。
+
 ## できること
 
 - 左エディタに `.ts2` を書く（サンプルをワンクリックで切替。計算・状態・描画・組み込み・
