@@ -21,7 +21,10 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
   font-size: 14px;
 }
 #app {
@@ -115,6 +118,11 @@ main {
   border-bottom: 1px solid var(--border);
   font-size: 13px;
   color: var(--muted-2);
+}
+.pane-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* editor */

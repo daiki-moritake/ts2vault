@@ -36,6 +36,9 @@ npm -w ts2vault-playground run preview
   every compile, opcode permutation) plus sizes and the per-build seeds.
 - **State** tab: every state slot (`let x: i32;`) read back live from the VM.
 - Compile errors show with line, column, and a code frame.
+- **Share link 🔗**: copies a link that carries the current source, gzip-compressed,
+  in the URL fragment (after `#`, so it is never sent to a server). Opening the link
+  restores that source — no backend, nothing leaked.
 
 ## How it works / notes
 
