@@ -15,16 +15,16 @@ adheres to [Semantic Versioning](https://semver.org/).
 >   and compiler ship and update together, so this is never a compatibility
 >   problem, but when the format changes this number bumps and an old module is
 >   rejected by a new VM with `bad-version` (a module is a per-build artifact, so
->   there is no operational impact). Currently **8**.
+>   there is no operational impact). Currently **9**.
 >
 > The packages are not on npm yet (`private: true`). Install via tarball / npm
 > workspace / Vite `resolve.alias` (see [docs/quickstart.en.md](docs/quickstart.en.md)).
 
 ## [Unreleased]
 
-Changes since the 0.1.0 snapshot (M1–M41). Bytecode VERSION is now **8** (M45's
-`FUSE` superoperator bumped it 7→8). The npm packages are unpublished, so the
-next versioning promotes this section.
+Changes since the 0.1.0 snapshot (M1–M41). Bytecode VERSION is now **9** (M45's
+`FUSE` superoperator bumped it 7→8, M47's `ISQRT` 8→9). The npm packages are
+unpublished, so the next versioning promotes this section.
 
 ### Added — language (`.ts2`)
 
@@ -43,6 +43,13 @@ next versioning promotes this section.
   intermediate). All lower to existing IR (no new VM op) and const-fold.
   **Breaking:** these names are now reserved built-ins, so a user function of the
   same name is no longer allowed.
+- **Integer square root `isqrt(x)`** (M47). `floor(sqrt(x))`, with `x < 0`
+  giving `0` (a branch-free sign mask; never traps over the whole domain).
+  Unlike the M46 helpers the bit-by-bit method has no finite expression-tree
+  form (it blows up exponentially), so it lowers to a **dedicated VM opcode
+  `ISQRT`** (append-only, slot 43). Const-folds; its argument is evaluated once,
+  so a function call is allowed. **Bytecode VERSION 8→9.** **Breaking:** `isqrt`
+  is now a reserved built-in (no user function of the same name). (M47)
 
 ### Added — obfuscation & protection
 
@@ -89,10 +96,10 @@ next versioning promotes this section.
 ### Notes
 
 - The obfuscation and helper changes are **value- and behavior-preserving**
-  (obfuscation preserves values; `FUSE` is SMT-proven; `hash()` and the new
-  helpers are deterministic). Only `FUSE` (M45) adds a VM op, bumping bytecode
-  VERSION 7→8. A shipped module is a per-build artifact, so there is no
-  operational impact.
+  (obfuscation preserves values; `FUSE` is SMT-proven; `hash()`, the M46 helpers
+  and `isqrt` are deterministic). Two changes add a VM op — `FUSE` (M45, 7→8) and
+  `ISQRT` (M47, 8→9) — both append-only. A shipped module is a per-build
+  artifact, so there is no operational impact.
 - `hash()` is **obfuscation, not encryption**. Low-entropy secrets are breakable
   by dictionary/brute force. Real secret protection belongs on the server
   (`docs/design/hash-reduction.md` §6–§7).

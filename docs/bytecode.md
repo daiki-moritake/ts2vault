@@ -1,4 +1,4 @@
-# 独自バイトコード／VM 仕様 (v7)
+# 独自バイトコード／VM 仕様 (v9)
 
 English: **[bytecode.en.md](bytecode.en.md)**
 
@@ -13,7 +13,7 @@ English: **[bytecode.en.md](bytecode.en.md)**
 ```
 offset  size   field
 0       4      magic = 0x42 0x32 0x56 0x00  ("B2V\0")
-4       2      version (u16, LE) = 6
+4       2      version (u16, LE) = 9
 6       2      num_globals (u16, LE)   ; 状態スロット数 (= 線形メモリ state 領域)
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; オペコード多態化の seed
@@ -106,8 +106,13 @@ offset  size   field
 | `SWAP`    | 39 | —        | a b → b a      | top 2 を入れ替え（スタックシャッフル） |
 | `MULFP`   | 40 | —        | a b s → ((a*b)>>(s&31)) | 固定小数点乗算。**64bit 中間**で計算してから i32 へ narrow（素の `MUL`＋`SHR` では積が 32bit を溢れて壊れる） |
 | `DIVFP`   | 41 | —        | a b s → ((a<<(s&31))/b) | 固定小数点除算。分子を 64bit に先行スケール。`b==0` で `div-by-zero` トラップ（`DIV` と同じ） |
+| `ISQRT`   | 43 | —        | x → floor(sqrt(x)) | 整数平方根。`x<0` は `0`（符号マスク、分岐なし）。全域で**トラップしない**。結果は最大 `isqrt(INT_MAX)=46340` |
 
 `MULFP`/`DIVFP`（v7 で追加）はコンパイラの `mulfp(a, b, s)` / `divfp(a, b, s)` 組み込みが生成する。`s`（小数ビット数）はスタックから取るので実行時に変えられ、`& 31` でマスクされる。固定小数点の解説と定石は `examples/recipes/fixed-point/` を参照。
+
+`ISQRT`（v9 で追加、slot 43）はコンパイラの `isqrt(x)` 組み込みが生成する。ビット法（16 ラウンド、2 つの相互依存状態語）は有限の式ツリーに展開できず指数的に膨張するため、M46 のヘルパ（式マクロ）と違い専用オペコードを持つ。分岐なし・全域トータル（負は 0）で、定数は畳み込まれる。
+
+> slot 42（`FUSE`）はユーザー向けでない内部の難読化スーパーオペレータで、意図的にこの表に載せていない。詳細は `docs/design/handler-semantic-merging.md` を参照。
 
 ## 固定長配列（LOADI / STOREI）
 

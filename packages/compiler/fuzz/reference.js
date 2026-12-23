@@ -442,6 +442,25 @@ export class Reference {
         );
         return (args[0] + prod) | 0;
       }
+      case "isqrt": {
+        // Integer square root (M47). Mirrors the VM's h_isqrt / i32.js isqrtI32
+        // bit-for-bit: floor(sqrt(x)) on the u32 magnitude (0 when x < 0, via a
+        // sign mask), branch-free restoring method over 16 rounds. Never traps.
+        const x = args[0] | 0;
+        const mask = (x >> 31) >>> 0;
+        const n = ((x >>> 0) & ~mask) >>> 0;
+        let res = 0 >>> 0;
+        let rem = n >>> 0;
+        let bit = (1 << 30) >>> 0;
+        while (bit !== 0) {
+          const t = (res + bit) >>> 0;
+          const negGe = rem >= t ? 0xffffffff : 0;
+          rem = (rem - ((t & negGe) >>> 0)) >>> 0;
+          res = ((res >>> 1) + ((bit & negGe) >>> 0)) >>> 0;
+          bit = bit >>> 2;
+        }
+        return res | 0;
+      }
     }
     const fn = this.fns.get(name);
     if (!fn) throw new Error(`reference: unknown function '${name}'`);

@@ -298,6 +298,11 @@ export function generate(seed) {
       if (k === "lerp") return `lerp(${pure()}, ${pure()}, ${sub()}, ${sh})`;
       return `${k}(${sub()}, ${sh})`; // tofp / fromfp
     }
+    if (r < 0.85) {
+      // isqrt (M47): a dedicated opcode, total (x<0 -> 0). Its operand is used
+      // exactly once (the opcode pops it), so a call-bearing argument is fine.
+      return `isqrt(${sub()})`;
+    }
     if (r < 0.86) return arrayRead(env, noCall);
     if (r < 0.9) return pick(["-", "~", "!", "+"]) + `(${sub()})`;
     if (r < 0.93) return `(${sub()} as i32)`;

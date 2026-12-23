@@ -291,6 +291,7 @@ impl Vm {
             h_over, h_swap,
             h_mulfp, h_divfp,
             h_fuse,
+            h_isqrt,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -836,6 +837,50 @@ fn h_fuse(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     // targets (a residue expression that is constant mod 8).
     let idx = (k & (FUSE_POOL_LEN - 1)) as usize;
     vm.push(pool[idx])?;
+    Ok(Cont::Go)
+}
+
+// Integer square root (M47): `[.. x] -> [.. floor(sqrt(x))]`, with x < 0 mapped
+// to 0. A total, branch-free primitive — it never traps and never panics, which
+// matters because the crate is `panic = "abort"`.
+//
+// Why a dedicated opcode and not an expression macro (like avg/tofp/lerp in
+// M46): the bit-by-bit method carries TWO interdependent state words (the
+// running result and the remainder) across 16 rounds, each round reading both.
+// Unrolling that into a pure expression tree duplicates the whole prefix at
+// every round, so the IR grows exponentially — there is no finite macro over
+// min/max/shift/compare that computes it. Hence an opcode.
+//
+// Algorithm (Hacker's Delight §11-1, branch-free form). Operate on the u32
+// magnitude of x (0 when x is negative, via a sign mask so there is no branch),
+// then run the classic "restoring" sqrt: `bit` walks the powers of four from
+// 1<<30 down to 1, and at each step we test `rem >= res + bit` and conditionally
+// subtract. The conditional subtract/add is done with a 0/0xFFFF_FFFF mask
+// (`ge.wrapping_neg()`) instead of an `if`, and the subtraction is `wrapping_sub`
+// so it can never underflow-panic. The result is at most isqrt(i32::MAX) = 46340,
+// which fits in i32. Mirrored bit-for-bit by the JS reference (fuzz/reference.js)
+// and the compiler's const fold (frontend-ts.js / i32.js).
+fn h_isqrt(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let x = vm.pop()?;
+    // mask = all-ones if x < 0 (arithmetic shift), else 0. n = x as u32, or 0
+    // when negative — so isqrt of any negative input is 0, with no branch.
+    let mask = (x >> 31) as u32;
+    let n: u32 = (x as u32) & !mask;
+
+    let mut res: u32 = 0;
+    let mut rem: u32 = n;
+    let mut bit: u32 = 1 << 30; // highest power of four <= u32::MAX
+    while bit != 0 {
+        let t = res + bit;
+        // ge = 1 when rem >= t, else 0; neg_ge is its 0/all-ones mask.
+        let ge = (rem >= t) as u32;
+        let neg_ge = ge.wrapping_neg();
+        // Subtract t and set this result bit only when ge; otherwise just halve.
+        rem = rem.wrapping_sub(t & neg_ge);
+        res = (res >> 1) + (bit & neg_ge);
+        bit >>= 2;
+    }
+    vm.push(res as i32)?;
     Ok(Cont::Go)
 }
 
@@ -1753,6 +1798,84 @@ mod tests {
         code.push(b(&l, Op::PushI));
         code.extend_from_slice(&2i32.to_le_bytes());
         code.push(b(&l, Op::Fuse)); // only two on the stack, needs three
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(0, code)).unwrap();
+        let mut vm = Vm::new(m);
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
+    }
+
+    // M47: run a single ISQRT over `x` through the real VM and return the result.
+    fn run_isqrt(x: i32) -> i32 {
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, x);
+        code.push(b(&l, Op::Isqrt));
+        code.push(b(&l, Op::StoreG));
+        code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick().unwrap();
+        vm.get_global(0)
+    }
+
+    // An independent oracle: floor(sqrt(x)) via f64, corrected at the boundary so
+    // f64 rounding can never make it disagree with the exact integer result.
+    fn isqrt_oracle(x: i32) -> i32 {
+        if x < 0 {
+            return 0;
+        }
+        let x = x as i64;
+        let mut r = (x as f64).sqrt() as i64;
+        while (r + 1) * (r + 1) <= x {
+            r += 1;
+        }
+        while r * r > x {
+            r -= 1;
+        }
+        r as i32
+    }
+
+    #[test]
+    fn isqrt_matches_the_oracle_including_squares_and_boundaries() {
+        // Exhaustive over a dense low range, every perfect square and its
+        // neighbors up to the max representable root, and the i32 ceiling.
+        for x in 0..=100_000i32 {
+            assert_eq!(run_isqrt(x), isqrt_oracle(x), "isqrt({x})");
+        }
+        for r in 0..=46_340i64 {
+            let sq = r * r;
+            for d in [-1i64, 0, 1] {
+                let x = sq + d;
+                if (0..=i32::MAX as i64).contains(&x) {
+                    let x = x as i32;
+                    assert_eq!(run_isqrt(x), isqrt_oracle(x), "isqrt({x}) near {r}^2");
+                }
+            }
+        }
+        for x in [i32::MAX, i32::MAX - 1, 2_147_395_600, 2_147_395_599] {
+            assert_eq!(run_isqrt(x), isqrt_oracle(x), "isqrt({x})");
+        }
+        // isqrt(i32::MAX) is the largest possible result and must fit in i32.
+        assert_eq!(run_isqrt(i32::MAX), 46_340);
+    }
+
+    #[test]
+    fn isqrt_of_a_negative_is_zero_and_never_traps() {
+        // The chosen contract: x < 0 -> 0. It is branch-free (a sign mask), so it
+        // must be total for every negative input including i32::MIN, no trap.
+        for x in [-1, -2, -100, -46_340, -2_147_483_647, i32::MIN] {
+            assert_eq!(run_isqrt(x), 0, "isqrt({x}) clamps to 0");
+        }
+    }
+
+    #[test]
+    fn isqrt_underflows_on_an_empty_stack() {
+        // ISQRT pops one value; with none it must underflow-trap, not panic.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        code.push(b(&l, Op::Isqrt));
         code.push(b(&l, Op::Halt));
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);

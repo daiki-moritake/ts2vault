@@ -158,6 +158,13 @@ export function emitExpr(instrs, node) {
       emitExpr(instrs, node.expr);
       instrs.push({ op: "NEG" });
       break;
+    case "isqrt":
+      // Integer square root (M47): push x, then the single ISQRT opcode (it pops
+      // x and pushes floor(sqrt(x)), 0 for x < 0). A fully-constant call folds in
+      // the bytecode peephole below (the `PUSHI x; ISQRT` window).
+      emitExpr(instrs, node.expr);
+      instrs.push({ op: "ISQRT" });
+      break;
     case "not":
       // Logical NOT: NOT maps 0 -> 1 and nonzero -> 0 (see vm.rs h_not).
       emitExpr(instrs, node.expr);
@@ -587,8 +594,8 @@ function reducePeepholeTail(out) {
       return true;
     }
   }
-  // PUSHI a; NEG|NOT  ->  PUSHI fold(a)
-  if ((t1.op === "NEG" || t1.op === "NOT") && isPushi(t2)) {
+  // PUSHI a; NEG|NOT|ISQRT  ->  PUSHI fold(a)
+  if ((t1.op === "NEG" || t1.op === "NOT" || t1.op === "ISQRT") && isPushi(t2)) {
     const v = foldUnaryConst(t1.op, t2.i);
     out.splice(n - 2, 2, { op: "PUSHI", i: v | 0 });
     return true;
