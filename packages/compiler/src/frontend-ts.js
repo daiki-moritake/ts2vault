@@ -51,7 +51,7 @@
 import ts from "typescript";
 import { DRAW } from "./opcodes.js";
 import { mayTrapOrEffect } from "./codegen.js";
-import { foldI32Bin, foldI32Unary, foldFixedPointBin, DIV_BY_ZERO } from "./i32.js";
+import { foldI32Bin, foldI32Unary, foldFixedPointBin, isqrtI32, DIV_BY_ZERO } from "./i32.js";
 import { hashString, finalizerKey } from "./hash.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }.
@@ -91,6 +91,12 @@ const BUILTIN_PURE = new Set([
   "tofp",
   "fromfp",
   "lerp",
+  // Integer square root (M47): isqrt(x) = floor(sqrt(x)) for x >= 0, 0 for x < 0.
+  // Unlike the macros above it does NOT lower to existing ops — the bit-by-bit
+  // method can't be an expression tree without exponential blow-up — so it lowers
+  // to a dedicated ISQRT opcode (vm.rs h_isqrt). Still pure, total (never traps)
+  // and constant-foldable (i32.js isqrtI32). See docs/bytecode.md.
+  "isqrt",
   // hash() reduces a string/char-code sequence to an i32 (FNV-1a + triple32,
   // M43). It is pure and foldable but handled specially in call() because a
   // `hash("literal")` form accepts a multi-char string literal (which the
@@ -743,9 +749,14 @@ class Builder {
         const prod = foldFixedPointBin("MULFP", (b - a) | 0, t, s);
         return (a + prod) | 0;
       }
+      if (fn === "isqrt" && node.arguments.length === 1) {
+        // Mirrors the VM's ISQRT (i32.js isqrtI32) bit-for-bit, so a const init
+        // and a runtime isqrt agree. Total: x < 0 folds to 0.
+        return isqrtI32(this.evalConst(node.arguments[0]) | 0);
+      }
       throw this.err(
         node,
-        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/avg()/mulfp()/divfp()/tofp()/fromfp()/lerp() may be called in a constant expression",
+        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/avg()/mulfp()/divfp()/tofp()/fromfp()/lerp()/isqrt() may be called in a constant expression",
       );
     }
     if (ts.isBinaryExpression(node)) {
@@ -2154,6 +2165,18 @@ class Builder {
       };
     }
 
+    // Integer square root (M47): isqrt(x) -> floor(sqrt(x)), 0 for x < 0. Unlike
+    // the macros above it lowers to a dedicated ISQRT opcode (the bit-by-bit
+    // method has no finite expression-tree form). x is used exactly once (the
+    // opcode pops it), so a function call in x is safe (evaluated once) and
+    // allowed. A fully-constant isqrt folds in evalConst / the bytecode peephole.
+    if (fn === "isqrt") {
+      if (node.arguments.length !== 1) {
+        throw this.err(node, "isqrt() takes exactly 1 argument");
+      }
+      return { kind: "isqrt", expr: this.expr(node.arguments[0]) };
+    }
+
     // User-defined function call -> a real CALL frame.
     const sig = this.sigs.get(fn);
     if (!sig) {
@@ -2458,6 +2481,10 @@ function foldIr(node) {
   if (node.kind === "neg") {
     const v = foldIr(node.expr);
     return v === undefined ? undefined : foldI32Unary("NEG", v);
+  }
+  if (node.kind === "isqrt") {
+    const v = foldIr(node.expr);
+    return v === undefined ? undefined : foldI32Unary("ISQRT", v);
   }
   if (node.kind !== "binop") return undefined;
   const a = foldIr(node.left);

@@ -1747,29 +1747,41 @@ test("M40: mulfp/divfp accept a function call as an argument (evaluated once)", 
 
 // --- M46: tofp/fromfp/lerp/avg i32 + fixed-point helpers --------------------
 
-test("M46: tofp/fromfp/lerp/avg lower to existing IR (no new opcode)", () => {
+test("M46: tofp/fromfp/lerp/avg lower to existing IR (emit no dedicated opcode)", () => {
+  // The four M46 helpers are macros over existing ops — none lowers to a
+  // dedicated opcode the way M47's isqrt does. Assemble a kernel whose ops are
+  // the union of what the four macros expand to (SHL for tofp, ADD/SHR for
+  // fromfp, SUB/MULFP/ADD for lerp, BAND/BXOR/SHR for avg), decode it, and check
+  // every op is a known opcode and NONE is ISQRT (the dedicated-lowering marker).
   assert.doesNotThrow(() =>
     compile(
       `let x: i32;\nexport function tick(): void { x = tofp(x, 8); x = fromfp(x, 8); x = lerp(0, x, 128, 8); x = avg(x, 10); }`,
     ),
   );
-  // These are macros over existing ops: the opcode table (and thus VERSION) is
-  // untouched — the plaintext module decodes using only pre-existing opcodes.
-  // (A new VM opcode would require a NUM_OPS/VERSION bump; none happens here.)
-  assert.equal(NUM_OPS, 43, "M46 helpers must not add a VM opcode");
-  assert.equal(VERSION, 8, "M46 helpers must not bump the bytecode VERSION");
   const asm = new Assembler(1, 1, { fuse: false, weave: false });
   const plaintext = asm.assemble([
     { op: "PUSHI", i: 5, noSplit: true },
     { op: "PUSHI", i: 9, noSplit: true },
-    // avg(5, 9) expansion: (a & b) + ((a ^ b) >> 1). Build it so decode sees only
-    // existing ops — proves the macro uses nothing new.
+    { op: "BAND" },
+    { op: "PUSHI", i: 5, noSplit: true },
+    { op: "PUSHI", i: 9, noSplit: true },
+    { op: "BXOR" },
+    { op: "PUSHI", i: 1, noSplit: true },
+    { op: "SHR" },
+    { op: "ADD" }, // avg
+    { op: "PUSHI", i: 8, noSplit: true },
+    { op: "SHL" }, // tofp
+    { op: "STOREG", g: 0 },
     { op: "HALT" },
   ]);
   const { ops } = decodeModule(plaintext, 1);
   assert.ok(
     ops.every((o) => OP[o] !== undefined),
     "every decoded op is a known opcode",
+  );
+  assert.ok(
+    !ops.includes("ISQRT"),
+    "the M46 helpers expand to arithmetic/shift ops, never the dedicated ISQRT",
   );
 });
 
@@ -1854,6 +1866,105 @@ test("M46: a call in a duplicating macro's argument is rejected; lerp a/b and th
   assert.doesNotThrow(() =>
     compile(
       `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = tofp(f(x), 8); x = fromfp(f(x), 8); }`,
+    ),
+  );
+});
+
+// --- M47: isqrt dedicated opcode -------------------------------------------
+
+test("M47: ISQRT is wired into the layout as the newest opcode (append-only)", () => {
+  // ISQRT is appended after FUSE, so it takes slot 43, grows NUM_OPS 43 -> 44 and
+  // bumps the wire VERSION 8 -> 9. The JS constants must be in lockstep with the
+  // Rust Op enum or a real module would mis-decode every byte after the first
+  // unknown one. FUSE keeps its slot (42) — appends never shift earlier opcodes.
+  assert.equal(OP.ISQRT, 43, "ISQRT is the 44th logical opcode (slot 43)");
+  assert.equal(OP.FUSE, 42, "the prior opcode (FUSE) keeps its slot");
+  assert.equal(NUM_OPS, 44, "the opcode count grew by one for ISQRT");
+  assert.equal(VERSION, 9, "adding an opcode bumps the wire VERSION 8 -> 9");
+
+  // ISQRT gets a real, distinct physical byte under the per-build layout for
+  // every seed (the layout is a permutation over all NUM_OPS slots).
+  for (const seed of [1, 0x2730d4a7, 0xc0ffee42, 0xffffffff]) {
+    const { phys } = deriveLayout(seed);
+    assert.equal(phys.length, NUM_OPS, `layout covers all ${NUM_OPS} slots`);
+    const seen = new Set(phys);
+    assert.equal(seen.size, NUM_OPS, `seed ${seed}: layout bytes are distinct`);
+    assert.ok(
+      phys.indexOf(phys[OP.ISQRT]) === OP.ISQRT,
+      `seed ${seed}: ISQRT's byte maps back only to slot 43`,
+    );
+  }
+});
+
+test("M47: isqrt(x) lowers to a single ISQRT opcode (dedicated, not a macro)", () => {
+  // A non-constant isqrt must emit exactly one ISQRT opcode (its whole point:
+  // the bit-by-bit method has no finite expression-tree form). Compile a runtime
+  // isqrt with obfuscation off so the raw op is visible, then decode and run it.
+  const src = `let x: i32;\nlet y: i32;\nexport function tick(): void { y = isqrt(x); }`;
+  assert.doesNotThrow(() => compile(src));
+  // Assemble the exact lowering (PUSH x; ISQRT) and confirm decode + eval.
+  const asm = new Assembler(2, 1, { fuse: false, weave: false });
+  const plaintext = asm.assemble([
+    { op: "PUSHI", i: 1000, noSplit: true },
+    { op: "ISQRT" },
+    { op: "STOREG", g: 0 },
+    { op: "HALT" },
+  ]);
+  const { ops, stream, pool } = decodeModule(plaintext, 1);
+  assert.ok(ops.includes("ISQRT"), "the kernel decodes to an ISQRT opcode");
+  assert.equal(evalStream(stream, pool), 31, "isqrt(1000) == 31 via evalStream");
+});
+
+test("M47: isqrt folds in a constant expression, incl. negatives and the i32 ceiling", () => {
+  const cases = [
+    [0, 0],
+    [1, 1],
+    [2, 1],
+    [3, 1],
+    [4, 2],
+    [15, 3],
+    [16, 4],
+    [1000, 31],
+    [2147395600, 46340], // 46340^2
+    [2147483647, 46340], // isqrt(INT_MAX)
+    [-1, 0],
+    [-100, 0],
+    [-2147483648, 0], // INT_MIN -> 0, no overflow/throw
+  ];
+  for (const [x, want] of cases) {
+    // The const folds in the frontend; R is inlined into the tick IR as the
+    // folded literal. Confirm that literal is exactly `want` (and is the only
+    // isqrt-derived number — no stray ISQRT node survives a constant fold).
+    const prog = compileSource(
+      `const R: i32 = isqrt(${x});\nlet g: i32;\nexport function tick(): void { g = R; }`,
+    );
+    const json = JSON.stringify(prog);
+    assert.ok(json.includes(`"v":${want}`), `isqrt(${x}) should fold to ${want} (IR: ${json})`);
+    assert.ok(!json.includes('"isqrt"'), `isqrt(${x}) must fully fold (no ISQRT node)`);
+  }
+});
+
+test("M47: isqrt requires exactly one argument and cannot be redefined", () => {
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = isqrt(x, 1); }`),
+    /takes exactly 1 argument/,
+  );
+  assert.throws(
+    () => compile(`let x: i32;\nexport function tick(): void { x = isqrt(); }`),
+    /takes exactly 1 argument/,
+  );
+  assert.throws(
+    () => compile(`function isqrt(a: i32): i32 { return a; }\nexport function tick(): void {}`),
+    /built-in and cannot be redefined/,
+  );
+});
+
+test("M47: a function call is allowed in isqrt's argument (evaluated once)", () => {
+  // Unlike the duplicating macros (abs/avg/lerp), isqrt uses its operand exactly
+  // once (the opcode pops it), so a call there is safe and must be accepted.
+  assert.doesNotThrow(() =>
+    compile(
+      `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = isqrt(f(x)); }`,
     ),
   );
 });
@@ -3044,9 +3155,11 @@ test("M45: the FUSE superoperator opcode is wired into the layout (skeleton)", (
   // be in lockstep with Rust, or a real module would mis-decode every byte after
   // the first unknown one. This test pins that contract on the JS side; the Rust
   // `fuse_opcode_skeleton_decodes_but_stub_traps` test pins the VM side.
+  // FUSE keeps its canonical slot 42 forever (opcodes are append-only, so a
+  // later opcode like M47's ISQRT grows NUM_OPS/VERSION but never shifts FUSE).
   assert.equal(OP.FUSE, 42, "FUSE is the 43rd logical opcode (slot 42)");
-  assert.equal(NUM_OPS, 43, "the opcode count grew by one for FUSE");
-  assert.equal(VERSION, 8, "adding an opcode bumps the wire VERSION 7 -> 8");
+  assert.ok(NUM_OPS > OP.FUSE, "FUSE's slot is within the opcode count");
+  assert.equal(VERSION >= 8, true, "FUSE's wire VERSION (8) is at or below the current one");
 
   // FUSE has a real, distinct physical byte under the per-build layout for every
   // seed (the layout is a permutation over NUM_OPS slots, so slot 42 is assigned

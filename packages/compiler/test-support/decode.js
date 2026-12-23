@@ -207,6 +207,26 @@ export function evalStream(stream, pool) {
         st.push(pool[k & 7]);
         break;
       }
+      case "ISQRT": {
+        // Integer square root (M47). Mirrors the VM's h_isqrt bit-for-bit:
+        // floor(sqrt(x)) on the u32 magnitude (0 when x < 0, via a sign mask),
+        // branch-free restoring method over 16 rounds. Total, never traps.
+        const x = st.pop() | 0;
+        const mask = (x >> 31) >>> 0; // all-ones if negative, else 0
+        let n = ((x >>> 0) & ~mask) >>> 0; // 0 when x < 0
+        let res = 0 >>> 0;
+        let rem = n >>> 0;
+        let bit = (1 << 30) >>> 0;
+        while (bit !== 0) {
+          const t = (res + bit) >>> 0;
+          const negGe = rem >= t ? 0xffffffff : 0; // ge.wrapping_neg()
+          rem = (rem - ((t & negGe) >>> 0)) >>> 0;
+          res = ((res >>> 1) + ((bit & negGe) >>> 0)) >>> 0;
+          bit = bit >>> 2;
+        }
+        st.push(res | 0);
+        break;
+      }
       case "STOREG":
         return st.pop() | 0;
       case "HALT":

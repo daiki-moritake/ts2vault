@@ -62,13 +62,35 @@ export function foldI32Bin(op, a, b) {
   }
 }
 
-// Fold a unary `OP a` with the VM's exact i32 semantics. Handles NEG (the only
-// unary arithmetic both callers share). Returns undefined for anything else
+// Fold a unary `OP a` with the VM's exact i32 semantics. Handles NEG and ISQRT
+// (the unary arithmetic both callers share). Returns undefined for anything else
 // (e.g. logical NOT, which only codegen's peephole folds).
 export function foldI32Unary(op, a) {
   a |= 0;
   if (op === "NEG") return -a | 0; // -INT_MIN wraps to INT_MIN
+  if (op === "ISQRT") return isqrtI32(a);
   return undefined;
+}
+
+// Integer square root (M47): floor(sqrt(a)) for a >= 0, 0 for a < 0. Mirrors the
+// VM's h_isqrt (vm.rs) bit-for-bit — the branch-free restoring method on the u32
+// magnitude — so a folded `isqrt(const)` equals the runtime ISQRT exactly. Total
+// and never throws. The result is at most isqrt(INT_MAX) = 46340, which fits i32.
+export function isqrtI32(a) {
+  a |= 0;
+  const mask = (a >> 31) >>> 0; // all-ones if negative, else 0
+  const n = ((a >>> 0) & ~mask) >>> 0; // 0 when a < 0
+  let res = 0 >>> 0;
+  let rem = n >>> 0;
+  let bit = (1 << 30) >>> 0; // highest power of four <= u32::MAX
+  while (bit !== 0) {
+    const t = (res + bit) >>> 0;
+    const negGe = rem >= t ? 0xffffffff : 0; // ge.wrapping_neg()
+    rem = (rem - ((t & negGe) >>> 0)) >>> 0;
+    res = ((res >>> 1) + ((bit & negGe) >>> 0)) >>> 0;
+    bit = bit >>> 2;
+  }
+  return res | 0;
 }
 
 // Fold a fixed-point `MULFP`/`DIVFP` with the VM's exact 64-bit-intermediate

@@ -90,10 +90,18 @@ pub enum Op {
     // existing opcode keeps its canonical slot index (the layout permutation
     // depends on slot order).
     Fuse, // [.. a b] -> select(key)(a, b)   (pure-arithmetic superoperator; stub in M45)
+    // Integer square root (M47). A unary op that cannot be expressed as an
+    // expression macro over existing ops without exponential blow-up (the
+    // bit-by-bit method carries two interdependent state words across 16 rounds),
+    // so it earns a dedicated opcode. Total and branch-free: floor(sqrt(x)) for
+    // x >= 0 and 0 for x < 0 (never traps, never panics). Appended at the end so
+    // every existing opcode keeps its canonical slot index (the layout
+    // permutation depends on slot order).
+    Isqrt, // [.. x] -> [.. floor(sqrt(x))]   (x < 0 -> 0; total, no trap)
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 43;
+pub const NUM_OPS: usize = 44;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 // rustfmt::skip keeps this as a hand-aligned table (opcodes grouped by role,
@@ -111,13 +119,15 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::Over, Op::Swap,
     Op::MulFP, Op::DivFP,
     Op::Fuse,
+    Op::Isqrt,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-// v8: Fuse superoperator skeleton (M45); v7 = MulFP/DivFP fixed-point ops;
-// v6 = OVER/SWAP stack shuffles; v5 = bitwise ops; v4 = call frames; v3 = digest
-pub const VERSION: u16 = 8;
+// v9: Isqrt integer square root (M47); v8 = Fuse superoperator skeleton (M45);
+// v7 = MulFP/DivFP fixed-point ops; v6 = OVER/SWAP stack shuffles;
+// v5 = bitwise ops; v4 = call frames; v3 = digest
+pub const VERSION: u16 = 9;
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS

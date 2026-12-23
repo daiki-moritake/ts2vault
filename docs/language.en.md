@@ -66,7 +66,8 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 - `const NAME: i32 = <const-expr>;`. The initializer must be a **constant expression foldable at
   compile time** (integer literals, earlier-declared consts, `+ - * / % & | ^ << >> >>>`, `**`,
   comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `avg`, `mulfp`/`divfp`,
-  `tofp`/`fromfp`/`lerp`). Runtime values (state, locals, arrays, function calls) are not allowed.
+  `tofp`/`fromfp`/`lerp`, `isqrt`). Runtime values (state, locals, arrays, function calls) are not
+  allowed.
 - **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
   costs nothing.
 - No reassignment. A constant expression containing `/0` or `%0` is a compile error.
@@ -330,6 +331,12 @@ switch (state) {
     than once, so a **function call is not allowed in `a` or `b`** (`t`/`shift` are fine).
   - None can be redefined; all fold as constants. **Note:** these names are now built-ins, so a
     user function of the same name is rejected (`'lerp' is a built-in and cannot be redefined`).
+- Integer square root `isqrt(x)` (M47) — `floor(sqrt(x))`, with `x < 0` giving `0` (a branch-free
+  sign mask). A total function that **never traps** over the whole domain. Its argument is evaluated
+  exactly once, so a **function call is allowed**. It const-folds and cannot be redefined. Unlike the
+  M46 helpers it cannot lower to existing IR (the bit-by-bit method has no finite expression-tree
+  form), so it lowers to a **dedicated VM opcode `ISQRT`** (bytecode v9). The result is at most
+  `isqrt(2147483647) = 46340`.
 - Hash built-in: `hash(...)` (FNV-1a + triple32 → i32; M43). A reduction utility for checking a
   match against a secret string (an answer key, a license key, a hidden command) **without leaving
   the plaintext in the bundle**. Two forms:

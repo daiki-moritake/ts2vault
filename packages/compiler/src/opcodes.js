@@ -75,9 +75,16 @@ export const OP = {
   // so every existing opcode keeps its canonical slot index (the layout
   // permutation depends on slot order).
   FUSE: 42, // [a b] -> select(key)(a, b)   (pure-arithmetic superoperator; stub in M45)
+  // Integer square root (M47). A unary op that cannot be an expression macro
+  // over existing ops without exponential blow-up (the bit-by-bit method carries
+  // two interdependent state words across 16 rounds), so it earns a dedicated
+  // opcode. Total and branch-free: floor(sqrt(x)) for x >= 0, 0 for x < 0 (never
+  // traps). Appended at the end so every existing opcode keeps its canonical slot
+  // index (the layout permutation depends on slot order).
+  ISQRT: 43, // [x] -> floor(sqrt(x))   (x < 0 -> 0; total, no trap)
 };
 
-export const NUM_OPS = 43;
+export const NUM_OPS = 44;
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.
@@ -88,9 +95,10 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-// v8: FUSE superoperator skeleton (M45); v7 = MULFP/DIVFP fixed-point ops;
-// v6 = OVER/SWAP stack shuffles; v5 = bitwise ops; v4 = call frames; v3 = digest
-export const VERSION = 8;
+// v9: ISQRT integer square root (M47); v8 = FUSE superoperator skeleton (M45);
+// v7 = MULFP/DIVFP fixed-point ops; v6 = OVER/SWAP stack shuffles;
+// v5 = bitwise ops; v4 = call frames; v3 = digest
+export const VERSION = 9;
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust

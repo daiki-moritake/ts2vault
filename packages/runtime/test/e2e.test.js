@@ -3042,6 +3042,45 @@ test("M46: tofp/fromfp/lerp/avg lower to IR and compute exactly on the real VM",
   }
 });
 
+test("M47: isqrt lowers to the ISQRT opcode and computes exactly on the real VM", async () => {
+  // isqrt (M47) is a dedicated opcode (the bit-by-bit method has no finite
+  // expression-tree form). Drive a runtime isqrt through the real VM across the
+  // whole domain — perfect squares and their neighbors, the i32 ceiling, and
+  // negatives (which must clamp to 0, never trap) — and check an exact oracle.
+  const src = `
+    let x: i32;
+    let r: i32;
+    export function tick(): void { r = isqrt(x); }
+  `;
+  const { module, seed, globalIndex, nonce } = compile(src, { seed: 11 });
+  const vm = await freshVm();
+  const run = (x) => {
+    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
+    m.set("x", x);
+    assert.equal(m.tick(), "ok");
+    return m.get("r");
+  };
+  const oracle = (x) => {
+    if (x < 0) return 0;
+    let r = Math.floor(Math.sqrt(x));
+    while ((r + 1) * (r + 1) <= x) r++;
+    while (r * r > x) r--;
+    return r | 0;
+  };
+
+  // Perfect squares, their neighbors, a few spot values, the ceiling, negatives.
+  const xs = [
+    0, 1, 2, 3, 4, 8, 9, 15, 16, 24, 25, 1000, 1024, 65535, 65536, 1000000, 2147395599, 2147395600,
+    2147395601, 2147483646, 2147483647, -1, -2, -1000, -2147483648,
+  ];
+  for (const x of xs) {
+    assert.equal(run(x), oracle(x), `isqrt(${x}) on the real VM`);
+  }
+  // The largest possible result and the sign contract, called out explicitly.
+  assert.equal(run(2147483647), 46340, "isqrt(INT_MAX) == 46340");
+  assert.equal(run(-2147483648), 0, "isqrt(INT_MIN) clamps to 0 (no trap)");
+});
+
 test('M43: hash(buf,N) on the real VM equals the JS reference, and matches a folded hash("literal")', async () => {
   // Decisive check: the runtime hash lowered to VM ops and the compile-time
   // folded hash("admin") agree bit-for-bit with the JS reference (hash.js).
