@@ -98,3 +98,51 @@ test("built-ins and bitwise ops compute correctly (Clamp & bits)", async ({ page
   expect(s.slots.packed).toBe(33280);
   expect(s.slots.hiByte).toBe(130);
 });
+
+test("fixed-point helpers (tofp/fromfp/lerp/avg) compute correctly", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Fixed-point helpers" }).click();
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compiled/i);
+  const s = await pgState(page);
+  // intIn=37: tofp 37<<8 == 9472; fromfp rounds back to 37.
+  expect(s.slots.asFixed).toBe(9472);
+  expect(s.slots.backToInt).toBe(37);
+  // lerp 10..20 at t=0.25 (Q8 64) == 12.5 == 3200 in Q8; fromfp rounds to 13.
+  expect(s.slots.midQ8).toBe(3200);
+  expect(s.slots.midInt).toBe(13);
+  // avg(INT_MAX, INT_MAX) stays INT_MAX — the overflow-safe point.
+  expect(s.slots.safeMean).toBe(2147483647);
+});
+
+test("isqrt (dedicated opcode) computes integer square roots, negatives clamp to 0", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Integer sqrt" }).click();
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compiled/i);
+  const s = await pgState(page);
+  expect(s.trap).toBeNull(); // isqrt never traps, even on the negative input
+  expect(s.slots.root).toBe(31); // isqrt(1000)
+  expect(s.slots.exact).toBe(64); // isqrt(4096), a perfect square
+  expect(s.slots.ofNegative).toBe(0); // isqrt(-5) clamps to 0
+  expect(s.slots.ceilingRoot).toBe(46340); // isqrt(INT_MAX)
+});
+
+test("the Bytecode pane shows the current wire VERSION (not a stale literal)", async ({ page }) => {
+  await page.goto("/");
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compiled/i);
+  // The displayed VERSION is imported from the compiler, so it tracks the real
+  // wire format. It must be a positive integer and match the status line.
+  await page.getByRole("button", { name: "Bytecode" }).click();
+  const facts = await page.locator("#bytecode .facts").innerText();
+  const m = facts.match(/bytecode VERSION\s*(\d+)/i);
+  expect(m).not.toBeNull();
+  const version = Number(m[1]);
+  expect(Number.isInteger(version)).toBe(true);
+  expect(version).toBeGreaterThanOrEqual(9); // ISQRT (M47) bumped it to 9
+  // The status line reports the same VERSION the Bytecode pane shows.
+  await expect(page.locator("#status")).toContainText(`VERSION ${version}`);
+});

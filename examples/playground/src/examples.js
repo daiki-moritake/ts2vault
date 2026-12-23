@@ -114,4 +114,56 @@ export function tick(): void {
 }
 `,
   },
+  {
+    name: "Fixed-point helpers",
+    blurb: "Q-format helpers: tofp/fromfp (convert), lerp (interpolate), avg (overflow-safe).",
+    initial: { intIn: 37, aEnd: 10, bEnd: 20, t: 64 },
+    source: `// Fixed-point & integer helpers (no new VM op — they lower to existing
+// shifts/mul). Q8 means 8 fractional bits, so 1.0 == 256.
+let intIn: i32;   // a plain integer, e.g. 37
+let aEnd: i32;    // lerp endpoint A (integer units)
+let bEnd: i32;    // lerp endpoint B (integer units)
+let t: i32;       // Q8 interpolation parameter: 64 == 0.25
+
+let asFixed: i32;   // tofp: 37 -> 37.0 in Q8 (== 37 << 8)
+let backToInt: i32; // fromfp: round(asFixed / 256) back to 37
+let midQ8: i32;     // lerp A..B at t, in Q8
+let midInt: i32;    // the lerp result rounded back to an integer
+let safeMean: i32;  // avg(INT_MAX, INT_MAX) stays INT_MAX (no overflow)
+
+export function tick(): void {
+  asFixed = tofp(intIn, 8);          // 37 << 8 == 9472
+  backToInt = fromfp(asFixed, 8);    // (9472 + 128) >> 8 == 37
+  // interpolate between A and B as Q8, then round back to an integer.
+  midQ8 = lerp(tofp(aEnd, 8), tofp(bEnd, 8), t, 8); // 10..20 at 0.25 -> 12.5 Q8
+  midInt = fromfp(midQ8, 8);                         // rounds 12.5 -> 13
+  // (a & b) + ((a ^ b) >> 1) never overflows the way (a + b) >> 1 would.
+  safeMean = avg(2147483647, 2147483647);            // == 2147483647
+}
+`,
+  },
+  {
+    name: "Integer sqrt",
+    blurb: "isqrt(x): a dedicated VM opcode (floor(sqrt(x)), negatives clamp to 0).",
+    initial: { n: 1000, perfect: 4096, neg: -5 },
+    source: `// isqrt(x) = floor(sqrt(x)) for x >= 0, and 0 for x < 0. It is a dedicated
+// VM opcode (ISQRT) because the bit-by-bit method can't be an expression
+// macro — it is total (never traps) and branch-free.
+let n: i32;
+let perfect: i32;
+let neg: i32;
+
+let root: i32;        // isqrt(1000) == 31  (31*31=961 <= 1000 < 1024=32*32)
+let exact: i32;       // isqrt(4096) == 64  (a perfect square)
+let ofNegative: i32;  // isqrt(-5) == 0     (clamped, no trap)
+let ceilingRoot: i32; // isqrt(INT_MAX) == 46340 (the largest possible result)
+
+export function tick(): void {
+  root = isqrt(n);
+  exact = isqrt(perfect);
+  ofNegative = isqrt(neg);
+  ceilingRoot = isqrt(2147483647);
+}
+`,
+  },
 ];
