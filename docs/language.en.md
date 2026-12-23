@@ -65,8 +65,8 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 
 - `const NAME: i32 = <const-expr>;`. The initializer must be a **constant expression foldable at
   compile time** (integer literals, earlier-declared consts, `+ - * / % & | ^ << >> >>>`, `**`,
-  comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `mulfp`/`divfp`).
-  Runtime values (state, locals, arrays, function calls) are not allowed.
+  comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `avg`, `mulfp`/`divfp`,
+  `tofp`/`fromfp`/`lerp`). Runtime values (state, locals, arrays, function calls) are not allowed.
 - **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
   costs nothing.
 - No reassignment. A constant expression containing `/0` or `%0` is a compile error.
@@ -317,6 +317,19 @@ switch (state) {
   i32. Each argument is evaluated exactly once, so a function call is allowed. `divfp` traps
   `div-by-zero` when `b==0` (like `/`). Neither can be redefined; both fold as constants. See
   `examples/recipes/fixed-point/` for the Q-format convention and idioms.
+- i32 / fixed-point helpers (M46, all lower to existing IR, no new VM opcode):
+  - `avg(a, b)` — overflow-safe **floor average** `floor((a+b)/2)`. Lowers to `(a & b) + ((a ^ b) >> 1)`,
+    so unlike `(a+b)>>1` it never breaks when `a+b` overflows i32. Uses each operand twice, so a
+    **function call is not allowed** as an argument.
+  - `tofp(x, shift)` / `fromfp(x, shift)` — convert between an integer and Q(`shift`) fixed-point.
+    `tofp` ≡ `x << shift`; `fromfp` rounds to nearest via `(x + half) >> shift` where `half` is the
+    compile-time `1<<(shift-1)` (0 when `shift==0`). `shift` must be a **constant in 0..31** (so the
+    rounding bias folds). `x` is evaluated once, so a function call is allowed there.
+  - `lerp(a, b, t, shift)` — fixed-point **linear interpolation** `a + (b-a)*t` (`t` is Q(`shift`),
+    0..1). Reuses `mulfp`'s 64-bit intermediate so `(b-a)*t` does not overflow. `a`/`b` are used more
+    than once, so a **function call is not allowed in `a` or `b`** (`t`/`shift` are fine).
+  - None can be redefined; all fold as constants. **Note:** these names are now built-ins, so a
+    user function of the same name is rejected (`'lerp' is a built-in and cannot be redefined`).
 - Hash built-in: `hash(...)` (FNV-1a + triple32 → i32; M43). A reduction utility for checking a
   match against a secret string (an answer key, a license key, a hidden command) **without leaving
   the plaintext in the bundle**. Two forms:

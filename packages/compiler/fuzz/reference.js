@@ -406,6 +406,20 @@ export class Reference {
         return (args[0] > 0 ? 1 : 0) - (args[0] < 0 ? 1 : 0);
       case "clamp":
         return Math.min(Math.max(args[0], args[1]), args[2]);
+      case "avg":
+        // Overflow-safe floor average (M46), mirroring the IR expansion exactly:
+        // (a & b) + ((a ^ b) >> 1). Not (a + b) >> 1, which can overflow i32.
+        return (((args[0] & args[1]) | 0) + (((args[0] ^ args[1]) | 0) >> 1)) | 0;
+      case "tofp":
+        // x << shift (M46). shift is a constant 0..31 (the compiler enforces it).
+        return (args[0] << (args[1] & 31)) | 0;
+      case "fromfp": {
+        // round(Q(shift) -> integer) = (x + half) >> shift, half = 1<<(shift-1)
+        // (0 for shift 0). Mirrors the folded rounding bias in the IR expansion.
+        const shift = args[1] & 31;
+        const half = shift === 0 ? 0 : 1 << (shift - 1);
+        return ((args[0] + half) | 0) >> shift;
+      }
       case "mulfp": {
         // Mirror the VM's MULFP handler bit-for-bit: 64-bit intermediate (via
         // BigInt), arithmetic right shift by (s & 31), narrowed to i32.
@@ -418,6 +432,15 @@ export class Reference {
         if ((args[1] | 0) === 0) throw new Trap("div-by-zero");
         const s = BigInt(args[2] & 31);
         return Number(BigInt.asIntN(32, (BigInt(args[0] | 0) << s) / BigInt(args[1] | 0)));
+      }
+      case "lerp": {
+        // a + mulfp(b - a, t, shift) (M46): fixed-point lerp reusing MULFP's
+        // 64-bit intermediate. Mirrors the IR (ADD over a and an MULFP fpop).
+        const s = BigInt(args[3] & 31);
+        const prod = Number(
+          BigInt.asIntN(32, (BigInt((args[1] - args[0]) | 0) * BigInt(args[2] | 0)) >> s),
+        );
+        return (args[0] + prod) | 0;
       }
     }
     const fn = this.fns.get(name);
