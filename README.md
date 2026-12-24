@@ -3,6 +3,10 @@
 [![CI](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml/badge.svg)](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+🎮 **[ブラウザで試す（プレイグラウンド）](https://daiki-moritake.github.io/ts2vault/)** —
+`.ts2` を書いてその場でコンパイル＆実行、暗号化バイトコードの姿も確認できます
+（GitHub Pages 有効化後に公開。ローカルでは `npm run playground`）。
+
 クライアント側で動くロジックを、**難読化した独自バイトコード + 自作 VM（WebAssembly）**に
 封じ込め、リバースエンジニアリングと改ざんを困難にするツールチェーン。
 
@@ -129,14 +133,18 @@ docs/                   ドキュメント
 
 ## ステータス
 
-実用段階（M1〜M44-B 実装済み：VM・多層難読化・改ざん検知・鍵ローテーション・
+実用段階（M1〜M50 実装済み：VM・多層難読化・改ざん検知・鍵ローテーション・
 `.ts2` 言語・差分ファジング付き CI・配布・型定義・DX。M36 で実行時トラップを
 `.ts2` の行・桁へ解決、M37 で開発時にソースフレーム表示、M38 で tick あたりの
 実ステップ数を計測可能にし、ホットループの難読化コストを最適化、M39 で公開向けの
 鍵ハードニング、M40 で固定小数点演算、M41 でブラウザ内プレイグラウンド、M42 で
 `const` 配列リテラル＋移植診断、M43 で秘密文字列を平文で持たない `hash()` 還元
 ＋ビルドごとの鍵付きファイナライザ（M43-B）、M44 で Loki 式 MBA 強化＋数論オパーク
-述語（M44-B））。詳細は [docs/ROADMAP.md](docs/ROADMAP.md)。
+述語（M44-B）とその深掘り（M44-C〜H：全 i32 の SMT/Z3 証明まで）、M45 でハンドラ
+意味マージ `FUSE`（不透明鍵付きスーパーオペレータ、バイトコード v8）、M46 で i32／
+固定小数点ヘルパ、M47 で整数平方根 `isqrt`（バイトコード v9）、M48〜M50 で
+プレイグラウンドの整備（共有リンク・GitHub Pages への静的デプロイ））。バイトコードは
+現在 **v9**。詳細は [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 > 難読化は静的解析のコストを上げるもので、不可能化ではありません（動的トレースは
 > 依然可能）。脅威モデルは [docs/security.md](docs/security.md)。

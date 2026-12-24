@@ -36,7 +36,8 @@ npm run test:vm         # Rust unit tests (host target, via --manifest-path)
 npm run test:compiler   # compiler suite
 npm run test:runtime    # runtime suite
 npm run test:plugin     # Vite plugin suite
-npm run test:e2e        # real-browser end-to-end (Playwright; builds the demo)
+npm run test:e2e        # real-browser end-to-end for the React demo (Playwright)
+npm run test:e2e:all    # every E2E suite: React + Vue + Svelte demos + the playground
 npm run demo            # run the Vite + React demo locally
 ```
 

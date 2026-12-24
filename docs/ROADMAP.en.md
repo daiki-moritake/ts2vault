@@ -7,7 +7,7 @@ of each layer, see [security.en.md](security.en.md) (obfuscation / defense),
 [bytecode.en.md](bytecode.en.md) (VM spec), and [language.en.md](language.en.md)
 (`.ts2`).
 
-The bytecode is currently at **v7**. Many milestones add obfuscation or language
+The bytecode is currently at **v9** (M45's `FUSE` took it v7→v8, M47's `ISQRT` v8→v9). Many milestones add obfuscation or language
 features without changing the VM or the bytecode format (compiler- or
 runtime-only).
 
@@ -71,6 +71,11 @@ runtime-only).
 | M43-B | Per-build keyed finalizer: wrap the triple32 core, untouched, in a bijective shell (`(triple32(x^K0)*M)^K1`, M odd) so the same secret hashes to a different i32 per build. Breaks cross-build analysis reuse (does not raise the brute-force unit cost). `hashSeed:0` disables it = the bare triple32 (dev/default and all goldens unchanged) |
 | M44 | Loki-style MBA hardening: replace the fixed 7-identity, depth-1 instruction substitution with a verified diverse pool (`mba.js`, `verifyPool`; each rewrite value/trap/stack-neutral equivalent) applied recursively (depth 3). Thickens resistance to automated simplifiers (GAMBA/MBA-Blast). No new VM op |
 | M44-B | Number-theoretic opaque predicates: add quadratic-residue identities (squares mod 2ᵏ) to the CFG-flattening opaque predicates (3 algebraic + 4 number-theoretic = 7, chosen by seed). Verified exhaustively under the 2³² wrap (only low bits of s*s, which the wrap leaves exact). SMT/Z3-stressing diversity. Implements the PARTIAL lever from the exotic-math evaluation |
+| M44-C…H | MBA deep-dive (nonlinear BAND/BOR, multi-level constant splitting, opaque predicates 7→11, dummy-op pool expansion, bounded translation-validation, full-i32 SMT/Z3 proof). All compiler-only — no new VM op, VERSION unchanged |
+| M45 | Handler semantic merging `FUSE` (Loki core 2): rewrite pure-arithmetic binary ops (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR) into an **opaque-keyed superoperator** `FUSE`, breaking the static "one instruction = one meaning" read (every FUSE is the same opcode; the meaning is chosen at runtime by a quadratic-residue key). The whole pure pool is computed (unselected semantics too), so it is deterministic. Proven equivalent over all inputs with the M44-H Z3 harness. On by default (rate-suppressed in hot loops). → bytecode **v8** (append-only new opcode; staged across A…E) |
+| M46 | i32 / fixed-point helpers `avg`/`tofp`/`fromfp`/`lerp` (expression macros over existing IR — e.g. an overflow-safe midpoint. No new VM op) |
+| M47 | Integer square root `isqrt(x)`: `floor(sqrt(x))`, `0` for `x < 0` (branch-free, total over the whole domain, never traps). The bit-by-bit method has no finite expression-tree form (exponential blow-up), so it earns a dedicated opcode. → bytecode **v9** |
+| M48–M50 | In-browser playground polish: fix the stale version display + add fixed-point/`isqrt` examples (M48), shareable links that gzip the source into the URL fragment (M49), static auto-deploy to GitHub Pages (no backend, M50) |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 
