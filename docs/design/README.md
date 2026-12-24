@@ -21,6 +21,7 @@ of the same idea can be answered from here.
 | [numtheory-opaque-predicates.md](numtheory-opaque-predicates.md) / [.en](numtheory-opaque-predicates.en.md) | 数論オパーク述語（M44-B） | **実装済み**。二次剰余の恒等式（平方数 mod 2ᵏ）で不透明述語を多様化。2³² ラップ下で網羅検証。SMT 失速型のコスト増（保証ではない）。exotic-math 評価の PARTIAL レバーを具体化 |
 | [handler-semantic-merging.md](handler-semantic-merging.md) / [.en](handler-semantic-merging.en.md) | ハンドラ意味融合（Loki 核心 2・§5） | **PARTIAL GO → 実装済み（M45）**。純粋算術のスーパーオペレータ＋鍵依存出力（§4-5 不透明鍵）は本 VM に載る（既存の `h_mulfp` 複合ハンドラ・M44-H SMT 検証と基盤共有）。副作用/トラップ系の融合は決定性制約で NO-GO。大規模列挙合成は初版 NO-GO。VM 本体・VERSION 7→8 に初めて触る（バイトコード v8） |
 | [deobf-cost-metric.md](deobf-cost-metric.md) / [.en](deobf-cost-metric.en.md) | 難読化強度を「主張」から「測定」へ（M53） | **GO（実装済み・測定専用）**。プロジェクト自身の Z3 基盤を自動アナリストに反転し、難読化後の算術をシンボリック項へ還元して**式のノード数**でビルドごとに回帰（既定で素の 4.3〜8 倍）。VM 不変。**正直な境界**: 静的な構造的簡約耐性を測るのであって、lift 後は SMT が ~ms で剥がす＝動的トレース耐性ではない。ソルバ時間は見せかけなので不採用。外部 GAMBA（GPL）連携は次段 |
+| [equivalence-cert.md](equivalence-cert.md) / [.en](equivalence-cert.en.md) | 難読化がロジックを壊していないか（M55） | **GO（実装済み・検証専用）**。ビルド時の等価性証明書。**差分（N シード）**＝独立 AST オラクル（`reference.js`）vs 出荷設定の実 VM を tick 単位比較（証拠・サンプリング／比較 tick 下限で空振り防止）＋**SMT**＝難読化層が直線算術カーネルの値を保存することを Z3 で全入力証明（`flatten:false` のみ＝出力≡出力、出荷本体ではない）。VM 不変・出荷物に入らない。負のコントロールでゲートが空振りでないことを担保。**「プログラムが等価」とは主張しない**。「測定、主張ではなく」三部作の 3 本目（M53/M54/M55） |
 
 関連: [../security.md](../security.md)（難読化 6 層＝核心）・[../language.md](../language.md)・
 [../ROADMAP.md](../ROADMAP.md)。
