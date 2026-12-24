@@ -125,6 +125,8 @@ function parseKeyB(s) {
  *   keyB?: number,
  *   nonce?: number,
  *   allowDefaultKeyB?: boolean,
+ *   report?: boolean,
+ *   reportFile?: string,
  * }} [opts]
  *   `keyB` is the split-key secret (M7-A) that must match the value baked into
  *   the VM wasm (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option,
@@ -142,6 +144,17 @@ function parseKeyB(s) {
  *   server that re-encrypts per session; this build-time option supports a
  *   per-build/per-release nonce. Resolution: this option, else
  *   `process.env.TS2VAULT_NONCE` (decimal or 0x-hex), else 0.
+ *   `report` (default false): emit a protection report. When on, each compiled
+ *   module logs a summary of the obfuscation actually applied to it (real ops,
+ *   MBA, FUSE, const splits, pool size, surviving plaintext immediates) to
+ *   stderr, and an aggregated JSON file is written to `reportFile` in buildEnd.
+ *   It is a pure side channel — enabling it does NOT change the emitted bytes —
+ *   and it reports STRUCTURAL obfuscation strength only: not a claim of
+ *   unbreakability, no asserted de-obfuscation cost, and dynamic per-instruction
+ *   tracing is not prevented.
+ *   `reportFile` (default "ts2vault-protection-report.json"): where the
+ *   aggregated report JSON is written (relative to the project root) when
+ *   `report` is on.
  */
 export default function ts2vault(opts = {}) {
   const {
@@ -153,6 +166,8 @@ export default function ts2vault(opts = {}) {
     keyB,
     nonce,
     allowDefaultKeyB = false,
+    report = false,
+    reportFile = "ts2vault-protection-report.json",
   } = opts;
 
   // Resolve keyB once: explicit option > env > compiler default (undefined lets
@@ -183,6 +198,8 @@ export default function ts2vault(opts = {}) {
   let isBuild = false;
   /** per-build seed ledger, filled as modules compile */
   const ledger = [];
+  /** M54: per-module protection reports, filled as modules compile (report:true) */
+  const reports = [];
   /** cache: resolved absolute wasm path (computed once) */
   let resolvedWasmPath = null;
 
@@ -301,6 +318,7 @@ export default function ts2vault(opts = {}) {
         globals,
         globalIndex,
         srcMap,
+        report: moduleReport,
       } = compiled;
 
       // M37: in DEV only, attach the source line of each srcMap entry so the
@@ -322,6 +340,18 @@ export default function ts2vault(opts = {}) {
           keyB: usedKeyB >>> 0,
           nonce: usedNonce >>> 0,
         });
+      }
+
+      // M54: protection report — surface WHAT the obfuscator applied so a
+      // developer can ship with confidence and defend the choice. The numbers are
+      // a side channel (never in the module bytes). Print a per-module summary and
+      // collect it; buildEnd writes the JSON. Honest by construction: it reports
+      // what was applied and ALWAYS prints the dynamic-tracing caveat — it never
+      // estimates a de-obfuscation cost in time or money.
+      if (report && moduleReport) {
+        reports.push({ source: file, ...moduleReport });
+        // stderr, so machine-readable stdout (e.g. `npm pack --json`) stays clean.
+        console.error(formatReport(file, moduleReport));
       }
 
       // Emit the VM wasm as a Vite asset so the app gets a URL it can fetch,
@@ -393,6 +423,29 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
           JSON.stringify({ generatedAt: new Date().toISOString(), modules: ledger }, null, 2),
         );
       }
+      // M54: write the protection report (what obfuscation was applied per
+      // module) when report:true. The limits note travels WITH the data so the
+      // file can't be read as an over-claim.
+      if (report && reports.length) {
+        const out = isAbsolute(reportFile) ? reportFile : resolve(root, reportFile);
+        await writeFile(
+          out,
+          JSON.stringify(
+            {
+              generatedAt: new Date().toISOString(),
+              metric: "obfuscation applied per module (counts, not a de-obfuscation cost)",
+              limits:
+                "Obfuscation raises the cost of STATIC analysis; it does not make analysis " +
+                "impossible. Runtime dynamic tracing (observing the VM instruction by " +
+                "instruction) is NOT prevented. See docs/security.md §7.",
+              modules: reports,
+            },
+            null,
+            2,
+          ),
+        );
+        console.error(`[ts2vault] wrote protection report: ${out}`);
+      }
     },
 
     configureServer(server) {
@@ -440,6 +493,41 @@ export function emitSrcMap(srcMap, source, isBuild) {
     const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     return { ...e, text };
   });
+}
+
+// M54: render a compiler protection report into a short, honest terminal summary.
+// It reports WHAT the obfuscation applied (counts the compiler already computed),
+// asserts the "no plaintext immediates survive" invariant, and ALWAYS prints the
+// dynamic-tracing caveat — it never estimates a de-obfuscation cost in time/money.
+// Exported for direct testing.
+export function formatReport(file, r) {
+  const name = basename(file);
+  const on = (b) => (b ? "on" : "off");
+  // Fixed-width labels so the colons line up in a terminal.
+  const row = (label, value) => `  ${label.padEnd(24)}: ${value}`;
+  const lines = [
+    `[ts2vault] ${name} — protection report (${r.realOps} real ops protected)`,
+    row("control-flow flattening", on(r.flattenEnabled)),
+    row("MBA substitutions", String(r.mbaRewrites)),
+    row("handler fusion (FUSE)", String(r.fuseEmitted) + (r.fuseEnabled ? "" : " (disabled)")),
+    row(
+      "constants split",
+      `${r.constsSplit} → ${r.splitLeaves} leaf addends (depth ≤ ${r.splitDepth})`,
+    ),
+    row("dummy-op weave", String(r.weaveSnippets) + (r.weaveEnabled ? "" : " (disabled)")),
+    row(
+      "constants interned",
+      `${r.poolSize} (masked pool); plaintext immediates surviving: ${r.plaintextImmediates}`,
+    ),
+    row("opcode permutation", `per-build (layout seed 0x${(r.layoutSeed >>> 0).toString(16)})`),
+    row("at-rest encryption", r.encryption),
+    row("bytecode version", `v${r.bytecodeVersion}  (code region ${r.codeBytes} bytes)`),
+    row(
+      "--- honest limit ---",
+      "dynamic per-instruction tracing is NOT prevented (security.md §7)",
+    ),
+  ];
+  return lines.join("\n");
 }
 
 // Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the

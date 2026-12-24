@@ -74,6 +74,42 @@ export interface CompileResult {
   globalIndex: Map<string, number>;
   /** Size in bytes of the plaintext module before encryption. */
   plaintextSize: number;
+  /**
+   * A protection report (M54): a tally of the obfuscation actually applied to
+   * this module. Always present and computed as a pure side channel — it is
+   * derived from the compile and does NOT influence the emitted bytes. It
+   * measures STRUCTURAL obfuscation strength only; it is not a claim of
+   * unbreakability and asserts no de-obfuscation cost in time or money.
+   */
+  report: ProtectionReport;
+}
+
+/** The obfuscation tally returned on {@link CompileResult.report} (M54). */
+export interface ProtectionReport {
+  /** Real (source-derived) VM ops the module compiled to, after obfuscation. */
+  realOps: number;
+  /** FUSE superoperators emitted. */
+  fuseEmitted: number;
+  /** MBA (mixed boolean-arithmetic) rewrites applied. */
+  mbaRewrites: number;
+  /** Constants that were split into a compute tree. */
+  constsSplit: number;
+  /** Leaf constants produced by splitting. */
+  splitLeaves: number;
+  /** Dummy-op decoy snippets woven in. */
+  weaveSnippets: number;
+  /** Final constant-pool size. */
+  poolSize: number;
+  /** Immediates left in the clear (should be 0 — all are masked/split). */
+  plaintextImmediates: number;
+  flattenEnabled: boolean;
+  fuseEnabled: boolean;
+  weaveEnabled: boolean;
+  splitDepth: number;
+  layoutSeed: number;
+  codeBytes: number;
+  encryption: string;
+  bytecodeVersion: number;
 }
 
 /**

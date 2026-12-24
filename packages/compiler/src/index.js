@@ -12,6 +12,7 @@ import { generate } from "./codegen.js";
 import { flatten } from "./flatten.js";
 import { Assembler } from "./assembler.js";
 import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
+import { VERSION } from "./opcodes.js";
 
 /**
  * @param {string} source  ts2vault logic source
@@ -102,6 +103,17 @@ export function compile(source, opts = {}) {
   const plaintext = asm.assemble(instrs);
   const plaintextSize = plaintext.length;
 
+  // M54: protection report. The assembler counted what each obfuscation pass did
+  // (a side channel; never in the module bytes). compile() adds the facts it owns
+  // — flattening (decided here) and the split-key at-rest encryption — so a build
+  // tool can show "what protection was applied" with the dynamic-tracing caveat.
+  const report = {
+    ...asm.report,
+    flattenEnabled: opts.flatten !== false,
+    encryption: "split-key (seedA in bundle + seedB in wasm)",
+    bytecodeVersion: VERSION,
+  };
+
   // Encrypt the *whole* module buffer (header included) so the magic bytes and
   // the layout_seed are not a plaintext tell. The effective key is the split-key
   // schedule of the bundle-side `seed` and the wasm-embedded `keyB`; the VM runs
@@ -123,6 +135,9 @@ export function compile(source, opts = {}) {
     // M36: pc->{line,col} table for runtime trap reporting. JS-side only (never
     // encrypted into `module`). Empty when srcMap is disabled.
     srcMap: asm.srcMap || [],
+    // M54: obfuscation statistics ("protection report"). A side channel for build
+    // tooling; never part of `module`. See the Assembler.report fields.
+    report,
   };
 }
 
@@ -130,5 +145,6 @@ export { CompileError } from "./frontend-ts.js";
 
 // The current bytecode wire-format VERSION, re-exported so a consumer (e.g. the
 // playground's Bytecode pane) can display it without hardcoding a number that
-// goes stale when a new opcode bumps it. See src/opcodes.js.
-export { VERSION } from "./opcodes.js";
+// goes stale when a new opcode bumps it. See src/opcodes.js. (Imported at the top
+// for compile()'s report; re-exported here as part of the public API.)
+export { VERSION };

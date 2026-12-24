@@ -3176,3 +3176,72 @@ test("M45: the FUSE superoperator opcode is wired into the layout (skeleton)", (
     );
   }
 });
+
+// --- M54: protection report (obfuscation statistics side channel) ---
+
+const REPORT_SRC = `
+  let score: i32;
+  let level: i32;
+  export function tick(): void {
+    score = score + level * 3;
+    if (score > 1000) { level = level + 1; score = 0; }
+    score = (score ^ 0x5a5a) & 0xffff;
+  }
+`;
+
+test("M54: compile() returns a protection report with the obfuscation counts", () => {
+  const pins = { seed: 1, layoutSeed: 1, flattenSeed: 1, hashSeed: 0, keyB: 123 };
+  const { report } = compile(REPORT_SRC, pins);
+  // Shape: every field present and a number/bool/string as expected.
+  assert.equal(typeof report.realOps, "number");
+  assert.ok(report.realOps > 0, "a non-empty program protects some real ops");
+  for (const k of [
+    "fuseEmitted",
+    "mbaRewrites",
+    "constsSplit",
+    "splitLeaves",
+    "weaveSnippets",
+    "poolSize",
+    "codeBytes",
+  ]) {
+    assert.equal(typeof report[k], "number", `${k} is a number`);
+    assert.ok(report[k] >= 0, `${k} is non-negative`);
+  }
+  // The headline invariant: NO plaintext immediate survives to the module.
+  assert.equal(report.plaintextImmediates, 0, "every immediate is interned (M27)");
+  // Static facts.
+  assert.equal(report.flattenEnabled, true);
+  assert.equal(report.fuseEnabled, true);
+  assert.equal(report.weaveEnabled, true);
+  assert.equal(report.bytecodeVersion, VERSION);
+  assert.equal(report.layoutSeed, 1 >>> 0);
+  assert.match(report.encryption, /split-key/);
+});
+
+test("M54: the report is deterministic for pinned seeds", () => {
+  const pins = { seed: 2, layoutSeed: 5, flattenSeed: 9, hashSeed: 0, keyB: 7 };
+  const a = compile(REPORT_SRC, pins).report;
+  const b = compile(REPORT_SRC, pins).report;
+  assert.deepEqual(a, b, "same source + seeds -> same report");
+});
+
+test("M54: the report is a SIDE CHANNEL — module bytes are byte-identical with or without reading it", () => {
+  // The report must never enter the module. Two compiles with identical pins must
+  // produce identical module bytes; reading `report` changes nothing.
+  const pins = { seed: 3, layoutSeed: 8, flattenSeed: 2, hashSeed: 0, keyB: 55 };
+  const r1 = compile(REPORT_SRC, pins);
+  const r2 = compile(REPORT_SRC, pins);
+  assert.deepEqual([...r1.module], [...r2.module], "module bytes are byte-identical");
+  // And the report reflects obfuscation that actually happened: flattening alone
+  // inflates the real-op count well past a naive compile.
+  const bare = compile(REPORT_SRC, { ...pins, flatten: false, fuse: false, weave: false });
+  assert.ok(
+    r1.report.realOps > bare.report.realOps,
+    "flattening increases the protected op count vs a naive build",
+  );
+  assert.ok(
+    r1.report.fuseEmitted >= bare.report.fuseEmitted,
+    "fuse-on emits at least as many FUSE ops as fuse-off (which emits none)",
+  );
+  assert.equal(bare.report.fuseEmitted, 0, "fuse:false emits no FUSE");
+});

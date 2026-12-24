@@ -63,7 +63,63 @@ export interface Ts2VaultOptions {
    * flag. Default `false`.
    */
   allowDefaultKeyB?: boolean;
+  /**
+   * Emit a protection report (M54). When `true`, every compiled `.ts2` module
+   * logs a human-readable summary of the obfuscation actually applied to it
+   * (real ops protected, MBA substitutions, FUSE fusions, const splits, pool
+   * size, surviving plaintext immediates) to stderr during the build, and a
+   * machine-readable JSON file aggregating all modules is written at
+   * {@link reportFile} in `buildEnd`. The report is a pure side channel:
+   * enabling it does NOT change the emitted module bytes. It reports STRUCTURAL
+   * obfuscation strength only — it is NOT a claim that the protected code is
+   * unbreakable, and it never asserts a de-obfuscation cost in time or money.
+   * Dynamic per-instruction tracing is not prevented. Default `false`.
+   */
+  report?: boolean;
+  /**
+   * Path to write the aggregated protection-report JSON to when {@link report}
+   * is on. Default: `"ts2vault-protection-report.json"` in the project root.
+   */
+  reportFile?: string;
 }
+
+/** One module's entry in the protection report (M54). */
+export interface ProtectionReportModule {
+  /** Absolute path of the `.ts2` source. */
+  source: string;
+  /** Real (source-derived) VM ops the module compiled to, after obfuscation. */
+  realOps: number;
+  /** FUSE superoperators emitted. */
+  fuseEmitted: number;
+  /** MBA (mixed boolean-arithmetic) rewrites applied. */
+  mbaRewrites: number;
+  /** Constants that were split into a compute tree. */
+  constsSplit: number;
+  /** Leaf constants produced by splitting. */
+  splitLeaves: number;
+  /** Dummy-op decoy snippets woven in. */
+  weaveSnippets: number;
+  /** Final constant-pool size. */
+  poolSize: number;
+  /** Immediates left in the clear (should be 0 — all are masked/split). */
+  plaintextImmediates: number;
+  flattenEnabled: boolean;
+  fuseEnabled: boolean;
+  weaveEnabled: boolean;
+  splitDepth: number;
+  layoutSeed: number;
+  codeBytes: number;
+  encryption: string;
+  bytecodeVersion: number;
+}
+
+/**
+ * Render a single module's protection report as a human-readable, multi-line
+ * string (the same text the plugin logs to stderr when {@link Ts2VaultOptions.report}
+ * is on). Always ends with the honest-limit caveat that dynamic per-instruction
+ * tracing is not prevented. Exported for tests and tooling.
+ */
+export function formatReport(file: string, report: ProtectionReportModule): string;
 
 /**
  * The Vite plugin for ts2vault. Install it and import a `.ts2` logic module
