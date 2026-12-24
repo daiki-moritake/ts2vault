@@ -3,6 +3,10 @@
 [![CI](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml/badge.svg)](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+🎮 **[Try it in your browser (playground)](https://daiki-moritake.github.io/ts2vault/)** —
+write `.ts2`, compile and run it live, and inspect the obfuscated bytecode
+(published once GitHub Pages is enabled; locally, `npm run playground`).
+
 A toolchain that seals client-side logic inside an **obfuscated custom-bytecode
 VM (WebAssembly)**, making it hard to reverse-engineer and hard to tamper with.
 
@@ -138,7 +142,7 @@ docs/                   documentation
 
 ## Status
 
-Production-grade (M1–M44-B implemented: VM, layered obfuscation, tamper detection,
+Production-grade (M1–M50 implemented: VM, layered obfuscation, tamper detection,
 key rotation, the `.ts2` language, CI with differential fuzzing, distribution,
 type definitions, DX — M36 resolves a runtime trap to its `.ts2` line/col, M37
 shows a source frame in dev, M38 makes per-tick steps measurable and optimizes
@@ -146,7 +150,11 @@ hot-loop obfuscation cost, M39 adds public-release key hardening, M40 fixed-poin
 arithmetic, M41 an in-browser playground, M42 `const` array literals + porting
 diagnostics, M43 the plaintext-free `hash()` reduction + a per-build keyed
 finalizer (M43-B), M44 Loki-style MBA hardening + number-theoretic opaque
-predicates (M44-B)). See [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+predicates (M44-B) and its deep-dive (M44-C…H, up to a full-i32 SMT/Z3 proof),
+M45 handler semantic merging `FUSE` (an opaque-keyed superoperator, bytecode v8),
+M46 i32 / fixed-point helpers, M47 integer square root `isqrt` (bytecode v9),
+M48–M50 playground polish (shareable links, static GitHub Pages deploy)). The
+bytecode is currently at **v9**. See [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 > Obfuscation raises the cost of static analysis; it does not make it impossible
 > (dynamic tracing is still possible). Threat model: [docs/security.en.md](docs/security.en.md).

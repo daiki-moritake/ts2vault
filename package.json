@@ -3,6 +3,25 @@
   "version": "0.0.0",
   "private": true,
   "description": "ts2vault monorepo — Vite plugin + runtime keeping React a thin view layer while game logic runs in a custom-bytecode WASM VM.",
+  "license": "MIT",
+  "author": "daiki-moritake",
+  "homepage": "https://github.com/daiki-moritake/ts2vault#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daiki-moritake/ts2vault.git"
+  },
+  "bugs": {
+    "url": "https://github.com/daiki-moritake/ts2vault/issues"
+  },
+  "keywords": [
+    "obfuscation",
+    "reverse-engineering",
+    "wasm",
+    "vite-plugin",
+    "bytecode-vm",
+    "code-protection",
+    "typescript"
+  ],
   "type": "module",
   "workspaces": [
     "packages/*",
