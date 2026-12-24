@@ -69,12 +69,15 @@ export const OP = {
   // docs/design/handler-semantic-merging.md). A "superoperator": one opcode that
   // folds several PURE-arithmetic core semantics and selects the output by an
   // opaque key, so a static analysis can't read "this instruction is an add" off
-  // a 1:1 opcode tag. M45 lands only the SKELETON — the opcode exists in the
-  // layout/dispatch/wire format and bumps VERSION, but no compiler emits it yet
-  // (the VM's h_fuse is a stub that traps if ever reached). Appended at the end
-  // so every existing opcode keeps its canonical slot index (the layout
-  // permutation depends on slot order).
-  FUSE: 42, // [a b] -> select(key)(a, b)   (pure-arithmetic superoperator; stub in M45)
+  // a 1:1 opcode tag. Fully shipped (M45-A..E): the VM's h_fuse pops `[.. a b k]`,
+  // computes the WHOLE 8-entry pure pool (ADD/SUB/MUL/BAND/BOR/BXOR/SHL/SHR —
+  // Loki evaluates the unselected semantics too) and pushes `pool[k & 7]`. The
+  // key `k` is built by a quadratic-residue opaque expression (squares mod 8 are
+  // in {0,1,4}), and the compiler emits FUSE by DEFAULT (assembler.js #fusePass,
+  // probabilistic, loop-body rate suppressed). Appended at the end so every
+  // existing opcode keeps its canonical slot index (the layout permutation
+  // depends on slot order).
+  FUSE: 42, // [a b k] -> pool[k & 7](a, b)   (8-entry pure-arithmetic superoperator)
   // Integer square root (M47). A unary op that cannot be an expression macro
   // over existing ops without exponential blow-up (the bit-by-bit method carries
   // two interdependent state words across 16 rounds), so it earns a dedicated
