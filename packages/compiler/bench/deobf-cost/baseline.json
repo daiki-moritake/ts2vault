@@ -1,0 +1,65 @@
+{
+  "seeds": [
+    1,
+    2,
+    3,
+    5,
+    7,
+    11,
+    13,
+    17,
+    19,
+    23
+  ],
+  "metric": "symbolic-expression-node-count",
+  "ops": {
+    "ADD": {
+      "baselineMean": 4.4,
+      "baselineMin": 3,
+      "obfuscatedMean": 32.1,
+      "obfuscatedMin": 3,
+      "obfuscatedMax": 70,
+      "ratioMean": 7.3
+    },
+    "SUB": {
+      "baselineMean": 4.4,
+      "baselineMin": 3,
+      "obfuscatedMean": 35,
+      "obfuscatedMin": 3,
+      "obfuscatedMax": 79,
+      "ratioMean": 8
+    },
+    "MUL": {
+      "baselineMean": 5.8,
+      "baselineMin": 3,
+      "obfuscatedMean": 35.8,
+      "obfuscatedMin": 3,
+      "obfuscatedMax": 79,
+      "ratioMean": 6.2
+    },
+    "BAND": {
+      "baselineMean": 7.8,
+      "baselineMin": 3,
+      "obfuscatedMean": 37.1,
+      "obfuscatedMin": 3,
+      "obfuscatedMax": 79,
+      "ratioMean": 4.8
+    },
+    "BOR": {
+      "baselineMean": 7.8,
+      "baselineMin": 3,
+      "obfuscatedMean": 37.1,
+      "obfuscatedMin": 3,
+      "obfuscatedMax": 79,
+      "ratioMean": 4.8
+    },
+    "BXOR": {
+      "baselineMean": 8.8,
+      "baselineMin": 3,
+      "obfuscatedMean": 37.8,
+      "obfuscatedMin": 3,
+      "obfuscatedMax": 79,
+      "ratioMean": 4.3
+    }
+  }
+}
