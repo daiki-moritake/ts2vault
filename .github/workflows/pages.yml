@@ -1,0 +1,109 @@
+name: Deploy playground to Pages
+
+# Build the in-browser playground and publish it to GitHub Pages on every push
+# to main. The playground compiles user-typed `.ts2` in the browser and runs it
+# on the VM wasm, so this is a fully static, no-backend public demo.
+#
+# Runner: SELF-HOSTED Apple Silicon Mac (same host as ci.yml), to avoid
+# GitHub-hosted minutes. The official actions/upload-pages-artifact and
+# actions/deploy-pages work on any runner.
+#
+# SECURITY: push-only to our own repo's main, so no fork code runs on the host
+# (mirrors ci.yml's trust model). `workflow_dispatch` lets a maintainer trigger
+# a manual deploy from the Actions tab.
+#
+# NOTE: GitHub Pages must be enabled for this repo with "Source: GitHub Actions"
+# (Settings → Pages). On a private repo, Pages requires a paid plan; once the
+# repo is public, Pages is available on the free tier. Until Pages is enabled,
+# the deploy step fails with a clear "Pages not enabled" error and nothing else
+# is affected.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege for the deploy: read the repo, write the Pages deployment, and
+# an id-token for the deploy-pages action's attestation.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; a newer push supersedes an in-flight one.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: [self-hosted, macOS, ARM64]
+    # Only our own repo (defense in depth; push to main is already repo-local).
+    if: github.repository == 'daiki-moritake/ts2vault'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Self-hosted robustness: ensure ~/.cargo/bin is on PATH and fail fast with
+      # a clear message if the rustup shim is momentarily broken (see ci.yml).
+      - name: Ensure cargo on PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" --version || {
+            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
+            exit 1
+          }
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The playground fetches this at runtime; the Vite build emits it as a
+      # static asset, so it must exist before the build.
+      - name: Build VM to wasm32
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      # A GitHub project site is served at https://<owner>.github.io/<repo>/, so
+      # the app must be built with that sub-path as its base. Derive it from the
+      # repo name so a rename needs no edit here. The app reads BASE_URL at
+      # runtime for the wasm fetch, so it follows automatically.
+      - name: Build playground (Pages base path)
+        env:
+          PLAYGROUND_BASE: "/${{ github.event.repository.name }}/"
+        run: npm -w ts2vault-playground run build:pages
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: examples/playground/dist
+
+  deploy:
+    needs: build
+    runs-on: [self-hosted, macOS, ARM64]
+    if: github.repository == 'daiki-moritake/ts2vault'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

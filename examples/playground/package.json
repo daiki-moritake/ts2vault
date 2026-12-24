@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:pages": "PLAYGROUND_BASE=\"${PLAYGROUND_BASE:-/ts2vault/}\" vite build",
     "preview": "vite preview",
     "test:e2e": "playwright test"
   },

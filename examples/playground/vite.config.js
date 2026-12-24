@@ -51,6 +51,11 @@ function serveVmWasm() {
 }
 
 export default defineConfig({
+  // Served from "/" in dev and preview. For a sub-path deploy (GitHub Pages
+  // serves a project site at /<repo>/), set PLAYGROUND_BASE at build time, e.g.
+  // `PLAYGROUND_BASE=/ts2vault/ vite build`. The app fetches the VM wasm via
+  // import.meta.env.BASE_URL so it follows this automatically.
+  base: process.env.PLAYGROUND_BASE || "/",
   plugins: [serveVmWasm()],
   server: { port: 5180 },
   // The compiler bundles `typescript` (~1MB gzipped) because it runs the real
