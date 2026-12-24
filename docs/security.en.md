@@ -167,3 +167,18 @@ instruction) remains possible. Beyond the read-blocking layers, ts2vault uses th
 digest against tampering and raises the cost of dynamic analysis with runtime
 re-verification, always-encrypted memory, and key rotation — but it is a
 foundation for stacking "high enough cost", not a promise of absolute secrecy.
+
+## 8. Measured, not asserted
+
+Obfuscation strength is usually only **argued "strong" in prose**. ts2vault turns
+its own Z3 pipeline into an **automated analyst**: it reduces the obfuscated
+arithmetic to a symbolic expression and regresses that expression's **node count**
+per build (the shipping defaults make a bare binary op **4.3×–8×** larger; CI fails
+if the number degrades).
+
+This measures **static structural-simplification resistance** (the work to reduce
+back to a bare `a OP b`) and does not weaken the §7 stance: a symbolic executor + an
+SMT solver that already has the VM semantics strips the lifted term in ~milliseconds
+— so this is **not** a dynamic-tracing-resistance claim, and it never prints an
+analysis cost in money or hours. Mechanism and honest boundary:
+[design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
