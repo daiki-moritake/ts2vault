@@ -160,6 +160,27 @@ export class Assembler {
     // splitting before substitution so the combining op it emits is itself
     // substituted. Interning (Pass 0) then rewrites every surviving PUSHI into a
     // masked PUSHC.
+    // M54: obfuscation statistics ("protection report"). Each pass increments
+    // these as it decides per-instruction; they are a side channel used only by
+    // the build tooling and NEVER enter the module bytes (like srcMap below), so
+    // the emitted module stays byte-identical whether or not a caller reads them.
+    this.report = {
+      realOps: this.#countRealOps(instrs), // ops the compiler produced, pre-obfuscation
+      fuseEmitted: 0, // pure binary ops rewritten into an opaque-keyed FUSE
+      mbaRewrites: 0, // instruction-substitution / MBA expansions applied
+      constsSplit: 0, // PUSHI immediates rewritten into a runtime arithmetic tree
+      splitLeaves: 0, // leaf addends those splits produced (pool entries, not `k`)
+      weaveSnippets: 0, // inert net-zero dummy snippets inserted
+      poolSize: 0, // distinct constants interned into the masked pool (filled below)
+      plaintextImmediates: 0, // PUSHI surviving to emission — MUST be 0 (asserted)
+      flattenEnabled: null, // set by compile() (flattening is decided there)
+      fuseEnabled: this.fuseEnabled,
+      weaveEnabled: this.weaveEnabled,
+      splitDepth: this.splitDepth,
+      layoutSeed: this.layoutSeed,
+      codeBytes: 0, // filled after byte emission
+    };
+
     if (this.fuseEnabled) instrs = this.#fusePass(instrs);
     if (this.weaveEnabled) instrs = this.#weavePass(instrs);
     instrs = this.#splitConstPass(instrs);
@@ -326,6 +347,15 @@ export class Assembler {
     // encrypted module. assemble() still returns ONLY the module bytes so every
     // existing caller/test is unaffected.
     this.srcMap = srcMap;
+
+    // M54: finalize the protection report with the facts known only after
+    // interning + emission. poolSize is the distinct masked-pool entries;
+    // codeBytes is the emitted code region (excludes the 18-byte header and the
+    // const pool). plaintextImmediates stays 0 — Pass 0 interns every immediate
+    // and Pass 2 asserts none survives — so recording it documents that invariant.
+    this.report.poolSize = this.consts.length;
+    this.report.codeBytes = codeLen;
+    this.report.plaintextImmediates = 0;
     return new Uint8Array(out);
   }
 
@@ -362,6 +392,15 @@ export class Assembler {
   // never reading below what they push — so the safety argument above is
   // unchanged; they only widen the filler's fingerprint so a disassembly reads
   // even less as uniformly live arithmetic.
+  // M54: count the real opcodes the compiler produced, BEFORE any obfuscation
+  // pass runs — the denominator for the protection report ("N real ops
+  // protected"). Labels are not ops; everything with an `op` is.
+  #countRealOps(instrs) {
+    let n = 0;
+    for (const ins of instrs) if (ins.op !== undefined) n += 1;
+    return n;
+  }
+
   #weavePass(instrs) {
     const r = weaveRng(this.layoutSeed);
     // Uniform in [0, 1) from the 32-bit PRNG.
@@ -384,6 +423,7 @@ export class Assembler {
       const rate = loopBody[i] ? this.weaveRate / LOOP_WEAVE_DIVISOR : this.weaveRate;
       if (!ins.noWeave && uniform() < rate) {
         for (const d of dummySnippet(r)) out.push(d);
+        if (this.report) this.report.weaveSnippets += 1;
       }
       out.push(ins);
     }
@@ -423,7 +463,14 @@ export class Assembler {
       if (ins.op === "PUSHI" && !ins.noSplit && (r() & 1) === 0) {
         // `ancestors` is the set of values forbidden as a leaf on this path; it
         // starts empty and grows with each node value as we descend.
-        out.push(...this.#splitValue(ins.i | 0, r, 0, new Set()));
+        const tree = this.#splitValue(ins.i | 0, r, 0, new Set());
+        // A genuine split emits >1 instruction (addends + combiner); a value that
+        // couldn't be split cleanly comes back as the lone leaf — don't count it.
+        if (this.report && tree.length > 1) {
+          this.report.constsSplit += 1;
+          this.report.splitLeaves += tree.filter((t) => t.op === "PUSHI").length;
+        }
+        out.push(...tree);
       } else {
         out.push(ins);
       }
@@ -512,6 +559,7 @@ export class Assembler {
     // Pick a non-identity rewrite (index 1..len-1) by the seeded RNG.
     const choice = 1 + (r() % (variants.length - 1));
     const seq = variants[choice];
+    if (this.report) this.report.mbaRewrites += 1;
     const expanded = [];
     for (const op of seq) expanded.push(...this.#substOne({ op }, r, depth - 1));
     return expanded;
@@ -575,6 +623,7 @@ export class Assembler {
     const idx = Assembler.#FUSE_IDX[ins.op];
     // Only a bare pure binary op qualifies: poolable, not opted out, coin says yes.
     if (idx === undefined || ins.noFuse || uniform() >= rate) return [ins];
+    if (this.report) this.report.fuseEmitted += 1;
     const key = this.#opaqueKeyInstrs(idx, r);
     // Preserve the source position of the op being replaced so the M36 source
     // map still attributes these bytes to the original statement.
