@@ -33,6 +33,36 @@ run it.
 The net effect is that **static analysis and tampering of the logic become much
 costlier**. For the defense mechanisms and threat model, see [security.en.md](security.en.md).
 
+## How it compares (honestly)
+
+The obvious question is "how is this different from javascript-obfuscator?" This is
+a **capability** comparison — no invented "N× stronger" or "hours to crack" numbers
+(that fabrication is exactly the dishonesty this project rejects). Where competitors
+are stronger, it says so.
+
+| Aspect | ts2vault | javascript-obfuscator / obfuscator.io | Jscrambler | bytenode |
+| --- | --- | --- | --- | --- |
+| How the logic runs | **custom-opcode data** interpreted by a custom VM | transformed **JS, still JS** | transformed JS, still JS | **V8 bytecode** (a documented format) run by Node |
+| Per-build polymorphism | ✅ seed shuffles opcodes, keys, layout | partial (seed-dependent) | ✅ | ❌ (deterministic) |
+| Tamper detection | ✅ self-verifying digest (load + runtime) | limited (self-defending) | ✅ (RASP) | ❌ |
+| **Strength measured** | ✅ Z3-regressed symbolic node count (CI fails on degradation) | ❌ (argued in prose) | ❌ (no published figure) | ❌ |
+| **Equivalence proven** | ✅ independent-oracle differential + SMT | ❌ | ❌ | n/a |
+| Published threat model | ✅ [security.en.md](security.en.md) | partial | documented (paid) | ❌ |
+| Runtime target | browser (wasm client) | browser / Node | browser / Node / mobile | **Node only** (no browser) |
+| License / price | MIT (free, OSS) | MIT (free, OSS) | commercial (paid) | MIT (free, OSS) |
+
+**Where competitors are stronger (honestly):** `bytenode` runs at native V8 speed
+with no extra VM layer (but its protection rests on the known V8 bytecode format and
+it cannot run in a browser). `Jscrambler` is a mature commercial product with RASP,
+mobile support, and support contracts. `javascript-obfuscator` is the easiest to
+adopt and fits "obfuscate my JS as-is."
+
+**The axis only ts2vault has** is virtualizing the logic into **custom-VM data**
+rather than leaving it as JS (a known stall point for LLM-driven reversing) *and*
+**measuring, proving and CI-regressing its own obfuscation** (security.en.md §8/§9).
+The trade-off is real: **i32-only** and browser-client-only (see below), so for
+obfuscating a whole JS app as-is, the alternatives fit better.
+
 ## Not just for games — general use cases
 
 At its core ts2vault is not a "game engine" but a **logic-protection toolchain**.
