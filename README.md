@@ -97,11 +97,21 @@ npm workspace です。**ルートで一度 `npm install`** すれば全パッ�
 
 ```bash
 npm install          # 依存を一括インストール
-npm run build:vm     # VM を wasm32 にビルド（demo/playground の前に一度）
+npm run build:vm     # VM を wasm32 にビルド（demo/playground/certify の前に一度）
 npm test             # VM wasm ビルド → Rust → コンパイラ/プラグイン/実 wasm E2E
 npm run demo         # 動作デモ（ブラウザで開く）
 npm run playground   # ブラウザで .ts2 を書いてその場でコンパイル＆実行
+
+# 🔬 測定三部作をその場で（＝このプロジェクトの核心価値を体感する）
+npm run deobf-cost         # ① 難読化のはがしにくさ（記号式ノード数）を測定
+npm run protection-report  # ② この 1 コンパイルが何を難読化したかを集計（wasm/Z3 不要）
+npm run certify            # ③ 難読化がロジックを壊していないか — 等価性証明書（要 build:vm）
 ```
+
+> `certify`/`deobf-cost` は Z3（devDependency）を使い、`certify` は `build:vm` 済みの
+> VM wasm を要します。いずれも出荷物には入らない開発ツールで、出力には必ず
+> 「動的トレースは防げない」等の正直な限界が付きます。`npm run certify -- --file mine.ts2`
+> のように自分の `.ts2` も検査できます。
 
 守りたいロジックを `.ts2` で書く。モジュール直下の `let x: i32;` が状態スロット、
 `tick()` が 1 ステップの実行単位です:

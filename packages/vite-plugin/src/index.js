@@ -248,7 +248,7 @@ export default function ts2vault(opts = {}) {
           wasm === "obfuscated"
             ? "Run the obfuscated build first (see tools/README.md: docker run ... build-obfuscated.sh)."
             : wasm === "plain"
-              ? "An installed @ts2vault/vite ships this wasm; if you see this in the monorepo, build the VM (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown) or run `npm run -w @ts2vault/vite copy:wasm`."
+              ? "An installed @ts2vault/vite ships this wasm; if you see this in the monorepo, build the VM with `npm run build:vm` from the repo root (or `npm run -w @ts2vault/vite copy:wasm` to copy an already-built one)."
               : 'Point { wasmPath } / { wasm: "<path>" } at an existing .wasm.';
         this.error(
           `[ts2vault] VM wasm not found at:\n    ${p}\n` +

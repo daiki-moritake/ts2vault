@@ -109,11 +109,21 @@ are wired together.
 
 ```bash
 npm install          # install all dependencies
-npm run build:vm     # build the VM to wasm32 (once, before demo/playground)
+npm run build:vm     # build the VM to wasm32 (once, before demo/playground/certify)
 npm test             # build VM wasm → Rust → compiler/plugin/real-wasm E2E
 npm run demo         # the working demo (opens in a browser)
 npm run playground   # write .ts2 in the browser, compile and run it live
+
+# 🔬 the measurement trilogy, right now (= feel the project's core value)
+npm run deobf-cost         # ① measure how hard the obfuscation is to strip (symbolic node count)
+npm run protection-report  # ② tally what this one compile obfuscated (no wasm/Z3 needed)
+npm run certify            # ③ prove obfuscation didn't break the logic — equivalence certificate (needs build:vm)
 ```
+
+> `certify`/`deobf-cost` use Z3 (a devDependency), and `certify` needs the VM wasm
+> built (`build:vm`). All three are dev-only tools that never ship, and every output
+> carries its honest limit (e.g. "dynamic tracing is not prevented"). Check your own
+> source with `npm run certify -- --file mine.ts2`.
 
 Write the logic you want to protect in `.ts2`. A top-level `let x: i32;` is a
 state slot; `tick()` is one step of execution:
