@@ -4,13 +4,16 @@ name: Deploy playground to Pages
 # to main. The playground compiles user-typed `.ts2` in the browser and runs it
 # on the VM wasm, so this is a fully static, no-backend public demo.
 #
-# Runner: SELF-HOSTED Apple Silicon Mac (same host as ci.yml), to avoid
-# GitHub-hosted minutes. The official actions/upload-pages-artifact and
-# actions/deploy-pages work on any runner.
+# Runner: GitHub-HOSTED ubuntu. The self-hosted macOS runner (ci.yml's host)
+# lacks `gtar` (GNU tar), which actions/upload-pages-artifact@v3 invokes directly
+# — it exited 127 ("gtar: command not found") on every push. Pages build+deploy
+# is light and static, so there is no reason to spend the self-hosted runner's
+# serial queue on it; a hosted ubuntu runner has gtar out of the box and keeps
+# the macOS host free for the heavy VM/fuzz CI.
 #
-# SECURITY: push-only to our own repo's main, so no fork code runs on the host
-# (mirrors ci.yml's trust model). `workflow_dispatch` lets a maintainer trigger
-# a manual deploy from the Actions tab.
+# SECURITY: push-only to our own repo's main; `workflow_dispatch` lets a
+# maintainer trigger a manual deploy from the Actions tab. A hosted runner is
+# ephemeral and never touches the maintainer's machine.
 #
 # NOTE: GitHub Pages must be enabled for this repo with "Source: GitHub Actions"
 # (Settings → Pages). On a private repo, Pages requires a paid plan; once the
@@ -37,7 +40,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-latest
     # Only our own repo (defense in depth; push to main is already repo-local).
     if: github.repository == 'daiki-moritake/ts2vault'
     steps:
@@ -47,16 +50,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-
-      # Self-hosted robustness: ensure ~/.cargo/bin is on PATH and fail fast with
-      # a clear message if the rustup shim is momentarily broken (see ci.yml).
-      - name: Ensure cargo on PATH
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" --version || {
-            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
-            exit 1
-          }
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -98,7 +91,7 @@ jobs:
 
   deploy:
     needs: build
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-latest
     if: github.repository == 'daiki-moritake/ts2vault'
     environment:
       name: github-pages
