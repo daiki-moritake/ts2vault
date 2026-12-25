@@ -46,6 +46,34 @@ header {
 .brand strong {
   letter-spacing: -0.02em;
 }
+/* brand row: repo/docs links + language toggle pushed to the far right */
+.brand-links {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brand-link {
+  color: var(--muted-2);
+  text-decoration: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.brand-link:hover {
+  color: var(--text);
+}
+.lang-toggle {
+  align-self: center;
+  flex: 0 0 auto;
+}
+@media (max-width: 520px) {
+  .brand {
+    flex-wrap: wrap;
+  }
+  .brand-links {
+    gap: 10px;
+  }
+}
 .tagline {
   color: var(--muted-2);
   font-size: 13px;
