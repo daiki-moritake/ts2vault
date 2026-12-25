@@ -34,8 +34,12 @@ import {
   runSmtHalf,
   proveKernel,
   runDiffHalf,
+  runDiffSensitivity,
+  poisonVm,
+  runDiffSeed,
   SMT_KERNEL_OPS,
   DIFF_SEEDS,
+  SENSITIVITY_SEED,
   MIN_OK_TICKS,
 } from "../bench/equivalence-cert/certify.mjs";
 
@@ -108,6 +112,14 @@ test("M55: a correct program certifies — both halves pass", async () => {
   assert.equal(cert.smt.ok, true);
   assert.ok(cert.smt.proven > 0, "proved at least one kernel");
   assert.equal(cert.smt.failures.length, 0);
+
+  // The differential half discloses its own sensitivity: a planted miscompile was
+  // caught by the same harness, so the "seeds agreed" result is not vacuous.
+  const sc = cert.differential.sensitivityCheck;
+  assert.ok(sc, "the certificate discloses a sensitivity self-check");
+  assert.equal(sc.ok, true);
+  assert.equal(sc.plantedMiscompileCaught, true, "the planted miscompile was detected");
+  assert.equal(typeof sc.caughtAtTick, "number");
 });
 
 test("M55: the certificate is HONEST — claim present, no overclaim, limits name dynamic tracing", async () => {
@@ -185,6 +197,36 @@ test("M55: the differential coverage floor rejects a vacuous run", async () => {
   const diff = await runDiffHalf(SRC, makeVm, { ticks: 1 });
   assert.equal(diff.ok, false, "a 1-tick run is below the coverage floor and must not pass");
   assert.ok(diff.lowCoverageSeeds.length > 0, "the low-coverage seeds are reported, not hidden");
+});
+
+test("M55: the sensitivity self-check catches a planted miscompile", async () => {
+  // The differential half's own non-vacuity proof: run a deliberately broken VM
+  // (one state slot bit-flipped) through the SAME harness and confirm it is caught.
+  const sens = await runDiffSensitivity(SRC, makeVm);
+  assert.equal(sens.ok, true, "a planted miscompile must be detected");
+  assert.equal(sens.caught, true);
+  assert.equal(sens.seed, SENSITIVITY_SEED);
+  assert.equal(typeof sens.tick, "number", "it reports where the divergence was caught");
+});
+
+test("M55: the sensitivity check is itself non-vacuous — a CLEAN VM is NOT 'caught'", async () => {
+  // Guard the guard: if the harness disagreed with the oracle no matter what, the
+  // "caught" result would be meaningless (it would fire for any VM, poisoned or
+  // not). Run the SAME sensitivity seed against the genuine (un-poisoned) VM and
+  // confirm it AGREES — so the detection above is caused by the planted poison, not
+  // by the seed or harness always disagreeing.
+  const clean = await runDiffSeed(SRC, makeVm, SENSITIVITY_SEED);
+  assert.equal(clean.ok, true, "the clean VM agrees with the oracle on the sensitivity seed");
+  assert.ok(clean.enoughCoverage, "and it compared enough ticks to be a real agreement");
+
+  // Belt and suspenders: the poisoned factory from poisonVm must itself produce a
+  // run that FAILS on the same seed — the mirror image of the clean run above.
+  const poisoned = await runDiffSeed(SRC, poisonVm(makeVm), SENSITIVITY_SEED);
+  assert.equal(
+    poisoned.ok,
+    false,
+    "the poisoned VM is rejected on the same seed the clean one passed",
+  );
 });
 
 test("M55: the certificate is deterministic (stable gate)", async () => {
