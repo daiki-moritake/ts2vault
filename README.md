@@ -43,13 +43,37 @@
 | **② 保護レポート** | 何がかかった？ | モジュール単位で適用された難読化を集計（MBA 置換数・FUSE 融合数・定数分割・平文 immediate=0）。**バイト不変のサイドチャネル** |
 | **③ 等価性証明書** | ロジックを壊していない？ | **独立オラクル差分**（コンパイラと無関係な AST 解釈器 vs 実 VM, N シード）＋ **SMT**（難読化層が算術を保存することを全入力証明） |
 
-```text
-# ③ 等価性証明書の出力（抜粋）
+③ の証明書は、手元で 1 コマンド実行すればそのまま再現できます（抜粋ではなく実際の全文出力）:
+
+```console
+$ npm run build:vm        # 初回のみ（VM を wasm32 にビルド）
+$ npm run certify
+
 ts2vault equivalence certificate — PASS
-  [1] DIFFERENTIAL — 10/10 seeds agreed, 2400 ticks compared
-  [2] SMT          — 24 arithmetic kernels proven (over all inputs)
-  --- honest limit --- : ...does NOT claim the program is proven equivalent,
-                          and says nothing about dynamic instruction-level tracing.
+
+[1] DIFFERENTIAL (independent oracle vs shipped VM) — PASS
+      oracle           : independent AST reference interpreter (fuzz/reference.js)
+      config           : shipping (flatten on, fuse on)
+      seeds agreed     : 10 / 10
+      ticks compared   : 2400 (0 trapped & recovered)
+      traps exercised  : none
+      coverage floor   : 120 ok ticks/seed (low-coverage seeds: none)
+
+[2] SMT (arithmetic-obfuscation layers preserve value) — PASS
+      domain           : straight-line pure-i32 arithmetic kernels, flatten off
+      kernels proven   : 24 (skipped: 0)
+      kernels tried    : ADD, SUB, MUL, BAND, BOR, BXOR, SHL, SHR
+
+--- honest limit ---
+Limits (honest, per docs/security.md §7): the SMT half PROVES equivalence only for
+straight-line pure-i32 arithmetic kernels (no div/mod, comparisons, control flow,
+calls, locals, draw or state) and only for a flatten-off compile — it does NOT cover
+the shipped flattened module or the frontend lowering. The differential half is
+TESTING, not proof: agreement over N seeds x T ticks samples the input/state space and
+cannot prove the absence of a divergence on an input or branch it did not reach (ticks
+too long to line up are reported as skipped). This certificate attests semantic
+preservation to the extent tested/proven above; it does NOT claim the program is proven
+equivalent, and it says nothing about resistance to dynamic instruction-level tracing.
 ```
 
 **正直さが設計そのもの**です。三部作はいずれも限界を明記します — 「動的トレースは
