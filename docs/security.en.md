@@ -182,3 +182,37 @@ SMT solver that already has the VM semantics strips the lifted term in ~millisec
 — so this is **not** a dynamic-tracing-resistance claim, and it never prints an
 analysis cost in money or hours. Mechanism and honest boundary:
 [design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
+
+## 9. Equivalence certificate (did obfuscation break the logic?)
+
+The thing an author fears most about heavy obfuscation is that it got **stronger but
+quietly changed behaviour**. ts2vault can emit a build-time **equivalence certificate**
+(dev tooling; it does not ship and does not change the emitted module bytes). For
+honesty it labels **two halves of different scope** explicitly.
+
+- **Differential (N seeds)** — the real "same function?" answer. It runs the **actual
+  module**, compiled with the shipping options (flatten + fuse on), on the real wasm VM
+  against an **AST interpreter that shares nothing with the compiler** (`fuzz/reference.js`),
+  comparing trap, state and draw tick by tick over N seeds × T ticks. It is the only half
+  that drives the shipped artifact end to end: control flow, loops, CALL, state across
+  ticks, traps and draw. But it is **sampling, not proof** — it cannot see a divergence on
+  an input or branch it never reaches. A **minimum compared-tick floor** is part of the
+  pass condition, so a short-circuited run cannot masquerade as a near-zero-coverage
+  "pass".
+
+- **SMT (exhaustive, tiny scope)**. For each straight-line pure-i32 arithmetic kernel, Z3
+  proves (over **all** inputs, `neq → unsat`) that the obfuscation layers
+  (FUSE/MBA/const-split/weave) preserve the kernel's value. This can only run on a
+  `flatten:false` re-compile — on the shipped `flatten:true` the lift stops at the
+  comparison/dispatcher ops. So the SMT half proves **emission === emission** (the layers
+  preserve arithmetic), not the shipped module or the frontend lowering. It also cites the
+  standing `provePool`/`proveFuse` proofs (every MBA rewrite and the whole FUSE
+  superoperator proven over 2³² inputs).
+
+The honest split: **SMT = emission ≡ emission** (layers preserve arithmetic, all inputs);
+**differential = independent source-model ≡ shipped VM** (sampled). Only the differential
+half rests on an independent oracle and only it touches the shipped flatten:on artifact.
+The **residual risk that slips past both** (a miscompile only under flatten:true *and* only
+on inputs the N seeds miss) is stated, not hidden. It does **not** claim the program is
+proven equivalent. Mechanism and boundary:
+[design/equivalence-cert.en.md](design/equivalence-cert.en.md).
