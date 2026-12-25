@@ -31,6 +31,18 @@ node examples/recipes/fixed-point/verify.mjs
 
 Each prints a single `OK` line on success (enforced by `assert`).
 
+### Equivalence certificate (did obfuscation break the logic?)
+
+quiz-grading also ships an **equivalence certificate**. Where `verify.mjs` shows it's
+correct on specific inputs, this runs the measurement trilogy's two honest halves
+(independent-oracle differential + SMT) at build time to check the obfuscated module
+still computes the same function as the source, printing PASS and the **honest limit**.
+
+```bash
+npm run build:vm   # once (builds the VM wasm; Z3 is a devDependency)
+node examples/recipes/quiz-grading/certify.mjs
+```
+
 ## Index
 
 | Recipe | What it hides | State |

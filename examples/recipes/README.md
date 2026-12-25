@@ -31,6 +31,17 @@ node examples/recipes/fixed-point/verify.mjs
 
 各スクリプトは成功時に `OK` の 1 行を出力します（`assert` で検証）。
 
+### 等価性証明書（難読化がロジックを壊していないか）
+
+quiz-grading には**等価性証明書**も同梱しています。`verify.mjs` が「特定入力で正しい」
+ことを示すのに対し、こちらは測定三部作③と同じ 2 本立て（独立 AST オラクル差分 + SMT）で
+「難読化後もソースと同じ関数か」をビルド時に検査し、PASS と**正直な限界**を表示します。
+
+```bash
+npm run build:vm   # 一度だけ（VM wasm をビルド。Z3 は devDependency）
+node examples/recipes/quiz-grading/certify.mjs
+```
+
 ## 一覧
 
 | レシピ | 隠すもの | 状態 |
