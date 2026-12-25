@@ -178,3 +178,24 @@ test("a malformed share fragment falls back to the default example", async ({ pa
   await expect(page.locator("#src")).toHaveValue(/export function tick/);
   await expect(page.locator("#status")).toContainText(/Ready/i);
 });
+
+test("the Protection pane shows the obfuscation report with the honest-limit caveat", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compiled/i);
+
+  // Switch to the Protection tab and assert the report rendered from result.report.
+  await page.getByRole("button", { name: "Protection" }).click();
+  const pane = page.locator("#tab-protection");
+  await expect(pane).toBeVisible();
+  await expect(pane).toContainText(/real ops protected/i);
+  await expect(pane).toContainText(/MBA substitutions/i);
+  await expect(pane).toContainText(/handler fusion \(FUSE\)/i);
+  await expect(pane).toContainText(/plaintext immediates surviving/i);
+  // The honest-limit caveat MUST be present — the feature is honest by construction.
+  await expect(pane).toContainText(/dynamic per-instruction tracing is NOT prevented/i);
+  // It must NOT invent a de-obfuscation cost in time or money.
+  await expect(pane).not.toContainText(/\$|hours to (crack|break)|unbreakable/i);
+});

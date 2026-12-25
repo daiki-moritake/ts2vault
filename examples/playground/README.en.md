@@ -53,6 +53,12 @@ PLAYGROUND_BASE=/ts2vault/ npm -w ts2vault-playground run build:pages
 - **Run** tab: paints `draw()` output on a `<canvas>`; step frames with Tick / Loop.
 - **Bytecode** tab: the shape of the shipped module (**encrypted**, bytes differ
   every compile, opcode permutation) plus sizes and the per-build seeds.
+- **Protection** tab: a report of the obfuscation this one compile actually applied
+  (MBA substitutions, FUSE fusions, const splits, plaintext immediates = 0 — the
+  measurement trilogy's pillar ②). It renders the `result.report` the compiler
+  returns as a build-side channel, so the emitted bytes are unchanged. It also states
+  the honest limit ("dynamic tracing is not prevented") and never prints a de-obf
+  cost in money or hours.
 - **State** tab: every state slot (`let x: i32;`) read back live from the VM.
 - Compile errors show with line, column, and a code frame.
 - **Share link 🔗**: copies a link that carries the current source, gzip-compressed,

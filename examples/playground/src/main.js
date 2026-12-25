@@ -71,6 +71,7 @@ $app.innerHTML = `
       <div class="pane-head tabs" id="tabs">
         <button data-tab="run" class="tab active">Run</button>
         <button data-tab="bytecode" class="tab">Bytecode</button>
+        <button data-tab="protection" class="tab">Protection</button>
         <button data-tab="state" class="tab">State</button>
       </div>
 
@@ -87,6 +88,10 @@ $app.innerHTML = `
 
       <div class="tab-body hidden" id="tab-bytecode">
         <div id="bytecode"></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-protection">
+        <div id="protection"></div>
       </div>
 
       <div class="tab-body hidden" id="tab-state">
@@ -110,6 +115,7 @@ const $runStats = document.getElementById("run-stats");
 const $runHint = document.getElementById("run-hint");
 const $canvas = document.getElementById("screen");
 const $bytecode = document.getElementById("bytecode");
+const $protection = document.getElementById("protection");
 const $stateTable = document.getElementById("state-table");
 
 let ctx = null; // 2D context, set up on first compile with a size
@@ -171,7 +177,7 @@ document.getElementById("tabs").addEventListener("click", (e) => {
   document
     .querySelectorAll(".tab")
     .forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
-  for (const name of ["run", "bytecode", "state"]) {
+  for (const name of ["run", "bytecode", "protection", "state"]) {
     document.getElementById("tab-" + name).classList.toggle("hidden", name !== tab);
   }
 });
@@ -196,6 +202,7 @@ async function compileAndRun() {
   }
   state.module = result;
   renderBytecode(result);
+  renderReport(result);
 
   // Load the module into a fresh VM instance.
   let vm;
@@ -395,6 +402,38 @@ function renderBytecode(result) {
     </dl>
     <p class="hint">first 64 bytes of the encrypted module:</p>
     <pre class="hex">${hex}</pre>`;
+}
+
+// M54/M57: the protection report — WHAT obfuscation this compile applied. The
+// numbers come straight off `result.report`, which compile() always returns as a
+// build-side channel (it never changes the emitted bytes). The wording mirrors the
+// Vite plugin's formatReport (packages/vite-plugin/src/index.js) VERBATIM — same
+// labels, same honest-limit line — so the browser and the terminal never disagree.
+function renderReport(result) {
+  const r = result.report;
+  const on = (b) => (b ? "on" : "off");
+  $protection.innerHTML = `
+    <p class="hint">
+      This is the <strong>measurement trilogy</strong>'s protection report: a tally
+      of the obfuscation this exact compile applied. It is a build-side channel —
+      reading it does <strong>not</strong> change the shipped bytes — and it reports
+      WHAT was applied, never a de-obfuscation cost in time or money.
+    </p>
+    <dl class="facts">
+      <div><dt>real ops protected</dt><dd>${r.realOps}</dd></div>
+      <div><dt>control-flow flattening</dt><dd>${on(r.flattenEnabled)}</dd></div>
+      <div><dt>MBA substitutions</dt><dd>${r.mbaRewrites}</dd></div>
+      <div><dt>handler fusion (FUSE)</dt><dd>${r.fuseEmitted}${r.fuseEnabled ? "" : " (disabled)"}</dd></div>
+      <div><dt>constants split</dt><dd>${r.constsSplit} → ${r.splitLeaves} leaf addends (depth ≤ ${r.splitDepth})</dd></div>
+      <div><dt>dummy-op weave</dt><dd>${r.weaveSnippets}${r.weaveEnabled ? "" : " (disabled)"}</dd></div>
+      <div><dt>constants interned</dt><dd>${r.poolSize} (masked pool)</dd></div>
+      <div><dt>plaintext immediates surviving</dt><dd>${r.plaintextImmediates}</dd></div>
+      <div><dt>bytecode version</dt><dd>v${r.bytecodeVersion} (code region ${r.codeBytes} bytes)</dd></div>
+    </dl>
+    <p class="hint">
+      <strong>Honest limit:</strong> dynamic per-instruction tracing is NOT prevented
+      (<a href="https://github.com/daiki-moritake/ts2vault/blob/main/docs/security.md" target="_blank" rel="noopener">security.md §7</a>).
+    </p>`;
 }
 
 function showCompileError(err) {
