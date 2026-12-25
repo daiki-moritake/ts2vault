@@ -48,13 +48,39 @@ project's core value, and nothing else in the JS-obfuscation space does it.
 | **② Protection report** | What was applied? | Per-module tally of the obfuscation that fired (MBA substitutions, FUSE fusions, const splits, plaintext immediates = 0). A **byte-identical side channel** |
 | **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
 
-```text
-# ③ equivalence certificate (excerpt)
+Certificate ③ reproduces verbatim from one command on your machine (this is the real
+full output, not an excerpt):
+
+```console
+$ npm run build:vm        # first time only (builds the VM to wasm32)
+$ npm run certify
+
 ts2vault equivalence certificate — PASS
-  [1] DIFFERENTIAL — 10/10 seeds agreed, 2400 ticks compared
-  [2] SMT          — 24 arithmetic kernels proven (over all inputs)
-  --- honest limit --- : ...does NOT claim the program is proven equivalent,
-                          and says nothing about dynamic instruction-level tracing.
+
+[1] DIFFERENTIAL (independent oracle vs shipped VM) — PASS
+      oracle           : independent AST reference interpreter (fuzz/reference.js)
+      config           : shipping (flatten on, fuse on)
+      seeds agreed     : 10 / 10
+      ticks compared   : 2400 (0 trapped & recovered)
+      traps exercised  : none
+      coverage floor   : 120 ok ticks/seed (low-coverage seeds: none)
+      sensitivity      : PASS — planted-miscompile VM caught at tick 0
+
+[2] SMT (arithmetic-obfuscation layers preserve value) — PASS
+      domain           : straight-line pure-i32 arithmetic kernels, flatten off
+      kernels proven   : 24 (skipped: 0)
+      kernels tried    : ADD, SUB, MUL, BAND, BOR, BXOR, SHL, SHR
+
+--- honest limit ---
+Limits (honest, per docs/security.md §7): the SMT half PROVES equivalence only for
+straight-line pure-i32 arithmetic kernels (no div/mod, comparisons, control flow,
+calls, locals, draw or state) and only for a flatten-off compile — it does NOT cover
+the shipped flattened module or the frontend lowering. The differential half is
+TESTING, not proof: agreement over N seeds x T ticks samples the input/state space and
+cannot prove the absence of a divergence on an input or branch it did not reach (ticks
+too long to line up are reported as skipped). This certificate attests semantic
+preservation to the extent tested/proven above; it does NOT claim the program is proven
+equivalent, and it says nothing about resistance to dynamic instruction-level tracing.
 ```
 
 **Honesty is the design.** Every tool states its limit — "dynamic tracing is not
