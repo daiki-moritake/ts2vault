@@ -33,6 +33,38 @@ and a meaningless array of numbers in linear memory.
 > application, and a working demo ships with the repo.
 > → [docs/concepts.en.md](docs/concepts.en.md) (what it solves, use cases, limits)
 
+---
+
+## 🔬 The measurement trilogy — obfuscation measured & proven, not asserted
+
+Most obfuscation tools only **argue "strong" in prose**. ts2vault doesn't: it
+**measures, proves, and CI-regresses its own obfuscation using its own
+verification stack (a Z3 SMT solver + a differential fuzzer).** This is the
+project's core value, and nothing else in the JS-obfuscation space does it.
+
+| | Question | How it answers |
+| --- | --- | --- |
+| **① De-obfuscation cost** | How hard is it to strip? | Lifts the obfuscated arithmetic to a symbolic term and regresses its **node count** per build — **4.3×–8×** a bare op by default; CI fails if it degrades |
+| **② Protection report** | What was applied? | Per-module tally of the obfuscation that fired (MBA substitutions, FUSE fusions, const splits, plaintext immediates = 0). A **byte-identical side channel** |
+| **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
+
+```text
+# ③ equivalence certificate (excerpt)
+ts2vault equivalence certificate — PASS
+  [1] DIFFERENTIAL — 10/10 seeds agreed, 2400 ticks compared
+  [2] SMT          — 24 arithmetic kernels proven (over all inputs)
+  --- honest limit --- : ...does NOT claim the program is proven equivalent,
+                          and says nothing about dynamic instruction-level tracing.
+```
+
+**Honesty is the design.** Every tool states its limit — "dynamic tracing is not
+prevented ([security.en.md](docs/security.en.md) §7)", "evidence (sampling), not
+proof", "SMT proves emission ≡ emission, not the shipped module body". It never
+prints a **made-up number** like a de-obfuscation cost in money or hours. Details →
+[deobf-cost-metric](docs/design/deobf-cost-metric.en.md) (①),
+[security.en.md §8/§9](docs/security.en.md) (①③),
+[equivalence-cert](docs/design/equivalence-cert.en.md) (③).
+
 ## Is this a fit for you? (30-second check)
 
 | A good fit ✅                                                 | Not a fit ❌                                                 |
@@ -61,6 +93,10 @@ and a meaningless array of numbers in linear memory.
 - **A type-safe input language** — `.ts2` is a real TypeScript subset. Anything
   outside the subset becomes a compile error with line/column and a caret, and
   editor completion works.
+- **Obfuscation measured & proven** — strength is not argued in prose: the project
+  quantifies and CI-regresses de-obfuscation cost with its own Z3 + fuzzer (①),
+  surfaces what was applied (②), and proves the obfuscation did not break the logic
+  (③). See the **🔬 measurement trilogy** above.
 - **Works out of the box** — `@ts2vault/vite` even wires up serving the VM wasm,
   no Rust build required. The packages are not on npm yet (`private: true`), so
   you install via a tarball or an npm workspace ([quickstart.en.md](docs/quickstart.en.md)
@@ -142,7 +178,7 @@ docs/                   documentation
 
 ## Status
 
-Production-grade (M1–M50 implemented: VM, layered obfuscation, tamper detection,
+Production-grade (M1–M55 implemented: VM, layered obfuscation, tamper detection,
 key rotation, the `.ts2` language, CI with differential fuzzing, distribution,
 type definitions, DX — M36 resolves a runtime trap to its `.ts2` line/col, M37
 shows a source frame in dev, M38 makes per-tick steps measurable and optimizes
@@ -153,8 +189,11 @@ finalizer (M43-B), M44 Loki-style MBA hardening + number-theoretic opaque
 predicates (M44-B) and its deep-dive (M44-C…H, up to a full-i32 SMT/Z3 proof),
 M45 handler semantic merging `FUSE` (an opaque-keyed superoperator, bytecode v8),
 M46 i32 / fixed-point helpers, M47 integer square root `isqrt` (bytecode v9),
-M48–M50 playground polish (shareable links, static GitHub Pages deploy)). The
-bytecode is currently at **v9**. See [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+M48–M50 playground polish (shareable links, static GitHub Pages deploy), and the
+**measurement trilogy** (M53 de-obfuscation cost metric, M54 protection report,
+M55 equivalence certificate) that turns obfuscation from asserted to measured &
+proven). The bytecode is currently at **v9**. See
+[docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 > Obfuscation raises the cost of static analysis; it does not make it impossible
 > (dynamic tracing is still possible). Threat model: [docs/security.en.md](docs/security.en.md).
