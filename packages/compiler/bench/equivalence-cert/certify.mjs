@@ -252,6 +252,70 @@ export async function runDiffHalf(source, makeVm, { seeds = DIFF_SEEDS, ticks = 
   };
 }
 
+// The single seed the sensitivity probe runs under. One is enough: the probe is
+// not sampling the input space, it is asking a yes/no question about the harness
+// itself ("does a planted miscompile get caught?"). Picked from DIFF_SEEDS so the
+// probe runs the same compile path the real differential half does.
+export const SENSITIVITY_SEED = DIFF_SEEDS[0];
+
+/**
+ * Wrap a VM factory so every instance reports a DELIBERATELY WRONG state: each
+ * snapshot() has one slot bit-flipped (~v, so it differs even when the real value
+ * is 0 or -1). Nothing else is touched — tick(), drawCommands(), setSlot() and the
+ * slot count are the genuine VM's. This is a planted miscompile the differential
+ * half MUST catch; if it doesn't, the "seeds agreed" result is vacuous.
+ *
+ * Why corrupt snapshot() and not setSlot(): snapshot() is the comparison's
+ * observation point, so flipping it guarantees a divergence on the first non-empty
+ * state tick regardless of how recover()/nudge() reseed slots. A bit flip (not +1)
+ * differs for every possible i32, so the probe cannot accidentally land on the
+ * real value.
+ */
+export function poisonVm(makeVm) {
+  return async (res) => {
+    const vm = await makeVm(res);
+    return {
+      numGlobals: vm.numGlobals,
+      setSlot: (i, v) => vm.setSlot(i, v),
+      tick: () => vm.tick(),
+      drawCommands: () => vm.drawCommands(),
+      snapshot: () => {
+        const s = vm.snapshot();
+        if (s.length > 0) s[0] = ~s[0]; // planted divergence
+        return s;
+      },
+    };
+  };
+}
+
+/**
+ * Sensitivity self-check: run ONE differential seed against a deliberately broken
+ * VM (poisonVm) and confirm the harness REJECTS it. Returns
+ * { ok, caught, tick?, msg? } — ok/caught is true iff the planted miscompile was
+ * detected (the differential seed failed). A true result means the differential
+ * half demonstrably has teeth on this source; a false result means the comparison
+ * is not actually comparing, and the whole certificate must fail.
+ *
+ * This disclosure answers the obvious objection to a passing differential result:
+ * "how do I know the oracle and the VM aren't both wrong, or not compared at all?"
+ * — by showing the same machinery catching a known-bad VM on the same program.
+ */
+export async function runDiffSensitivity(
+  source,
+  makeVm,
+  { seed = SENSITIVITY_SEED, ticks = DIFF_TICKS } = {},
+) {
+  const r = await runDiffSeed(source, poisonVm(makeVm), seed, { ticks });
+  // We WANT this seed to fail. caught === the planted divergence was detected.
+  const caught = r.ok === false;
+  return {
+    ok: caught,
+    caught,
+    seed,
+    ...(caught ? { tick: r.tick, msg: r.msg } : {}),
+  };
+}
+
 // The exact, defensible claim and the honest limit the certificate carries, kept
 // here as the single source of truth so the CLI, the JSON and any test agree
 // verbatim. Mirrors the M54 report's honesty discipline: no "proven equivalent"
@@ -260,9 +324,10 @@ export const CLAIM =
   "ts2vault equivalence certificate (build-time; does not alter the shipped module). " +
   "DIFFERENTIAL: this source, compiled with the shipping options (flatten + fuse on), " +
   "agreed with an independent AST reference interpreter on trap, state and draw across " +
-  "every compared tick, over N seeds. SMT: for each straight-line arithmetic kernel, Z3 " +
-  "proved (over all inputs) that the FUSE/MBA/const-split/weave obfuscation preserves the " +
-  "kernel's i32 value.";
+  "every compared tick, over N seeds; and the same harness, run against a VM with one " +
+  "state slot deliberately corrupted, REJECTED it — so the agreement is a real comparison, " +
+  "not a vacuous pass. SMT: for each straight-line arithmetic kernel, Z3 proved (over all " +
+  "inputs) that the FUSE/MBA/const-split/weave obfuscation preserves the kernel's i32 value.";
 
 export const LIMITS =
   "Limits (honest, per docs/security.md §7): the SMT half PROVES equivalence only for " +
@@ -283,8 +348,11 @@ export const LIMITS =
 export async function certify(source, makeVm, Z3, opts = {}) {
   const smt = await runSmtHalf(Z3, opts.smt);
   const diff = await runDiffHalf(source, makeVm, opts.diff);
+  // Self-check the differential half's sensitivity: a planted-miscompile VM MUST
+  // be rejected, or the "seeds agreed" above is vacuous. Part of the pass gate.
+  const sensitivity = await runDiffSensitivity(source, makeVm, opts.sensitivity);
   return {
-    ok: smt.ok && diff.ok,
+    ok: smt.ok && diff.ok && sensitivity.ok,
     metric: "equivalence-certificate",
     differential: {
       ok: diff.ok,
@@ -298,6 +366,17 @@ export async function certify(source, makeVm, Z3, opts = {}) {
       minOkTicks: MIN_OK_TICKS,
       lowCoverageSeeds: diff.lowCoverageSeeds,
       failures: diff.failures.map((f) => ({ seed: f.seed, tick: f.tick, msg: f.msg })),
+      // Disclosure: the differential machinery, run against a VM with one slot
+      // deliberately corrupted, caught the divergence — so a clean result above
+      // is a real agreement, not a comparison that never compared.
+      sensitivityCheck: {
+        ok: sensitivity.ok,
+        description:
+          "a deliberately miscompiled VM (one state slot bit-flipped) was run through the SAME differential harness and MUST be rejected",
+        plantedMiscompileCaught: sensitivity.caught,
+        seed: sensitivity.seed,
+        ...(sensitivity.caught ? { caughtAtTick: sensitivity.tick, detail: sensitivity.msg } : {}),
+      },
     },
     smt: {
       ok: smt.ok,

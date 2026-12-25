@@ -198,7 +198,10 @@ honesty it labels **two halves of different scope** explicitly.
   ticks, traps and draw. But it is **sampling, not proof** — it cannot see a divergence on
   an input or branch it never reaches. A **minimum compared-tick floor** is part of the
   pass condition, so a short-circuited run cannot masquerade as a near-zero-coverage
-  "pass".
+  "pass". As a **sensitivity self-check**, every run also pushes a **deliberately broken
+  VM** (one state slot bit-flipped) through the same differential harness and confirms it
+  is **rejected** — if the planted miscompile is not caught, the certificate fails. This is
+  the evidence that "N seeds agreed" is a real comparison, not a vacuous one.
 
 - **SMT (exhaustive, tiny scope)**. For each straight-line pure-i32 arithmetic kernel, Z3
   proves (over **all** inputs, `neq → unsat`) that the obfuscation layers

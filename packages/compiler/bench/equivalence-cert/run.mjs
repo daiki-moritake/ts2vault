@@ -111,6 +111,12 @@ function printHuman(cert) {
   console.log(
     `      coverage floor   : ${d.minOkTicks} ok ticks/seed (low-coverage seeds: ${d.lowCoverageSeeds.length ? d.lowCoverageSeeds.join(", ") : "none"})`,
   );
+  const sc = d.sensitivityCheck;
+  if (sc) {
+    console.log(
+      `      sensitivity      : ${sc.plantedMiscompileCaught ? "PASS" : "FAIL"} — planted-miscompile VM ${sc.plantedMiscompileCaught ? `caught at tick ${sc.caughtAtTick}` : "WENT UNDETECTED (comparison is vacuous)"}`,
+    );
+  }
   if (d.failures.length) {
     for (const f of d.failures)
       console.log(`      MISMATCH seed ${f.seed} tick ${f.tick}: ${f.msg}`);

@@ -62,6 +62,18 @@ comparing an ADD obfuscated emission against a SUB baseline term makes the solve
 than rubber-stamping. The differential half, driven with ticks=1, is confirmed to **fail on
 the coverage floor**.
 
+The differential half also carries a **sensitivity self-check**. The coverage floor guards
+"did we compare enough ticks?", but not "does the comparison actually have teeth?". So every
+run pushes a **deliberately broken VM** (`poisonVm`: one `snapshot()` slot bit-flipped to
+`~v`, which differs even when the real value is 0 or -1) through the **same differential
+harness** and confirms it is **rejected**. The harness is untouched — only the VM is wrapped
+from the outside — so the oracle's independence is preserved. If the planted miscompile is
+not caught, `cert.ok` is `false`; this is the strongest guard against a vacuous pass, and it
+is disclosed as `sensitivityCheck.plantedMiscompileCaught` (the evidence that "10/10 seeds
+agreed" is a real comparison, not a comparison that never compared). The test has both
+controls: the poisoned VM is rejected, while the clean VM passes on the same seed — proving
+the detection is caused by the poison, not by a harness that always disagrees.
+
 ## The honest split (stated in the certificate and the disclaimer)
 
 - **SMT = emission ≡ emission** (the layers preserve arithmetic; exhaustive over all inputs).
@@ -79,7 +91,8 @@ the coverage floor**.
   factory injected by the caller (so this module needs no runtime/wasm dependency).
 - `packages/compiler/bench/equivalence-cert/run.mjs` — CLI (human-readable / `--json` / `--file`).
 - `packages/compiler/test/equivalence-cert.test.js` — deterministic gate (positive PASS, SMT
-  negative control, coverage floor, determinism).
+  negative control, coverage floor, sensitivity self-check + its own non-vacuity control,
+  determinism).
 - Seeds, ticks and layout are pinned for determinism. Every Z3 call is async (one Context in
   `before()`).
 

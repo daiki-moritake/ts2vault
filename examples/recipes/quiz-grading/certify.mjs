@@ -59,6 +59,10 @@ console.log(
     `(${cert.differential.totalTraps} trapped & recovered)`,
 );
 console.log(
+  `  sensitivity : ${mark(cert.differential.sensitivityCheck.plantedMiscompileCaught)} ` +
+    `(a planted miscompile was caught by the same harness — the agreement is real)`,
+);
+console.log(
   `  SMT: ${cert.smt.proven} arithmetic kernels proven over all inputs ` +
     `(skipped ${cert.smt.skipped})`,
 );
