@@ -64,6 +64,7 @@ ts2vault equivalence certificate — PASS
       ticks compared   : 2400 (0 trapped & recovered)
       traps exercised  : none
       coverage floor   : 120 ok ticks/seed (low-coverage seeds: none)
+      sensitivity      : PASS — planted-miscompile VM caught at tick 0
 
 [2] SMT (arithmetic-obfuscation layers preserve value) — PASS
       domain           : straight-line pure-i32 arithmetic kernels, flatten off
