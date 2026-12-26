@@ -47,6 +47,7 @@ const DICT = {
     loopBtn: "Loop ▶",
     pauseBtn: "Pause ⏸",
     resetBtn: "Reset",
+    screenLabel: "What the program draws",
     runStats: (ticks, steps) => `ticks ${ticks} · ${steps} VM steps/tick`,
 
     // run hints
@@ -170,6 +171,7 @@ const DICT = {
     loopBtn: "ループ ▶",
     pauseBtn: "一時停止 ⏸",
     resetBtn: "リセット",
+    screenLabel: "プログラムが描いた画面",
     runStats: (ticks, steps) => `${ticks} ティック · ${steps} VMステップ/ティック`,
 
     // run hints

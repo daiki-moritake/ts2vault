@@ -108,6 +108,8 @@ const reset = () => {
 
       <canvas
         ref="canvasRef"
+        role="img"
+        aria-label="ブロック崩しの画面"
         @click="serve"
         :style="{ width: W + 'px', height: H + 'px' }"
         class="screen"
