@@ -47,10 +47,10 @@ Completion is a convenience. What decides whether something is valid `.ts2` is t
 
 - **Marked**: undefined names, a wrong number of arguments, assigning something that is not a number.
 - **Not marked**: decimal numbers, and much of the syntax outside the subset. The build finds those.
-- **Marked although it is valid `.ts2`**: a comparison used as a number (`x = a > b`), a character
-  literal (`'A'`), and a constant table with a length (`const K: i32[3] = [1, 2, 3]`). TypeScript
-  leaves no way around this. Write `x = a > b ? 1 : 0`, `65` and `const K: i32[] = [1, 2, 3]` and
-  the marks are gone.
+- **Marked although it is valid `.ts2`**: the result of a comparison or of `!` used as a number
+  (`x = a > b`, `x = !a`), a character literal (`x = 'A'`), and a constant table with a length
+  (`const K: i32[3] = [1, 2, 3]`). TypeScript leaves no way around this. Write `x = a > b ? 1 : 0`,
+  `x = a ? 0 : 1`, `x = 65` and `const K: i32[] = [1, 2, 3]` and the marks are gone.
 - **Does not work**: the native TypeScript 7 (the VS Code setting `js/ts.experimental.useTsgo`)
   cannot load `.ts2` files. Use the TypeScript that comes with VS Code, which is the default. `tsc`
   does not accept `.ts2` either.

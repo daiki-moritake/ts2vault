@@ -12,9 +12,9 @@
 //
 // They are a convenience, not the specification: the compiler's CompileError is
 // the real gate, and docs/language.md says what the language is. TypeScript also
-// has no way to accept a few things that `.ts2` does: a comparison used as a
-// number (`x = a > b`), a character literal (`'A'`), and a length on a `const`
-// table (`const K: i32[3] = [...]`).
+// has no way to accept a few things that `.ts2` does: the result of a comparison
+// or of `!` used as a number (`x = a > b`, `x = !a`), a character literal
+// (`'A'`), and a length on a `const` table (`const K: i32[3] = [...]`).
 
 /**
  * A 32-bit signed integer, the only value type in ts2vault. There are no floats,

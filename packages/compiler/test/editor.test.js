@@ -41,7 +41,7 @@ function sum(n: i32): i32 {
   let total: i32 = 0;
   for (const x of board) total += x;
   for (let i: i32 = 0; i < n; i++) {
-    if (i === 2) continue;
+    if (i === 2 || !start) continue;
     total += TABLE[i % 3];
   }
   return total;
@@ -67,6 +67,23 @@ export function tick(): void {
   number(5, 6, hp, 0xffffffff);
 }
 `;
+
+// Valid .ts2 that TypeScript cannot accept, and what the page says to write instead. The page
+// shows both, so a mark that it does not explain is a gap in the page.
+const FALSE_MARKS = [
+  ["x = a > b", "x = a > b ? 1 : 0", "Type 'boolean' is not assignable to type 'number'"],
+  ["x = !a", "x = a ? 0 : 1", "Type 'boolean' is not assignable to type 'number'"],
+  ["x = 'A'", "x = 65", "Type 'string' is not assignable to type 'number'"],
+  [
+    "const K: i32[3] = [1, 2, 3]",
+    "const K: i32[] = [1, 2, 3]",
+    "Type 'number[]' is not assignable to type 'number'",
+  ],
+];
+const moduleWith = (code) => {
+  const [top, body] = code.startsWith("const") ? [`${code};`, "x = K[a];"] : ["", `${code};`];
+  return `let a: i32;\nlet b: i32;\nlet x: i32;\n${top}\nexport function tick(): void {\n  ${body}\n}\n`;
+};
 
 const page = (path) => {
   const text = read(path);
@@ -155,6 +172,9 @@ for (const path of PAGES) {
       "wrong.ts2",
       'let a: i32;\nexport function tick(): void {\n  a = mni(1, 2);\n  a = min(1);\n  a = "x";\n}\n',
     );
+    for (const [i, codes] of FALSE_MARKS.entries())
+      for (const [j, code] of codes.slice(0, 2).entries())
+        sources.set(`mark-${i}-${j}.ts2`, moduleWith(code));
     for (const [name, code] of sources) writeFileSync(join(logic, name), code);
     writeFileSync(
       join(app, config.file),
@@ -189,8 +209,19 @@ for (const path of PAGES) {
     assert.ok(compiled.module.length > 0, "the fixture is valid .ts2");
     for (const name of sources.keys()) server.open(join(logic, name));
     for (const name of sources.keys())
-      if (name !== "wrong.ts2")
+      if (!/^wrong|^mark-\d-0/.test(name))
         assert.deepEqual(await server.problems(join(logic, name)), [], name);
+
+    const section = read(path).replace(/\s+/g, " ");
+    for (const [i, [marked, instead, message]] of FALSE_MARKS.entries()) {
+      for (const code of [marked, instead]) {
+        assert.ok(section.includes(`\`${code}\``), `${path} shows ${code}`);
+        assert.ok(compile(moduleWith(code), { seed: 1 }).module.length > 0, code);
+      }
+      const found = await server.problems(join(logic, `mark-${i}-0.ts2`));
+      assert.equal(found.length, 1, `${marked}: ${found}`);
+      assert.ok(found[0].includes(message), `${marked}: ${found}`);
+    }
 
     const mistakes = (await server.problems(join(logic, "wrong.ts2"))).join("\n");
     assert.match(mistakes, /^3:7 Cannot find name 'mni'/m);
