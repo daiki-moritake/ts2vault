@@ -1,131 +1,169 @@
 # リリース手順（メンテナ向け）
 
-ts2vault の 3 パッケージ（`@ts2vault/compiler` / `@ts2vault/runtime` /
-`@ts2vault/vite`）を npm に公開する手順と、バージョンタグ／GitHub Release の作り方です。
+ts2vault の 3 パッケージ（`@ts2vault/compiler` / `@ts2vault/runtime` / `@ts2vault/vite`）の
+新しいバージョンを出す手順です。
 
 English: **[releasing.en.md](releasing.en.md)**
 
-> **これはオーナー専用の操作です。** npm トークンと、`private: true` を外す判断・バージョン
-> 決めが必要です。CI は[リリース成果物ワークフロー](../.github/workflows/release-artifacts.yml)で
-> **公開せずに** tarball を生成・検証するだけです（誰でも成果物を落として検証できます）。
+> **これはオーナー専用の操作です。** 今のところ、パッケージは npm に公開しません
+> （`private: true`）。リリースとは、`main` のコミットに**タグ**を付け、CI が作った 3 つの
+> tarball を **GitHub Release に添付する**ことです。npm への公開は、そう決めたときに行う
+> 追加の手順です（[5](#5-npm-に公開する場合)）。
 
----
+流れは次のとおりです。**タグは必ず、リリースの変更を `main` にマージした後に付けます。**
+順番を逆にすると、タグが指すコミットに、そのリリースの変更が入りません。
 
-## 0. 公開前のおさらい（現状）
-
-- 3 パッケージはいずれも `private: true` ＋ `publishConfig.access: "public"`、バージョンは
-  `0.1.0`。ルート（`ts2vault-monorepo`）は `0.0.0` で**公開しません**。
-- `@ts2vault/vite` は VM wasm を**同梱して**配布します。wasm は gitignore 済みの
-  ビルド成果物なので、**pack/publish の前に必ず `npm run build:vm`** が要ります。
-  プラグインの `prepack`（`scripts/copy-wasm.mjs`）が crate のビルド結果を
-  `packages/vite-plugin/wasm/` にコピーします。
-- 依存順：`@ts2vault/vite` → `@ts2vault/compiler`、`@ts2vault/runtime` は独立。
-  **公開は compiler → runtime → vite の順**が安全です（vite が compiler に依存）。
-
----
-
-## 1. バージョンを決める
-
-セマンティックバージョニングに従います。初回公開は `0.1.0` のままで構いません。
-
-```bash
-# 3 パッケージのバージョンを揃える場合（例：0.1.0 のまま初回公開）
-# 変更するなら各 package.json の "version" を手で合わせるか、npm version を使う
-npm version --workspaces --no-git-tag-version <newversion>   # 任意
+```text
+リリース PR をマージ → main のそのコミットにタグ → CI が tarball を作る → GitHub Release に添付
 ```
 
-> `@ts2vault/vite` の `dependencies["@ts2vault/compiler"]` のレンジ（`^0.1.0`）も、
-> バージョンを上げたら整合させてください。
+例ではバージョンを `0.2.0` としています。初回は `0.1.0` で、パッケージはすでに `0.1.0` なので、
+手順 1 のバージョン変更は不要です。
 
 ---
 
-## 2. `private: true` を外す
+## 1. リリース PR を作ってマージする
 
-npm は `private: true` のパッケージを公開できません。**公開するパッケージだけ** `private`
-を外します（ルートは `private: true` のまま）。
+[セマンティックバージョニング](https://semver.org/lang/ja/)に従ってバージョンを決め、
+ブランチで 3 パッケージだけを更新します。
 
-```jsonc
-// packages/{compiler,runtime,vite-plugin}/package.json
-{
-  // "private": true,   ← 削除、または false に
-  "publishConfig": { "access": "public" }
-}
+```bash
+git switch main && git pull
+git switch -c release/v0.2.0
+
+npm version 0.2.0 --no-git-tag-version --no-workspaces-update \
+  -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
+npm pkg set "dependencies[@ts2vault/compiler]=^0.2.0" -w @ts2vault/vite
+npm install --package-lock-only
+
+node scripts/check-release.mjs    # 3 つのバージョンと依存の範囲が揃っているか
+```
+
+- `--workspaces` は使いません。デモのバージョンまで変わるうえ、まだ公開していない
+  `@ts2vault/compiler` を npm に探しに行って失敗します。
+- `CHANGELOG.md` と `CHANGELOG.en.md` の `[Unreleased]` を、新しいバージョンの節にします。
+- npm に公開するリリースなら、ここで 3 パッケージの `private` も外します
+  （[5](#5-npm-に公開する場合)）。
+
+手元で確認します。`TS2VAULT_KEY_B` は設定しないでください。配布する VM は公開の既定鍵で
+ビルドします。
+
+```bash
+npm ci
+npm test                  # VM のビルド、Rust と JS のテスト
+npm run lint
+npm run test:install      # クイックスタートどおりに導入し、ブラウザで動くか
+```
+
+変更をコミットして PR にし、CI が通ったらマージします。
+
+```bash
+git add package-lock.json packages/*/package.json CHANGELOG.md CHANGELOG.en.md
+git commit -m "chore(release): v0.2.0"
 ```
 
 ---
 
-## 3. ビルドして検証する
+## 2. マージされたコミットにタグを付ける
 
 ```bash
-npm install
-npm run build:vm          # VM を wasm32 にビルド（vite の同梱 wasm の元）
-npm test                  # Rust + JS スイート（公開する成果物が緑であること）
-npm run lint              # prettier / eslint / rustfmt / clippy
+git switch main && git pull
+node scripts/check-release.mjs --tag v0.2.0    # このコミットに v0.2.0 を付けてよいか
+git tag -a v0.2.0 -m "ts2vault v0.2.0"
+git push origin v0.2.0
 ```
 
-### tarball の中身を確認（公開と同じ成果物）
+`v*` タグの push で
+[`release-artifacts.yml`](../.github/workflows/release-artifacts.yml) が動きます。タグと
+パッケージのバージョンが違えば失敗します。合っていれば、テストを通し、tarball を作り、中身
+（ライセンス・README・プラグインの VM wasm）を確認して、ワークフローの成果物としてアップロード
+します。**npm への公開も、Release の作成もしません。**
+
+---
+
+## 3. tarball をダウンロードして試す
 
 ```bash
+gh run list --workflow release-artifacts.yml --limit 3     # 実行の番号を調べる
+gh run download <run-id> -n ts2vault-tarballs -D ../ts2vault-v0.2.0
+node scripts/check-release.mjs --tag v0.2.0 --tarballs ../ts2vault-v0.2.0
+```
+
+ワークフローの成果物は 30 日で消え、ダウンロードには GitHub へのログインが必要です。
+利用者に渡すのは、次の Release に添付したほうです。
+
+tarball は手元でも作れます。npm は出力先のフォルダを作らないので、先に作ります。
+
+```bash
+npm run build:vm
+mkdir -p ../ts2vault-pkgs
 npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
-  --pack-destination /tmp/ts2vault-pkgs
-# vite の tarball に VM wasm が入っているか必ず確認
-tar tzf /tmp/ts2vault-pkgs/ts2vault-vite-*.tgz | grep 'package/wasm/ts2vault_vm.wasm'
+  --pack-destination ../ts2vault-pkgs
 ```
 
-> CI の `release-artifacts.yml` は、この pack と wasm 同梱チェックを自動で行い、
-> 3 つの `.tgz` を成果物としてアップロードします（手動 or `v*` タグで起動、**公開はしない**）。
-> ローカルに Rust を入れずに成果物を検証したいときはこのワークフローの成果物を使えます。
+VM wasm がない場合や、独自の `TS2VAULT_KEY_B` でビルドされていて既定鍵のモジュールを開けない
+場合、`@ts2vault/vite` の pack は失敗します。
 
 ---
 
-## 4. 公開する
+## 4. GitHub Release を作り、tarball を添付する
+
+自動化していません。3 つの tarball を**手で添付**します。`notes.md` には
+[CHANGELOG.md](../CHANGELOG.md) の該当する節を貼り付けておきます。
 
 ```bash
-npm login                 # 初回のみ（npm の認証）
-# 依存順に公開（vite は compiler に依存）
-npm publish -w @ts2vault/compiler
-npm publish -w @ts2vault/runtime
-npm publish -w @ts2vault/vite
-# それぞれ prepack が走り、vite には wasm が同梱される
+gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
+  --notes-file notes.md ../ts2vault-v0.2.0/*.tgz
 ```
 
-> **確認**：公開後、クリーンな場所で `npm i -D @ts2vault/vite @ts2vault/runtime` し、
-> `wasm: "plain"`（既定）で箱出し動作することを確認してください（quickstart の手段 A が
-> `npm i` に置き換わります）。
+ブラウザなら、Releases → Draft a new release でタグを選び、3 つの `.tgz` を添付欄に
+ドロップします。
+
+最後に、Release のページの「Assets」に 3 つとも並んでいることを確認します。Rust のない人は、
+ここから導入します（[quickstart.md](quickstart.md#rust-なしで試す)）。
 
 ---
 
-## 5. git タグと GitHub Release
+## 5. npm に公開する場合
 
-```bash
-git tag -a v0.1.0 -m "ts2vault v0.1.0"
-git push origin v0.1.0
-```
+公開は**取り消せません**。一度使ったバージョン番号は、二度と使えません。
 
-- `v*` タグの push で `release-artifacts.yml` が成果物を生成します（公開はしない）。
-- GitHub Release は Web UI または `gh release create v0.1.0` で作成し、
-  [CHANGELOG.md](../CHANGELOG.md) の該当節を本文に転記します。
-- Release ノートのドラフトは別途用意できます（CHANGELOG の最新節がそのまま下地になります）。
+1. **リリース PR（手順 1）で `private` を外します。** ルートの `package.json` は
+   `private: true` のままにします。
 
----
+   ```bash
+   npm pkg delete private -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
+   ```
 
-## 6. 公開後にドキュメントを更新
+2. 手順 2〜4 のとおりにタグを付け、Release を作ります。
+3. **Release に添付したものと同じファイル**を公開します。順番は compiler → runtime → vite です
+   （vite が compiler に依存するため）。
 
-- `docs/quickstart.md` / `.en.md` の「npm 未公開」注記（手段 A〜C）を、公開済みの
-  `npm i -D @ts2vault/vite @ts2vault/runtime` に差し替え。
-- `README.md` / `.en.md` のステータス（「npm 未公開」）を更新。
-- CLI（`ts2vault`、[cli.md](cli.md)）を同梱している場合は、`@ts2vault/compiler` の `bin`
-  が公開物に含まれることを確認（`files` に `bin` が入っていること）。
+   ```bash
+   npm login
+   npm publish ../ts2vault-v0.2.0/ts2vault-compiler-0.2.0.tgz
+   npm publish ../ts2vault-v0.2.0/ts2vault-runtime-0.2.0.tgz
+   npm publish ../ts2vault-v0.2.0/ts2vault-vite-0.2.0.tgz
+   ```
+
+   先に `--dry-run` を付けて実行すると、公開される内容だけを確認できます。tarball を指定した
+   `npm publish` は `private: true` を**見ません**。この設定は、うっかり公開を防ぐものとしては
+   当てになりません。
+
+4. 空のフォルダで `npm i -D @ts2vault/vite && npm i @ts2vault/runtime` を実行し、
+   [quickstart.md](quickstart.md) のアプリが動くことを確認します。
+5. ドキュメントの「npm 未公開」の記述を直します。対象は `README`・`docs/quickstart`・
+   `docs/getting-started`・`docs/cli`・`CHANGELOG` の日英両方です
+   （`grep -rn "未公開\|not on npm" README* CHANGELOG* docs` で探せます）。
 
 ---
 
 ## チェックリスト
 
-- [ ] バージョンを決定（3 パッケージ整合、vite の compiler 依存レンジも）
-- [ ] 公開パッケージの `private: true` を除去（ルートは残す）
-- [ ] `npm run build:vm` → `npm test` → `npm run lint` が緑
-- [ ] `npm pack` の vite tarball に `package/wasm/ts2vault_vm.wasm` がある
-- [ ] compiler → runtime → vite の順に `npm publish`
-- [ ] クリーン環境で箱出しインストールを確認
-- [ ] `v<version>` タグ + GitHub Release（CHANGELOG 転記）
-- [ ] quickstart / README のインストール注記を公開済みに更新
+- [ ] リリース PR：3 パッケージのバージョン、vite の依存範囲、lockfile、CHANGELOG（日英）
+- [ ] `npm test`・`npm run lint`・`npm run test:install` が成功
+- [ ] PR をマージし、**マージ後の `main`** で `check-release.mjs --tag` が OK
+- [ ] タグを push し、`release-artifacts.yml` が成功
+- [ ] tarball をダウンロードし、`check-release.mjs --tag --tarballs` が OK
+- [ ] GitHub Release を作成し、3 つの `.tgz` を添付
+- [ ] （npm に公開する場合）同じ tarball を compiler → runtime → vite の順に公開し、文書を更新

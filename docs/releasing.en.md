@@ -1,140 +1,171 @@
 # Releasing (for maintainers)
 
-How to publish ts2vault's three packages (`@ts2vault/compiler` /
-`@ts2vault/runtime` / `@ts2vault/vite`) to npm, and how to cut a version tag /
-GitHub Release.
+How to release a new version of ts2vault's three packages (`@ts2vault/compiler` /
+`@ts2vault/runtime` / `@ts2vault/vite`).
 
 日本語: **[releasing.md](releasing.md)**
 
-> **This is an owner-only operation.** It needs an npm token and a decision to
-> drop `private: true` and pick a version. CI's
-> [release-artifacts workflow](../.github/workflows/release-artifacts.yml) only
-> builds and verifies the tarballs **without publishing** (anyone can download
-> and inspect the artifacts).
+> **This is an owner-only operation.** For now the packages are not published to npm
+> (`private: true`). A release is a **tag** on a commit of `main`, plus a **GitHub Release with
+> the three tarballs attached** that CI built. Publishing to npm is an extra step, for when that
+> is decided ([5](#5-publish-to-npm-only-when-decided)).
 
----
+This is the order. **Tag only after the release changes are merged into `main`.** The other way
+round, the tagged commit does not contain them.
 
-## 0. Pre-publish recap (current state)
-
-- All three packages are `private: true` + `publishConfig.access: "public"`, at
-  version `0.1.0`. The root (`ts2vault-monorepo`) is `0.0.0` and is **never
-  published**.
-- `@ts2vault/vite` ships the VM wasm **bundled**. The wasm is a gitignored build
-  artifact, so you **must run `npm run build:vm`** before pack/publish. The
-  plugin's `prepack` (`scripts/copy-wasm.mjs`) copies the crate build into
-  `packages/vite-plugin/wasm/`.
-- Dependency order: `@ts2vault/vite` → `@ts2vault/compiler`; `@ts2vault/runtime`
-  is independent. **Publish compiler → runtime → vite** (vite depends on
-  compiler).
-
----
-
-## 1. Pick a version
-
-Follow semantic versioning. The first release can stay at `0.1.0`.
-
-```bash
-# To keep the three in lockstep (e.g. first release at 0.1.0)
-# Either edit each package.json "version" by hand, or:
-npm version --workspaces --no-git-tag-version <newversion>   # optional
+```text
+merge the release PR → tag that commit on main → CI builds the tarballs → attach them to a GitHub Release
 ```
 
-> If you bump the version, keep `@ts2vault/vite`'s
-> `dependencies["@ts2vault/compiler"]` range (`^0.1.0`) consistent.
+The examples use version `0.2.0`. The first release is `0.1.0`, and the packages already have that
+version, so the version change in step 1 is not needed then.
 
 ---
 
-## 2. Drop `private: true`
+## 1. Open and merge a release PR
 
-npm cannot publish a `private: true` package. Drop `private` **only on the
-packages you publish** (keep it on the root).
+Pick the version by [semantic versioning](https://semver.org/), and update the three packages only,
+on a branch.
 
-```jsonc
-// packages/{compiler,runtime,vite-plugin}/package.json
-{
-  // "private": true,   <- remove, or set to false
-  "publishConfig": { "access": "public" }
-}
+```bash
+git switch main && git pull
+git switch -c release/v0.2.0
+
+npm version 0.2.0 --no-git-tag-version --no-workspaces-update \
+  -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
+npm pkg set "dependencies[@ts2vault/compiler]=^0.2.0" -w @ts2vault/vite
+npm install --package-lock-only
+
+node scripts/check-release.mjs    # do the three versions and the dependency range agree?
+```
+
+- Do not use `--workspaces`. It changes the versions of the demos too, and it fails because it
+  looks for the unpublished `@ts2vault/compiler` on npm.
+- Turn `[Unreleased]` in `CHANGELOG.md` and `CHANGELOG.en.md` into the section of the new version.
+- If this release goes to npm, also remove `private` from the three packages here
+  ([5](#5-publish-to-npm-only-when-decided)).
+
+Check it locally. Leave `TS2VAULT_KEY_B` unset: the VM that is distributed is built with the public
+default key.
+
+```bash
+npm ci
+npm test                  # builds the VM, then the Rust and JS tests
+npm run lint
+npm run test:install      # install as the quickstart says, and run it in a browser
+```
+
+Commit, open a PR, and merge it once CI has passed.
+
+```bash
+git add package-lock.json packages/*/package.json CHANGELOG.md CHANGELOG.en.md
+git commit -m "chore(release): v0.2.0"
 ```
 
 ---
 
-## 3. Build and verify
+## 2. Tag the merged commit
 
 ```bash
-npm install
-npm run build:vm          # build the VM to wasm32 (source of vite's bundled wasm)
-npm test                  # Rust + JS suites (the artifact you ship must be green)
-npm run lint              # prettier / eslint / rustfmt / clippy
+git switch main && git pull
+node scripts/check-release.mjs --tag v0.2.0    # may this commit be called v0.2.0?
+git tag -a v0.2.0 -m "ts2vault v0.2.0"
+git push origin v0.2.0
 ```
 
-### Inspect the tarball contents (the exact published artifact)
+Pushing a `v*` tag starts
+[`release-artifacts.yml`](../.github/workflows/release-artifacts.yml). It fails if the tag and the
+package versions differ. Otherwise it runs the tests, builds the tarballs, checks what is in them
+(licence, README, the plugin's VM wasm) and uploads them as a workflow artifact. **It does not
+publish to npm, and it does not create the Release.**
+
+---
+
+## 3. Download the tarballs and try them
 
 ```bash
+gh run list --workflow release-artifacts.yml --limit 3     # find the run id
+gh run download <run-id> -n ts2vault-tarballs -D ../ts2vault-v0.2.0
+node scripts/check-release.mjs --tag v0.2.0 --tarballs ../ts2vault-v0.2.0
+```
+
+A workflow artifact disappears after 30 days, and downloading it takes a GitHub login. What users
+get is the copy attached to the Release in the next step.
+
+You can also build the tarballs yourself. npm does not create the output folder, so create it
+first.
+
+```bash
+npm run build:vm
+mkdir -p ../ts2vault-pkgs
 npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
-  --pack-destination /tmp/ts2vault-pkgs
-# confirm the VM wasm is in the vite tarball
-tar tzf /tmp/ts2vault-pkgs/ts2vault-vite-*.tgz | grep 'package/wasm/ts2vault_vm.wasm'
+  --pack-destination ../ts2vault-pkgs
 ```
 
-> CI's `release-artifacts.yml` does this pack + wasm-bundling check
-> automatically and uploads the three `.tgz` as an artifact (manual or on a `v*`
-> tag; it **does not publish**). Use that artifact to verify a build without a
-> local Rust toolchain.
+Packing `@ts2vault/vite` fails if there is no VM wasm, or if it was built with a private
+`TS2VAULT_KEY_B` and so cannot open a module with the default key.
 
 ---
 
-## 4. Publish
+## 4. Create the GitHub Release and attach the tarballs
+
+This is not automated: **attach the three tarballs by hand**. Put the matching section of
+[CHANGELOG.en.md](../CHANGELOG.en.md) into `notes.md` first.
 
 ```bash
-npm login                 # first time (npm auth)
-# publish in dependency order (vite depends on compiler)
-npm publish -w @ts2vault/compiler
-npm publish -w @ts2vault/runtime
-npm publish -w @ts2vault/vite
-# each runs prepack; vite gets the wasm bundled
+gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
+  --notes-file notes.md ../ts2vault-v0.2.0/*.tgz
 ```
 
-> **Verify**: after publishing, in a clean location run
-> `npm i -D @ts2vault/vite @ts2vault/runtime` and confirm it works out of the box
-> with `wasm: "plain"` (the default) — quickstart's path A becomes a plain
-> `npm i`.
+In the browser: Releases → Draft a new release, choose the tag, and drop the three `.tgz` files
+into the attachment box.
+
+Then check that all three are listed under "Assets" on the page of the Release. This is where
+people without Rust install from ([quickstart.en.md](quickstart.en.md#try-it-without-rust)).
 
 ---
 
-## 5. git tag and GitHub Release
+## 5. Publish to npm (only when decided)
 
-```bash
-git tag -a v0.1.0 -m "ts2vault v0.1.0"
-git push origin v0.1.0
-```
+Publishing **cannot be undone**. A version number that was used once can never be used again.
 
-- Pushing a `v*` tag triggers `release-artifacts.yml` to build artifacts (it does
-  not publish).
-- Create the GitHub Release in the web UI or with `gh release create v0.1.0`, and
-  paste the relevant section of [CHANGELOG.en.md](../CHANGELOG.en.md) into the body.
-- A release-note draft can be prepared separately (the latest CHANGELOG section
-  is the natural basis).
+1. **Remove `private` in the release PR (step 1).** Keep `private: true` in the root
+   `package.json`.
 
----
+   ```bash
+   npm pkg delete private -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
+   ```
 
-## 6. Update the docs after publishing
+2. Tag and create the Release as in steps 2 to 4.
+3. Publish **the same files that are attached to the Release**, in the order compiler → runtime →
+   vite (vite depends on compiler).
 
-- Replace the "not on npm yet" note (paths A–C) in `docs/quickstart.en.md` /
-  `.md` with the published `npm i -D @ts2vault/vite @ts2vault/runtime`.
-- Update the status note ("not on npm") in `README.en.md` / `README.md`.
-- If the CLI (`ts2vault`, [cli.en.md](cli.en.md)) is included, confirm
-  `@ts2vault/compiler`'s `bin` ships (i.e. `bin` is listed in `files`).
+   ```bash
+   npm login
+   npm publish ../ts2vault-v0.2.0/ts2vault-compiler-0.2.0.tgz
+   npm publish ../ts2vault-v0.2.0/ts2vault-runtime-0.2.0.tgz
+   npm publish ../ts2vault-v0.2.0/ts2vault-vite-0.2.0.tgz
+   ```
+
+   Run it with `--dry-run` first to see what would be published. `npm publish` with a tarball does
+   **not** look at `private: true`, so do not count on that setting to prevent an accident.
+
+4. In an empty folder, run `npm i -D @ts2vault/vite && npm i @ts2vault/runtime`, and check that the
+   app from [quickstart.en.md](quickstart.en.md) works.
+5. Correct the "not on npm" notes in both languages of `README`, `docs/quickstart`,
+   `docs/getting-started`, `docs/cli` and `CHANGELOG`
+   (`grep -rn "未公開\|not on npm" README* CHANGELOG* docs` finds them).
 
 ---
 
 ## Checklist
 
-- [ ] Version decided (three packages consistent; vite's compiler dep range too)
-- [ ] `private: true` removed on the published packages (kept on the root)
-- [ ] `npm run build:vm` → `npm test` → `npm run lint` green
-- [ ] `npm pack`'s vite tarball contains `package/wasm/ts2vault_vm.wasm`
-- [ ] `npm publish` in compiler → runtime → vite order
-- [ ] Out-of-the-box install verified in a clean environment
-- [ ] `v<version>` tag + GitHub Release (CHANGELOG pasted)
-- [ ] quickstart / README install notes updated to "published"
+- [ ] Release PR: the three versions, vite's dependency range, the lockfile, the CHANGELOG (both
+      languages)
+- [ ] `npm test`, `npm run lint` and `npm run test:install` pass
+- [ ] PR merged, and `check-release.mjs --tag` is OK **on `main` after the merge**
+- [ ] Tag pushed, and `release-artifacts.yml` passed
+- [ ] Tarballs downloaded, and `check-release.mjs --tag --tarballs` is OK
+- [ ] GitHub Release created with the three `.tgz` files attached
+- [ ] (If publishing to npm) the same tarballs published in the order compiler → runtime → vite,
+      and the docs updated

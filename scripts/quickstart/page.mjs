@@ -55,19 +55,21 @@ export function parsePage(markdown, page = "page") {
   const blocks = [];
   let step = null;
   let open = null;
+  let indent = "";
   for (const [i, line] of markdown.split("\n").entries()) {
     if (open) {
-      if (line === "```") {
+      if (/^\s*```\s*$/.test(line)) {
         const code = open.code.join("\n") + "\n";
         const file = code.match(/^(?:\/\/|<!--) (\S+\.\w+)(?: -->)?\n/)?.[1] ?? null;
         blocks.push({ page, ...open, code, file });
         open = null;
-      } else open.code.push(line);
+      } else open.code.push(line.startsWith(indent) ? line.slice(indent.length) : line);
       continue;
     }
-    const fence = line.match(/^\s*```(\w*)/);
+    const fence = line.match(/^(\s*)```(\w*)/);
     if (fence) {
-      open = { step, lang: fence[1], line: i + 1, code: [] };
+      indent = fence[1]; // a block inside a list item is indented with it
+      open = { step, lang: fence[2], line: i + 1, code: [] };
       step = null;
       continue;
     }

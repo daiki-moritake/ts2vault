@@ -52,6 +52,13 @@ test("quickstart: a block that no scenario runs is reported", () => {
   for (const steps of Object.values(SCENARIOS)) assert.match(steps.at(-1), /^(preview|cli-check)$/);
 });
 
+test("quickstart: a code block inside a list is read like any other", () => {
+  const page = "1. Do this:\n\n   ```bash\n   a \\\n     b\n   ```\n\n```ts\nc\n```\n";
+  const blocks = parsePage(page).map(({ lang, code }) => [lang, code]);
+  assert.deepEqual(blocks[0], ["bash", "a \\\n  b\n"]);
+  assert.deepEqual(blocks.at(-1), ["ts", "c\n"]);
+});
+
 test("quickstart: the answer is in the .ts2 file only, and not in a state slot", () => {
   for (const [lang, blocks] of Object.entries(languages)) {
     const answer = answerOf(blocks);
