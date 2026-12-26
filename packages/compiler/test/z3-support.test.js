@@ -16,13 +16,17 @@ import { initZ3, createZ3 } from "../test-support/z3.js";
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 
 // Run `fn` with a FinalizationRegistry that counts registrations, then put the real one back.
+// It only counts and never registers anything, so no finalizer can run during these tests,
+// not even for the control below that starts the library without the helper.
 async function withCountingRegistry(fn) {
   const Real = globalThis.FinalizationRegistry;
   let registered = 0;
-  class Counting extends Real {
-    register(...args) {
+  class Counting {
+    register() {
       registered += 1;
-      return super.register(...args);
+    }
+    unregister() {
+      return false;
     }
   }
   globalThis.FinalizationRegistry = Counting;
@@ -35,25 +39,30 @@ async function withCountingRegistry(fn) {
   return registered;
 }
 
-// Touch every kind of object the suites create: constants, terms, a solver, a model.
-async function useZ3({ Context }) {
+// Create constants, terms and a solver. All of it runs on the main thread.
+function buildTerms({ Context }) {
   const Z3 = Context("ts2vault-z3-support-test");
   const a = Z3.BitVec.const("a", 32);
   const b = Z3.BitVec.const("b", 32);
+  const sum = a.add(b);
   const solver = new Z3.Solver();
-  solver.add(a.add(b).eq(Z3.BitVec.val(7, 32)));
-  assert.equal(await solver.check(), "sat");
-  solver.model().eval(a);
-  await Z3.simplify(a.add(b));
+  solver.add(sum.eq(Z3.BitVec.val(7, 32)));
+  return { Z3, a, sum, solver };
 }
 
 test("Z3 started through the helper registers no finalizer", async () => {
-  const viaHelper = await withCountingRegistry(async () => useZ3(await initZ3()));
+  const viaHelper = await withCountingRegistry(async () => {
+    const { Z3, a, sum, solver } = buildTerms(await initZ3());
+    assert.equal(await solver.check(), "sat");
+    solver.model().eval(a);
+    await Z3.simplify(sum);
+  });
   assert.equal(viaHelper, 0, "a finalizer could free Z3 objects while a call is in flight");
 
   // Positive control: started directly, the library does register them. If this ever
-  // drops to zero, z3-solver changed and the helper may no longer be needed.
-  const direct = await withCountingRegistry(async () => useZ3(await init()));
+  // drops to zero, z3-solver changed and the helper may no longer be needed. It makes no
+  // call to the worker thread, because this instance does not have the helper's deadline.
+  const direct = await withCountingRegistry(async () => buildTerms(await init()));
   assert.ok(direct > 0, "z3-solver no longer registers finalizers; revisit test-support/z3.js");
 });
 
