@@ -55,7 +55,7 @@ project's core value, and we know of no other JS obfuscation tool that does it.
 | **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
 
 Certificate ③ reproduces verbatim from one command on your machine (this is the real
-full output, not an excerpt):
+full output, not an excerpt; only the last paragraph has line breaks added):
 
 ```console
 $ npm run build:vm        # first time only (builds the VM to wasm32)
