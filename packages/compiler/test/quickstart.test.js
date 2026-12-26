@@ -49,7 +49,8 @@ test("quickstart: a block that no scenario runs is reported", () => {
   assert.match(problems(page.replace("smoke: types", "smoke: tpyes")), /no scenario runs "tpyes"/);
   assert.match(problems(page.replace("// src/logic/score.ts2\n", "")), /must name the file/);
   // Every path ends where the reader sees a result.
-  for (const steps of Object.values(SCENARIOS)) assert.match(steps.at(-1), /^(preview|cli-check)$/);
+  for (const steps of Object.values(SCENARIOS))
+    assert.match(steps.at(-1), /^(preview|dev-workspace|cli-check)$/);
 });
 
 test("quickstart: a code block inside a list is read like any other", () => {

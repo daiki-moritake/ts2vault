@@ -35,9 +35,10 @@ export const SCENARIOS = {
   // Method B, in a clone of its own.
   workspace: [
     ...["app-workspace", "score", "config-workspace", "quiz-react"],
-    ...["dev", "release-workspace", "preview"],
+    ...["dev", "release-workspace", "preview", "dev-workspace"],
   ],
-  // docs/cli.md, in an app without Vite, after "pack".
+  // docs/cli.md, in an app without Vite, after "pack". Last on purpose: by then the clone has
+  // the VM of a production build, as it does for a reader who comes from the quickstart.
   cli: [
     ...["cli-install", "cli-logic", "cli-compile", "cli-node", "cli-check"],
     ...["cli-release", "cli-check"],

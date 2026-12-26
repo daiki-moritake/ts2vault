@@ -19,8 +19,8 @@ npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz
 npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
 ```
 
-Compiling alone needs no Rust. The VM's wasm comes from `npm run build:vm` in the `ts2vault`
-repository (method A has already built it).
+Compiling alone needs no Rust. The VM's wasm, which you serve with it, comes from `npm run build:vm`
+in the `ts2vault` repository, and that does need Rust.
 
 ## Usage
 
@@ -38,17 +38,20 @@ export function tick(): void {
 }
 ```
 
-Compile it and copy the VM's wasm next to the artifact. `public/` is created if it does not exist.
+Build the VM, compile the logic, and copy the VM's wasm next to the artifact. `public/` is created if
+it does not exist.
 
 <!-- smoke: cli-compile -->
 ```bash
 VM=../ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm
+(cd ../ts2vault && npm run build:vm)
 npx ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm --wasm "$VM"
 ```
 
-**Serve these two files together and they work as they are.** Before copying, the CLI checks that this
-VM can open the module, so a pair with different keys is an error here. In an app that also has
-`@ts2vault/vite` installed, and inside the ts2vault repository, you can leave `--wasm` out.
+**Serve these two files together and they work as they are.** Once the VM is built, you can skip that
+line until you change the key. Before copying, the CLI checks that this VM can open the module, so a pair
+with different keys is an error here. In an app that also has `@ts2vault/vite` installed, and inside the
+ts2vault repository, you can leave `--wasm` out.
 
 **For production, use a key of your own.** Build both the VM and the module with the same key. With
 `--require-key-b`, the command fails if you forgot to set one.

@@ -18,8 +18,8 @@ npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz
 npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
 ```
 
-コンパイルだけなら Rust は不要です。VM の wasm は、`ts2vault` のリポジトリで `npm run build:vm` を
-実行して作ります（手段 A の手順で、もうできています）。
+コンパイルだけなら Rust は不要です。一緒に配信する VM の wasm は、`ts2vault` のリポジトリで
+`npm run build:vm` を実行して作ります。こちらには Rust が必要です。
 
 ## 使い方
 
@@ -37,17 +37,20 @@ export function tick(): void {
 }
 ```
 
-コンパイルし、VM の wasm を成果物の隣にコピーします。`public/` がなければ作られます。
+VM をビルドし、ロジックをコンパイルして、VM の wasm を成果物の隣にコピーします。`public/` が
+なければ作られます。
 
 <!-- smoke: cli-compile -->
 ```bash
 VM=../ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm
+(cd ../ts2vault && npm run build:vm)
 npx ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm --wasm "$VM"
 ```
 
-**この 2 ファイルを一緒に配信すれば、そのまま動きます。** コピーの前に、その VM でモジュールが
-開けることを確かめるので、鍵の違う組み合わせはここでエラーになります。`@ts2vault/vite` も
-入っているアプリや、ts2vault のリポジトリの中では、`--wasm` を省略できます。
+**この 2 ファイルを一緒に配信すれば、そのまま動きます。** VM のビルドは、一度済ませれば鍵を
+変えるまで省けます。コピーの前に、その VM でモジュールが開けることを確かめるので、鍵の違う
+組み合わせはここでエラーになります。`@ts2vault/vite` も入っているアプリや、ts2vault のリポジトリの
+中では、`--wasm` を省略できます。
 
 **本番用には、自分だけの鍵を使います。** 同じ鍵で VM とモジュールの両方をビルドしてください。
 `--require-key-b` を付けると、鍵の設定を忘れたときに失敗します。

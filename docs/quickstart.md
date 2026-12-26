@@ -369,6 +369,16 @@ echo "$TS2VAULT_KEY_B"          # この値を、パスワードと同じよう�
 npm run build
 ```
 
+手段 B では、開発サーバも同じ VM を使います。鍵を設定していないターミナルで開発に戻るときは、先に
+VM を既定の鍵でビルドし直してください。そのまま `npm run dev` を実行すると、鍵が合わずに止まります。
+
+<!-- smoke: dev-workspace -->
+```bash
+unset TS2VAULT_KEY_B
+(cd ../.. && npm run build:vm)
+npm run dev
+```
+
 - **鍵は、VM のビルドとアプリのビルドで同じ値にします。** 違っていると、動かないアプリができる前に
   `vite build` が止まります。VM を作り直さない限り、次からは同じ鍵を設定して `npm run build` する
   だけです。

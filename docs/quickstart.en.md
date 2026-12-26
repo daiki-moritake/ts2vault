@@ -373,6 +373,17 @@ echo "$TS2VAULT_KEY_B"          # store this value the way you store a password
 npm run build
 ```
 
+With method B the dev server uses the same VM. To go back to development in a terminal where the key is
+not set, first build the VM with the default key again. Without that, `npm run dev` stops because the
+keys do not match.
+
+<!-- smoke: dev-workspace -->
+```bash
+unset TS2VAULT_KEY_B
+(cd ../.. && npm run build:vm)
+npm run dev
+```
+
 - **Build the VM and the app with the same key.** If the two differ, `vite build` stops before it
   produces an app that does not work. As long as you keep the same VM, setting the same key and
   running `npm run build` is all you do from now on.

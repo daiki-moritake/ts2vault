@@ -135,10 +135,10 @@ async function runScenario(label, shell, steps, answer) {
       await writeFile(path, code);
       if (step.startsWith("quiz")) check = checkQuiz;
       if (step.startsWith("game-")) check = checkGame;
-    } else if (step === "dev" || step === "preview") {
-      const output = await serve(shell, block, name, check);
+    } else if (step.startsWith("dev") || step === "preview") {
+      const output = await serve(shell, block, name, check, { rust: step === "dev-workspace" });
       // The page says that the default key is fine here, but is warned about.
-      if (step === "dev" && !/TS2VAULT_KEY_B/.test(output))
+      if (step.startsWith("dev") && !/TS2VAULT_KEY_B/.test(output))
         throw new Error(`${name}: no warning about the default key\n${output}`);
     } else if (step.startsWith("release")) {
       await expectRefusal(shell, `${label}: build without a key`);
@@ -147,8 +147,8 @@ async function runScenario(label, shell, steps, answer) {
     } else if (step === "rebuild") {
       shell = await run(shell, { code: "npm run build" }, name, { rust: false });
     } else {
-      // Method A gets this far without Rust. Method B builds the VM here.
-      const rust = step === "app-workspace" || step === "cli-release";
+      // Method A gets this far without Rust. The others build the VM here.
+      const rust = ["app-workspace", "cli-compile", "cli-release"].includes(step);
       const next = await run(shell, block, name, { rust });
       if (step === "cli-check" && next.output.trim() !== "13")
         throw new Error(`${name}: printed ${next.output}`);
@@ -215,9 +215,9 @@ async function run(shell, { code }, name, { rust, expect = 0 } = {}) {
 }
 
 // Starts the block's server, opens the URL it prints, and looks at the page.
-async function serve(shell, { code }, name, check) {
+async function serve(shell, { code }, name, check, { rust }) {
   const began = Date.now();
-  const child = start(shell, code, { rust: false });
+  const child = start(shell, code, { rust });
   try {
     const url = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("no URL after 60 s")), 60_000);
