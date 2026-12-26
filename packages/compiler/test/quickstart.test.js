@@ -84,13 +84,22 @@ test("quickstart: the search finds the answer in every readable form, and nothin
     "x=3776;",
     "[1,3776,2]",
     "x===0xEC0",
+    // As minifiers write a comparison, a sum and a BigInt.
+    "if(3776===Number(g.value))win()",
+    "3776==g&&win()",
+    "x=1+3776",
+    "s+=+3776",
+    "g/3776",
+    "3776/g+1",
+    "x===3776n",
     "const ANSWER=1",
     `_b64="${module.toString("base64")}"`,
   ])
     assert.equal(search(leak).length, 1, leak);
   assert.equal(findAnswer([{ name: "vm.wasm", bytes: module }], answer).length, 1);
 
-  for (const fine of ["x=13776", "x=37760", "index-3776ab.js", "x=1.3776", "ANSWERS", "0xec01"])
+  const others = ["x=13776", "x=37760", "index-3776ab.js", "x=1.3776", "x=3776.5", "ANSWERS"];
+  for (const fine of [...others, "0xec01", "sha384-Ab+3776c/3776Qz=="])
     assert.deepEqual(search(fine), [], fine);
   // The module really is encrypted: the same constant, compiled.
   const { module: sealed } = compile(en.find((b) => b.step === "score").code, { seed: 7 });

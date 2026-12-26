@@ -108,8 +108,11 @@ export function findAnswer(files, { name, value }) {
   const bytes = Buffer.alloc(4);
   bytes.writeInt32LE(value);
   const hex = value.toString(16);
-  // Letters, digits, + and / on either side mean a hash or base64, not a number.
-  const number = new RegExp(`(?<![\\w+/$.])(?:${value}|0x0*${hex})(?![\\w+/=$])`, "i");
+  // Letters and digits on either side mean a longer number, a name, a hash or base64.
+  // Operators do not, although + and / are in the base64 alphabet too: a minifier writes
+  // `3776===x` and `1+3776`, and base64 has the number alone between two of them about once
+  // in 10^10 characters. A trailing n makes it a BigInt.
+  const number = new RegExp(`(?<![\\w$.])(?:${value}|0x0*${hex})n?(?![\\w$]|\\.\\d)`, "i");
   const word = new RegExp(`\\b${name}\\b`);
   const found = [];
   for (const file of files) {
