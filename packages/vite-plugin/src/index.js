@@ -287,6 +287,9 @@ export default function ts2vault(opts = {}) {
     async load(id) {
       const file = vaultTarget(id);
       if (!file) return null;
+      // Rollup only knows the id with its query, which is not a file on disk, so
+      // `vite build --watch` would not notice an edit.
+      this.addWatchFile?.(file);
       const source = await readFile(file, "utf8");
 
       // Per-build seed selection. When rotateSeed is on we choose the seeds here
@@ -398,9 +401,11 @@ export const globalIndex = new Map(${JSON.stringify(indexEntries)});
 // source line, so the runtime can render a code frame; a production build emits
 // line+col only (no source text ever ships).
 export const srcMap = ${JSON.stringify(outSrcMap)};
-// A fetch of the VM wasm the runtime should instantiate. Passing the whole
-// logic object to useVault/useVaultCanvas wires this automatically.
-export const wasm = fetch(${wasmRef});
+// Where the VM wasm is, as a function: nothing is fetched or even resolved until
+// loadVm() calls it, so importing this module is safe on a server, and it can be
+// loaded again for every mount. Passing the whole logic object to
+// useVault/useVaultCanvas wires this automatically.
+export const wasm = () => ${wasmRef};
 export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
 `;
     },
@@ -531,7 +536,6 @@ export function formatReport(file, r) {
 }
 
 // Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the
-// bytes are served from memory by configureServer. The emitted dev module does
-// `fetch("/@ts2vault/vm.wasm")`, which this middleware answers.
+// bytes are served from memory by configureServer.
 const DEV_WASM_URL = "/@ts2vault/vm.wasm";
 let devWasmBytes = null;

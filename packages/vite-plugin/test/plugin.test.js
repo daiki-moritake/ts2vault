@@ -63,7 +63,8 @@ test("load() compiles a ?vault import to encrypted bytes + wasm handle", async (
     assert.match(out, /export const module = _bin;/);
     assert.match(out, /export const seed = \d+;/);
     assert.match(out, /export const globalIndex = new Map/);
-    assert.match(out, /export const wasm = fetch\(/);
+    // A function, so that importing the module fetches nothing.
+    assert.match(out, /export const wasm = \(\) => import\.meta\.ROLLUP_FILE_URL_REF;/);
     // M36: the pc→source table is emitted as a plain JS array export and is in
     // the default export, so the runtime hooks can thread it to create().
     assert.match(out, /export const srcMap = \[/);
