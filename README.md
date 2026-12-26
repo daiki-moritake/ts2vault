@@ -231,7 +231,7 @@ docs/                   ドキュメント
 可能性があります。詳細は [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 <details>
-<summary>実装済みマイルストーン（M1〜M79）</summary>
+<summary>実装済みマイルストーン（M1〜M80）</summary>
 
 VM・多層難読化・改ざん検知・鍵ローテーション・`.ts2` 言語・差分ファジング付き CI・
 配布・型定義・DX。M36 で実行時トラップを `.ts2` の行・桁へ解決、M37 で開発時に

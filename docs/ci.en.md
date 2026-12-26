@@ -15,7 +15,7 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
 | Workflow | Runner | Trigger | Runs |
 | --- | --- | --- | --- |
 | **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e / install (follows the quickstart and the CLI page) |
-| **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes and runs the runtime suite on it |
+| **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes, then runs the runtime suite and the search for decrypted code in memory on it |
 | **`pages.yml`** | ubuntu | push to main, on demand | publishes the playground |
 | **`release-artifacts.yml`** | ubuntu | `v*` tags, on demand | packs the npm tarballs; does not publish |
 

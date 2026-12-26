@@ -16,7 +16,7 @@ obfuscator-pass/     Our LLVM New-PassManager plugin (C++)
   src/SubstituteInstr.cpp      equivalent-but-noisier instruction rewriting
 docker/
   Dockerfile           pinned LLVM 23.1.7 (Linux ARM64) + matching Rust nightly + Node 22
-  build-obfuscated.sh  build the plugin, compile the obfuscated VM, run the runtime suite
+  build-obfuscated.sh  build the plugin, compile the obfuscated VM, run the tests on it
 ```
 
 ## Why Docker
@@ -31,14 +31,14 @@ toolchain that pins LLVM, takes the current Rust nightly (or the one you name), 
 ## Usage
 
 ```bash
-# From the repo root, on an arm64 host. The runtime suite needs the npm packages.
+# From the repo root, on an arm64 host. The tests need the npm packages.
 npm ci
 
 # One-time image build (~1.7GB LLVM download).
 docker build --platform=linux/arm64 -t ts2vault-obf -f tools/docker/Dockerfile .
 
-# Run the runtime suite on a plain VM, then build the obfuscated VM (writes the wasm
-# back into the mounted repo) and run the same suite on it.
+# Run the tests on a plain VM, then build the obfuscated VM (writes the wasm back
+# into the mounted repo) and run the same tests on it.
 docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 
 # Per-build variance: a different seed yields different obfuscated output. The plain
@@ -73,9 +73,15 @@ cached and not vary).
 
 The output wasm replaces
 `crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm`,
-which is exactly the artifact the runtime suite loads. A green run on it shows that
-the obfuscated VM behaves as the suite expects. That is a test result, not a proof
-that the passes preserve semantics.
+which is exactly the artifact the tests load. The script runs two sets on it:
+
+- the runtime suite, which loads modules and runs real ticks;
+- the compiler's `memory.test.js`, which searches the VM's whole memory for decrypted
+  code after loading, between ticks and after a trap. The passes also rewrite the code
+  that wipes this memory, so the result on the plain VM does not carry over.
+
+A green run shows that the obfuscated VM behaves as these tests expect. That is a test
+result, not a proof that the passes preserve semantics.
 
 ## How it plugs into rustc
 
@@ -104,12 +110,12 @@ in the VM crate is ours, we flatten all of them.
 arm64 runner (`ubuntu-24.04-arm`) **weekly and on demand** (`workflow_dispatch`),
 not per PR, since the LLVM download alone is ~1.7GB. The runner starts empty, so
 each run builds the image from scratch. The workflow then runs
-`build-obfuscated.sh` (runtime suite on a plain VM → plugin build → obfuscated VM →
-the same suite again) and checks per-build variance with a second seed. A green run
+`build-obfuscated.sh` (tests on a plain VM → plugin build → obfuscated VM → the same
+tests again) and checks per-build variance with a second seed. A green run
 is the regression guard that the plugin still builds against the pinned LLVM and
-that the obfuscated VM still passes the suite.
+that the obfuscated VM still passes the tests.
 
-The suite runs on the plain VM first so that a failure can be placed. If the plain
+The tests run on the plain VM first so that a failure can be placed. If the plain
 VM fails, the environment, the nightly compiler or the VM itself is at fault. If only
 the obfuscated one fails, the plugin is the only difference between the two builds.
 

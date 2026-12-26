@@ -14,7 +14,7 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
 | ワークフロー | ランナー | トリガ | 回すもの |
 | --- | --- | --- | --- |
 | **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e / install（クイックスタートと CLI の手順の実行） |
-| **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルドとランタイムスイート |
+| **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルド、ランタイムスイート、復号済みコードがメモリに残らないかのテスト |
 | **`pages.yml`** | ubuntu | main への push、手動 | プレイグラウンドの公開 |
 | **`release-artifacts.yml`** | ubuntu | `v*` タグ、手動 | npm パッケージ（tarball）の作成。publish はしない |
 
