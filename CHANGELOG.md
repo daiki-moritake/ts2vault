@@ -20,12 +20,40 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 
 ## [Unreleased]
 
-0.1.0 スナップショット（M1〜M41）以降の変更。バイトコード VERSION は **9**（M45 の
-`FUSE` スーパーオペレータで 7→8、M47 の `ISQRT` で 8→9）。npm 版は未公開のため、次の
-バージョン付けでここが昇格します。
+まだありません。
 
-### Added — 言語（`.ts2`）
+## [0.1.0] - 2026-12-26
 
+最初の公開リリース。`.ts2`（厳格な TypeScript サブセット）を独自バイトコードへ
+コンパイルし、Rust→wasm32 のカスタム VM で実行するツールチェーン（コンパイラ・
+ランタイム・Vite プラグイン・CLI）。クライアント側ロジックを難読化（暗号化・多態化・
+制御フロー平坦化・改ざん検知・鍵ローテーション）で守ります。その効き方を測定・検証
+する道具もリポジトリに含みます。マイルストーン M1〜M70 の集約です。実装履歴の一覧は
+[docs/ROADMAP.md](docs/ROADMAP.md) を参照してください。
+
+バイトコード VERSION: **9**（M40 の `MULFP`/`DIVFP` で 7、M45 の `FUSE` で 8、M47 の
+`ISQRT` で 9）。
+
+### Added — 言語（`.ts2`、i32 のみ）
+
+- スタック VM・暗号化バイトコード・TypeScript Compiler API による前段（本物の
+  `.ts2` AST）。(M1–M2)
+- 制御フロー: `if`/`else`・三項 `?:`・`for`/`while`/`do-while`・`for-of`・`switch`・
+  ラベル付き `break`/`continue`。(M3, M11, M13–M16, M18)
+- 演算子: 算術・比較・論理 `&&`/`||`/`!`（本物の短絡）・ビット演算
+  `& | ^ << >> >>>`・`++`/`--`・`~`・単項。(M10, M13, M16)
+- 型・リテラル: `i32` のみ・`enum`・文字リテラル `'A'`・10/16/2/8 進リテラル・
+  `_` 区切り・型アサーション (`as i32` / `!` / `satisfies`) の消去。(M13–M15)
+- `const`／状態スロット (`let x: i32;`)／固定長配列 (`let a: i32[N];`、2 次元可)・
+  次元ごとの実行時境界チェック。(M4, M14, M16)
+- ユーザー定義関数（本物の `CALL`/`RET` コールフレーム・再帰可）・ローカル変数と
+  ブロックスコープ／TDZ。(M6, M18)
+- 組み込み: `min`/`max`/`min3`/`max3`・`abs`/`sign`/`clamp`・定数式のべき乗 `**`。
+  (M14–M15)
+- **固定小数点組み込み `mulfp`/`divfp`**（専用 VM 命令 `MULFP`/`DIVFP`、64bit 中間）。
+  小数が要る計算（複利・イージング・比率）を i32 のみで正確に扱えます。
+  → バイトコード **VERSION 7**。(M40)
+- 描画イントリンシック `clear`/`rect`/`number`（`EMIT` + 描画バッファ）。(M3)
 - **`const` 配列リテラル** `const K: i32[] = [...]`（長さ推論、`const K: i32[N] = [...]`
   も可）＝コンパイル時ルックアップ表。定数添字は畳み込み、動的添字は境界チェック付き
   選択に lower（実行時スロット不要・新 VM 命令なし）。TS の `const [...]` 表をそのまま
@@ -38,15 +66,25 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   オーバーフロー安全な床平均、`tofp`/`fromfp` = 整数⇔Q(shift) 固定小数点変換（`shift` は
   定数 0..31、`fromfp` は四捨五入）、`lerp(a,b,t,shift)` = 固定小数点線形補間（`mulfp` の
   64bit 中間を再利用）。いずれも既存 IR へ脱糖（新 VM 命令なし）・定数畳み込み可。
-  **破壊的**: これらの名前は組み込み予約語になったので、同名のユーザー関数は定義不可。
+  これらの名前は組み込みの予約語で、同名のユーザー関数は定義できません。
 - **整数平方根 `isqrt(x)`**（M47）。`floor(sqrt(x))`、`x < 0` は `0`（分岐なしの符号マスク、全域で
   トラップしない）。M46 のヘルパと違いビット法は有限の式ツリーに展開できない（指数的膨張）ため
   **専用 VM 命令 `ISQRT`**（append-only、slot 43）へ lower する。定数畳み込み可・引数 1 回評価なので
-  関数呼び出し可。**バイトコード VERSION 8→9**。**破壊的**: `isqrt` は組み込み予約語（同名ユーザー
-  関数は定義不可）。(M47)
+  関数呼び出し可。**バイトコード VERSION 8→9**。`isqrt` も組み込みの予約語です。
 
 ### Added — 難読化・保護
 
+- オペコードのビルドごと多態化（実行時順列による `call_indirect` ディスパッチ）。(M2–M3)
+- 制御フロー平坦化（ディスパッチャ化）＋不透明述語によるデコイ遷移の「生存化」。
+  (M3, M26)
+- 分割鍵復号 `K = key_schedule(seedA, seedB)`（`seedB` は wasm に焼き込み）＋
+  セッション別鍵ローテーション（nonce）。(M7, M12)
+- 常時メモリ暗号化・実行時再検証（240 tick ごと）・改ざん検知ダイジェスト。(M4, M12)
+- データ難読化: 数値リテラルの定数プール interning＋インデックス別キーストリーム XOR・
+  定数の算術分割。(M27, M30)
+- 命令置換 / MBA: 加減算・XOR・乗算・除算/剰余を恒等式へ書き換え（オペコードから演算
+  種別を判別しにくく）＋スタックシャッフル `OVER`/`SWAP`。(M28–M29, M32, M34)
+- ダミー演算の織り込み（命令境界に正味ゼロの系列を挿入）。(M33)
 - **ビルドごとの鍵付きハッシュファイナライザ（M43-B）**。triple32 のコアは不変のまま
   全単射の殻 `(triple32(x^K0)*M)^K1`（M 奇数）で包み、同じ秘密がビルドごとに別 i32 へ。
   ビルド横断の解析再利用（定数同定・前計算表）を断ちます。`compile()` に `hashSeed`
@@ -69,68 +107,20 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   ホットループは loopBodyMask でレート制限（per-tick step 増 ~1.1×）。**バイトコード
   VERSION 7→8**（append-only の新オペコード）。(M45-A〜E)
 
-### Added — 診断・設計メモ
+### Added — 保護の測定・検証
 
-- **移植診断**（M42）: `.ts2` で `float`/`string`/`boolean`/`Math.*` を使うと、直し方を
-  教えるコンパイルエラーになります。
-- 設計メモ（GO/NO-GO と根拠）: `docs/design/hash-reduction.md`・`mba-hardening.md`・
-  `exotic-math-analogies.md`（波動散乱の逆問題・リーマン予想の応用可否）・
-  `numtheory-opaque-predicates.md`・`ts-compat-mechanisms.md`・`f64-floats.md`・
-  `handler-semantic-merging.md`（M45 の GO/NO-GO と全ステップの実装ログ）。
-
-### Notes
-
-- 難読化・ヘルパ系の変更は**出力値・挙動は不変**（難読化は値を保存、`FUSE` は SMT 証明済み、
-  `hash()`・M46 ヘルパ・`isqrt` は決定的）。新 VM 命令を追加したのは `FUSE`（M45、7→8）と
-  `ISQRT`（M47、8→9）の 2 つで、どちらも append-only。出荷モジュールは毎ビルド生成物なので
-  運用影響はありません。
-- `hash()` は**難読化であって暗号ではありません**。低エントロピーの秘密は辞書/総当たりで
-  破れます。真の秘密保護はサーバー側で（`docs/design/hash-reduction.md` §6–§7）。
-
-## [0.1.0] - 2026-12-20
-
-最初の公開リリース。`.ts2`（厳格な TypeScript サブセット）を独自バイトコードへ
-コンパイルし、Rust→wasm32 のカスタム VM で実行する Vite プラグイン＋ランタイム一式。
-クライアント側ロジックを強い難読化（暗号化・多態化・制御フロー平坦化・改ざん検知・
-鍵ローテーション）で守ります。マイルストーン M1〜M41 の全履歴の集約です。実装履歴の
-一覧は [docs/ROADMAP.md](docs/ROADMAP.md) を参照してください。
-
-バイトコード VERSION: **7**。
-
-### Added — 言語（`.ts2`、i32 のみ）
-
-- スタック VM・暗号化バイトコード・TypeScript Compiler API による前段（本物の
-  `.ts2` AST）。(M1–M2)
-- 制御フロー: `if`/`else`・三項 `?:`・`for`/`while`/`do-while`・`for-of`・`switch`・
-  ラベル付き `break`/`continue`。(M3, M11, M13–M16, M18)
-- 演算子: 算術・比較・論理 `&&`/`||`/`!`（本物の短絡）・ビット演算
-  `& | ^ << >> >>>`・`++`/`--`・`~`・単項。(M10, M13, M16)
-- 型・リテラル: `i32` のみ・`enum`・文字リテラル `'A'`・10/16/2/8 進リテラル・
-  `_` 区切り・型アサーション (`as i32` / `!` / `satisfies`) の消去。(M13–M15)
-- `const`／状態スロット (`let x: i32;`)／固定長配列 (`let a: i32[N];`、2 次元可)・
-  次元ごとの実行時境界チェック。(M4, M14, M16)
-- ユーザー定義関数（本物の `CALL`/`RET` コールフレーム・再帰可）・ローカル変数と
-  ブロックスコープ／TDZ。(M6, M18)
-- 組み込み: `min`/`max`/`min3`/`max3`・`abs`/`sign`/`clamp`・定数式のべき乗 `**`。
-  (M14–M15)
-- **固定小数点組み込み `mulfp`/`divfp`**（専用 VM 命令 `MULFP`/`DIVFP`、64bit 中間）。
-  小数が要る計算（複利・イージング・比率）を i32 のみで正確に扱えます。
-  → バイトコード **VERSION 7**。(M40)
-- 描画イントリンシック `clear`/`rect`/`number`（`EMIT` + 描画バッファ）。(M3)
-
-### Added — 難読化・保護
-
-- オペコードのビルドごと多態化（実行時順列による `call_indirect` ディスパッチ）。(M2–M3)
-- 制御フロー平坦化（ディスパッチャ化）＋不透明述語によるデコイ遷移の「生存化」。
-  (M3, M26)
-- 分割鍵復号 `K = key_schedule(seedA, seedB)`（`seedB` は wasm に焼き込み）＋
-  セッション別鍵ローテーション（nonce）。(M7, M12)
-- 常時メモリ暗号化・実行時再検証（240 tick ごと）・改ざん検知ダイジェスト。(M4, M12)
-- データ難読化: 数値リテラルの定数プール interning＋インデックス別キーストリーム XOR・
-  定数の算術分割。(M27, M30)
-- 命令置換 / MBA: 加減算・XOR・乗算・除算/剰余を恒等式へ書き換え（オペコードから演算
-  種別を判別しにくく）＋スタックシャッフル `OVER`/`SWAP`。(M28–M29, M32, M34)
-- ダミー演算の織り込み（命令境界に正味ゼロの系列を挿入）。(M33)
+- **難読化解除コスト指標**（`npm run deobf-cost`）。難読化後の算術を Z3 の式へ持ち上げ、
+  自動簡約器が元の演算へ戻すまでに扱う式の大きさを数えます。基準値を CI で固定し、
+  弱くなると失敗します。測るのは静的な簡約への耐性で、時間や金額には換算しません。(M53)
+- **保護レポート**（`npm run protection-report`、Vite プラグインの `report: true`、
+  `compile()` の `report`）。モジュールごとに、どの難読化がどれだけ適用されたかを
+  示します。出力バイト列は変わりません。(M54, M58)
+- **等価性証明書**（`npm run certify`、`-- --file` で自分のソースも可）。難読化で
+  ロジックが変わっていないかを 2 つの方法で確かめます。モジュール全体は独立した参照
+  インタプリタとの差分照合（標本による証拠）、直線的な算術カーネルは Z3 による全入力の
+  証明です。わざと壊した VM を検出できるかの自己点検も毎回行います。(M55, M58, M60, M62)
+- いずれも開発用の道具で、npm パッケージには含まれません（保護レポートの API を除く）。
+  動的トレースへの耐性は測っておらず、難読化でも防げません。
 
 ### Added — ランタイム・描画
 
@@ -152,11 +142,21 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   ランタイム二分探索）・dev のソースフレーム表示。モジュールのバイト列は不変、
   クライアントへは行・桁のみ。(M36–M37)
 - tick あたりの実ステップ数公開 (`lastTickSteps` / VM `k()`) ＋ベンチ。(M38)
-- **実用レシピ集** `examples/recipes/`: license-check・quiz-grading・rate-limit・
-  fixed-point（各 `verify.mjs` + CI ガード付き）。
+- **実用レシピ集** `examples/recipes/`: license-check・quiz-grading・secret-code・
+  rate-limit・fixed-point・pricing-rules・ab-bucketing の 7 本。各 `verify.mjs` で動作を
+  確認でき、最初の 5 本は CI の実 VM テストでも検証しています。(M66 ほか)
 - **ブラウザ内プレイグラウンド** `examples/playground/`: `.ts2` をその場でコンパイル＆
-  実行。(M41)
+  実行。[GitHub Pages](https://daiki-moritake.github.io/ts2vault/) で公開しており、
+  インストール不要です。ソースを URL に埋め込む共有リンク（サーバー送信なし）、適用
+  された難読化を示す Protection タブ、日本語・英語 UI を備えます。
+  (M41, M48–M50, M57, M63–M64)
 - デモ: React / Vue / Svelte（同一ゲームを各公式バインディングで）。
+- **`ts2vault compile` CLI**（`@ts2vault/compiler`）。`.ts2` を JSON の成果物へ
+  コンパイルし、Next.js / webpack / esbuild / 素の `<script>` など Vite 以外からも
+  使えます。`--seed` で再現可能なビルド、`--require-key-b` で既定鍵の使用を拒否。
+  秘密の `keyB` は成果物に書き込みません（[docs/cli.md](docs/cli.md)）。(M65)
+- 成果物を読み書きする `serializeArtifact` / `deserializeArtifact` と、バイトコードの
+  `VERSION` を `@ts2vault/compiler` から公開。(M48, M65)
 
 ### Added — 品質・CI
 
@@ -167,6 +167,29 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   Prettier 整形。(品質トラック)
 - 公開向けハードニング: 本番ビルドで `keyB` が公開既定値のままだと fail-closed
   （`allowDefaultKeyB` で opt-out、dev は警告）。(M39)
+- **公開 CI**（GitHub ホストの runner）。fork からの PR でも VM・JS テスト、lint、短い
+  ファジングが走ります。self-hosted の CI は fork のコードを実行しません。(M68)
+- **リリース成果物の workflow**。`v*` タグまたは手動で 3 パッケージの tarball を作り、
+  VM wasm の同梱を確認して保存します。npm への公開は行いません。(M70)
+
+### Added — 診断・ドキュメント
+
+- **移植診断**（M42）: `.ts2` で `float`/`string`/`boolean`/`Math.*` を使うと、直し方を
+  教えるコンパイルエラーになります。
+- 設計メモ（GO/NO-GO と根拠）: `docs/design/hash-reduction.md`・`mba-hardening.md`・
+  `exotic-math-analogies.md`（波動散乱の逆問題・リーマン予想の応用可否）・
+  `numtheory-opaque-predicates.md`・`ts-compat-mechanisms.md`・`f64-floats.md`・
+  `handler-semantic-merging.md`（M45 の GO/NO-GO と全ステップの実装ログ）。
+- 他ツールとの比較表（[docs/concepts.md](docs/concepts.md)）、CI・コンテナでの実行ガイド
+  （[docs/ci.md](docs/ci.md)）、リリース手順（[docs/releasing.md](docs/releasing.md)）。
+  (M59, M69–M70)
+- README を測定・検証の 3 機能中心に再構成し、状態の表記を「安定・テスト済み、ただし
+  1.0 前」に改めました。(M56, M61, M67)
+
+### Notes
+
+- `hash()` は**難読化であって暗号ではありません**。低エントロピーの秘密は辞書/総当たりで
+  破れます。真の秘密保護はサーバー側で（`docs/design/hash-reduction.md` §6–§7）。
 
 ### Security
 

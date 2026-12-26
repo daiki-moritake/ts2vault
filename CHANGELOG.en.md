@@ -22,12 +22,42 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Changes since the 0.1.0 snapshot (M1–M41). Bytecode VERSION is now **9** (M45's
-`FUSE` superoperator bumped it 7→8, M47's `ISQRT` 8→9). The npm packages are
-unpublished, so the next versioning promotes this section.
+Nothing yet.
 
-### Added — language (`.ts2`)
+## [0.1.0] - 2026-12-26
 
+First public release. A toolchain (compiler, runtime, Vite plugin, and CLI) that
+compiles `.ts2` (a strict TypeScript subset) to custom bytecode and runs it on a
+Rust→wasm32 custom VM. It protects client-side logic with obfuscation
+(encryption, polymorphism, control-flow flattening, tamper detection, key
+rotation), and the repository includes tools that measure and check that
+protection. This consolidates milestones M1–M70; the full implementation history
+is in [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+
+Bytecode VERSION: **9** (7 with M40's `MULFP`/`DIVFP`, 8 with M45's `FUSE`, 9 with
+M47's `ISQRT`).
+
+### Added — language (`.ts2`, i32 only)
+
+- Stack VM, encrypted bytecode, and a TypeScript Compiler API frontend (a real
+  `.ts2` AST). (M1–M2)
+- Control flow: `if`/`else`, ternary `?:`, `for`/`while`/`do-while`, `for-of`,
+  `switch`, labeled `break`/`continue`. (M3, M11, M13–M16, M18)
+- Operators: arithmetic, comparison, logical `&&`/`||`/`!` (true short-circuit),
+  bitwise `& | ^ << >> >>>`, `++`/`--`, `~`, unary. (M10, M13, M16)
+- Types/literals: `i32` only, `enum`, char literals `'A'`, decimal/hex/binary/octal
+  literals, `_` separators, erased type assertions (`as i32` / `!` / `satisfies`).
+  (M13–M15)
+- `const` / state slots (`let x: i32;`) / fixed-size arrays (`let a: i32[N];`, 2-D),
+  with per-dimension runtime bounds checks. (M4, M14, M16)
+- User-defined functions (real `CALL`/`RET` call frames, recursion), local
+  variables with block scope / TDZ. (M6, M18)
+- Built-ins: `min`/`max`/`min3`/`max3`, `abs`/`sign`/`clamp`, constant-expression
+  exponentiation `**`. (M14–M15)
+- **Fixed-point built-ins `mulfp`/`divfp`** (dedicated VM ops `MULFP`/`DIVFP`,
+  64-bit intermediate), so fraction-needing math (compound interest, easing,
+  ratios) is exact in an i32-only world. → bytecode **VERSION 7**. (M40)
+- Draw intrinsics `clear`/`rect`/`number` (`EMIT` + a draw buffer). (M3)
 - **`const` array literals** `const K: i32[] = [...]` (length inferred;
   `const K: i32[N] = [...]` also works) = compile-time lookup tables. A constant
   index folds; a dynamic index lowers to a bounds-checked selection (no runtime
@@ -41,18 +71,30 @@ unpublished, so the next versioning promotes this section.
   fixed-point conversion (`shift` a constant 0..31; `fromfp` rounds to nearest);
   `lerp(a,b,t,shift)` = fixed-point linear interpolation (reuses `mulfp`'s 64-bit
   intermediate). All lower to existing IR (no new VM op) and const-fold.
-  **Breaking:** these names are now reserved built-ins, so a user function of the
-  same name is no longer allowed.
+  These names are reserved built-ins, so a user function cannot reuse them.
 - **Integer square root `isqrt(x)`** (M47). `floor(sqrt(x))`, with `x < 0`
   giving `0` (a branch-free sign mask; never traps over the whole domain).
   Unlike the M46 helpers the bit-by-bit method has no finite expression-tree
   form (it blows up exponentially), so it lowers to a **dedicated VM opcode
   `ISQRT`** (append-only, slot 43). Const-folds; its argument is evaluated once,
-  so a function call is allowed. **Bytecode VERSION 8→9.** **Breaking:** `isqrt`
-  is now a reserved built-in (no user function of the same name). (M47)
+  so a function call is allowed. **Bytecode VERSION 8→9.** `isqrt` is also
+  a reserved built-in.
 
 ### Added — obfuscation & protection
 
+- Per-build opcode polymorphism (runtime-permuted `call_indirect` dispatch). (M2–M3)
+- Control-flow flattening (dispatcher loop) + opaque predicates that keep decoy
+  transitions "live". (M3, M26)
+- Split-key decryption `K = key_schedule(seedA, seedB)` (`seedB` baked into the
+  wasm) + per-session key rotation (nonce). (M7, M12)
+- Always-encrypted memory, runtime re-verification (every 240 ticks), tamper-
+  detection digest. (M4, M12)
+- Data obfuscation: numeric-literal constant-pool interning with a per-index XOR
+  keystream, and constant arithmetic splitting. (M27, M30)
+- Instruction substitution / MBA: add/sub, XOR, multiply, and divide/modulo
+  rewritten to identities (so the opcode no longer reveals the operation) +
+  stack shuffles `OVER`/`SWAP`. (M28–M29, M32, M34)
+- Dummy-op weaving (net-zero snippets threaded through instruction boundaries). (M33)
 - **Per-build keyed hash finalizer (M43-B).** Wrap the triple32 core, untouched,
   in a bijective shell `(triple32(x^K0)*M)^K1` (M odd) so the same secret hashes
   to a different i32 per build, breaking cross-build analysis reuse (constant
@@ -82,76 +124,24 @@ unpublished, so the next versioning promotes this section.
   hot loops via loopBodyMask (~1.1× per-tick step increase). **Bytecode VERSION
   7→8** (an append-only new opcode). (M45-A–E)
 
-### Added — diagnostics & design notes
+### Added — measuring & checking the protection
 
-- **Porting diagnostics** (M42): using `float`/`string`/`boolean`/`Math.*` in
-  `.ts2` yields a compile error that teaches the fix.
-- Design notes (GO/NO-GO with rationale): `docs/design/hash-reduction.md`,
-  `mba-hardening.md`, `exotic-math-analogies.md` (applicability of inverse
-  scattering and the Riemann Hypothesis), `numtheory-opaque-predicates.md`,
-  `ts-compat-mechanisms.md`, `f64-floats.md`,
-  `handler-semantic-merging.md` (the M45 GO/NO-GO and an implementation log of
-  every step).
-
-### Notes
-
-- The obfuscation and helper changes are **value- and behavior-preserving**
-  (obfuscation preserves values; `FUSE` is SMT-proven; `hash()`, the M46 helpers
-  and `isqrt` are deterministic). Two changes add a VM op — `FUSE` (M45, 7→8) and
-  `ISQRT` (M47, 8→9) — both append-only. A shipped module is a per-build
-  artifact, so there is no operational impact.
-- `hash()` is **obfuscation, not encryption**. Low-entropy secrets are breakable
-  by dictionary/brute force. Real secret protection belongs on the server
-  (`docs/design/hash-reduction.md` §6–§7).
-
-## [0.1.0] - 2026-12-20
-
-First public release. A Vite plugin + runtime that compiles `.ts2` (a strict
-TypeScript subset) to custom bytecode and runs it on a Rust→wasm32 custom VM,
-protecting client-side logic with heavy obfuscation (encryption, polymorphism,
-control-flow flattening, tamper detection, key rotation). This consolidates
-milestones M1–M41; the full implementation history is in
-[docs/ROADMAP.en.md](docs/ROADMAP.en.md).
-
-Bytecode VERSION: **7**.
-
-### Added — language (`.ts2`, i32 only)
-
-- Stack VM, encrypted bytecode, and a TypeScript Compiler API frontend (a real
-  `.ts2` AST). (M1–M2)
-- Control flow: `if`/`else`, ternary `?:`, `for`/`while`/`do-while`, `for-of`,
-  `switch`, labeled `break`/`continue`. (M3, M11, M13–M16, M18)
-- Operators: arithmetic, comparison, logical `&&`/`||`/`!` (true short-circuit),
-  bitwise `& | ^ << >> >>>`, `++`/`--`, `~`, unary. (M10, M13, M16)
-- Types/literals: `i32` only, `enum`, char literals `'A'`, decimal/hex/binary/octal
-  literals, `_` separators, erased type assertions (`as i32` / `!` / `satisfies`).
-  (M13–M15)
-- `const` / state slots (`let x: i32;`) / fixed-size arrays (`let a: i32[N];`, 2-D),
-  with per-dimension runtime bounds checks. (M4, M14, M16)
-- User-defined functions (real `CALL`/`RET` call frames, recursion), local
-  variables with block scope / TDZ. (M6, M18)
-- Built-ins: `min`/`max`/`min3`/`max3`, `abs`/`sign`/`clamp`, constant-expression
-  exponentiation `**`. (M14–M15)
-- **Fixed-point built-ins `mulfp`/`divfp`** (dedicated VM ops `MULFP`/`DIVFP`,
-  64-bit intermediate), so fraction-needing math (compound interest, easing,
-  ratios) is exact in an i32-only world. → bytecode **VERSION 7**. (M40)
-- Draw intrinsics `clear`/`rect`/`number` (`EMIT` + a draw buffer). (M3)
-
-### Added — obfuscation & protection
-
-- Per-build opcode polymorphism (runtime-permuted `call_indirect` dispatch). (M2–M3)
-- Control-flow flattening (dispatcher loop) + opaque predicates that keep decoy
-  transitions "live". (M3, M26)
-- Split-key decryption `K = key_schedule(seedA, seedB)` (`seedB` baked into the
-  wasm) + per-session key rotation (nonce). (M7, M12)
-- Always-encrypted memory, runtime re-verification (every 240 ticks), tamper-
-  detection digest. (M4, M12)
-- Data obfuscation: numeric-literal constant-pool interning with a per-index XOR
-  keystream, and constant arithmetic splitting. (M27, M30)
-- Instruction substitution / MBA: add/sub, XOR, multiply, and divide/modulo
-  rewritten to identities (so the opcode no longer reveals the operation) +
-  stack shuffles `OVER`/`SWAP`. (M28–M29, M32, M34)
-- Dummy-op weaving (net-zero snippets threaded through instruction boundaries). (M33)
+- **De-obfuscation cost metric** (`npm run deobf-cost`). Lifts the obfuscated
+  arithmetic to a Z3 expression and counts how large an expression an automated
+  simplifier must reduce to get back to the original operation. CI pins the baseline
+  and fails if it weakens. It measures resistance to static simplification and is
+  never converted to time or money. (M53)
+- **Protection report** (`npm run protection-report`, the Vite plugin's
+  `report: true`, or `report` from `compile()`). Shows which obfuscation passes were
+  applied to each module, and how often. The emitted bytes do not change. (M54, M58)
+- **Equivalence certificate** (`npm run certify`, or `-- --file` for your own source).
+  Checks in two ways that obfuscation did not change the logic: the whole module is
+  compared with an independent reference interpreter (evidence from samples), and
+  straight-line arithmetic kernels are proven for all inputs with Z3. Every run also
+  confirms that a deliberately broken VM is caught. (M55, M58, M60, M62)
+- These are development tools and are not in the npm packages, apart from the
+  protection report API. They do not measure resistance to dynamic tracing, which the
+  obfuscation does not prevent.
 
 ### Added — runtime & rendering
 
@@ -175,11 +165,23 @@ Bytecode VERSION: **7**.
   VM `j()` + a runtime binary search) and a dev source frame. Module bytes are
   unchanged; only line/column reach the client. (M36–M37)
 - Per-tick real step count exposed (`lastTickSteps` / VM `k()`) + a benchmark. (M38)
-- **Practical recipes** `examples/recipes/`: license-check, quiz-grading,
-  rate-limit, fixed-point (each with a `verify.mjs` and a CI guard).
-- **In-browser playground** `examples/playground/`: compile and run `.ts2` live.
-  (M41)
+- **Seven practical recipes** in `examples/recipes/`: license-check, quiz-grading,
+  secret-code, rate-limit, fixed-point, pricing-rules, and ab-bucketing. Each has a
+  `verify.mjs`; the first five are also checked on the real VM in CI. (M66 and
+  earlier)
+- **In-browser playground** `examples/playground/`: compile and run `.ts2` live,
+  with nothing to install, on
+  [GitHub Pages](https://daiki-moritake.github.io/ts2vault/). It has share links that
+  carry the source in the URL (nothing is sent to a server), a Protection tab showing
+  the obfuscation applied, and an English/Japanese UI. (M41, M48–M50, M57, M63–M64)
 - Demos: React / Vue / Svelte (the same game via each official binding).
+- **`ts2vault compile` CLI** (`@ts2vault/compiler`). Compiles `.ts2` to a JSON
+  artifact, so Next.js, webpack, esbuild, or a plain `<script>` can use it without
+  Vite. `--seed` gives a reproducible build and `--require-key-b` refuses the default
+  key. The secret `keyB` is never written to the artifact
+  ([docs/cli.en.md](docs/cli.en.md)). (M65)
+- `@ts2vault/compiler` exports `serializeArtifact` / `deserializeArtifact` for reading
+  and writing that artifact, and the bytecode `VERSION`. (M48, M65)
 
 ### Added — quality & CI
 
@@ -191,6 +193,33 @@ Bytecode VERSION: **7**.
   repo-wide Prettier formatting. (quality track)
 - Public-facing hardening: a production build fails closed if `keyB` is left at
   the public default (`allowDefaultKeyB` to opt out; dev only warns). (M39)
+- **Public CI** on GitHub-hosted runners. Pull requests from forks get the VM and JS
+  tests, lint, and a short fuzz run. The self-hosted CI does not run fork code. (M68)
+- **Release artifacts workflow**. On a `v*` tag or by hand, it packs the three
+  packages, checks that the VM wasm is included, and stores the tarballs. It does not
+  publish to npm. (M70)
+
+### Added — diagnostics & documentation
+
+- **Porting diagnostics** (M42): using `float`/`string`/`boolean`/`Math.*` in
+  `.ts2` yields a compile error that teaches the fix.
+- Design notes (GO/NO-GO with rationale): `docs/design/hash-reduction.md`,
+  `mba-hardening.md`, `exotic-math-analogies.md` (applicability of inverse
+  scattering and the Riemann Hypothesis), `numtheory-opaque-predicates.md`,
+  `ts-compat-mechanisms.md`, `f64-floats.md`,
+  `handler-semantic-merging.md` (the M45 GO/NO-GO and an implementation log of
+  every step).
+- A comparison with other tools ([docs/concepts.en.md](docs/concepts.en.md)), a guide to
+  running the checks in CI and containers ([docs/ci.en.md](docs/ci.en.md)), and the
+  release procedure ([docs/releasing.en.md](docs/releasing.en.md)). (M59, M69–M70)
+- The README now leads with the three measurement tools and describes the project as
+  stable and tested, but pre-1.0. (M56, M61, M67)
+
+### Notes
+
+- `hash()` is **obfuscation, not encryption**. Low-entropy secrets are breakable
+  by dictionary/brute force. Real secret protection belongs on the server
+  (`docs/design/hash-reduction.md` §6–§7).
 
 ### Security
 
