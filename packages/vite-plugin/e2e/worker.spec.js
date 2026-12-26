@@ -114,6 +114,35 @@ test("a plugin the app adds to worker.plugins itself is the one that counts", as
   expect(nonces).toEqual({ "page.ts2": 0, "plain.ts2": 7, "suffix.ts2": 7, "inline.ts2": 7 });
 });
 
+// Rollup knows the files of one bundle at a time, but one plugin instance can serve
+// several: Vite 4 has a single one for all workers, and an app can do the same.
+const EVERYWHERE = `
+import ts2vault from "@ts2vault/vite";
+const vault = ${plugin()};
+const plugins = [vault];
+export default {
+  logLevel: "error",
+  plugins,
+  worker: { plugins: ${vite.version.startsWith("4.") ? "plugins" : "() => plugins"} },
+};
+`;
+for (const [title, viteConfig] of [
+  ["", config()],
+  [", with one plugin instance for everything", EVERYWHERE],
+])
+  test(`workers can use different numbers of .ts2 modules${title}`, async ({ page }) => {
+    const { url } = await built(viteConfig, "/", {
+      ...FILES,
+      "suffix.js": `
+        import logic from "./suffix.ts2?vault";
+        import other from "./plain.ts2?vault";
+        import { run } from "./run.js";
+        self.onmessage = async (e) => postMessage([await run(logic, e.data), await run(other, e.data)]);
+      `,
+    });
+    await expectAnswers(page, url, { ...ANSWERS, suffix: "ok 103,ok 102" });
+  });
+
 test("web workers find the VM when the app does not know its own address", async ({ page }) => {
   const { url } = await built(config({}, `base: "./",`), "/some/folder/");
   const { inline: _, ...answers } = ANSWERS; // an inline worker has no address at all

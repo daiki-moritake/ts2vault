@@ -104,7 +104,10 @@ const decoded = (name) => `(typeof atob === "function"
   ? Uint8Array.from(atob(${name}), c => c.charCodeAt(0))
   : Uint8Array.from(Buffer.from(${name}, "base64")))`;
 
-/** Stands for the URL of the VM until the names of the output files are known. */
+/**
+ * Stands for the URL of the VM until the names of the output files are known. What
+ * follows it is Rollup's reference to the file.
+ */
 const VM_URL = "__TS2VAULT_VM_URL__";
 
 const NAME = "vite-plugin-ts2vault";
@@ -201,8 +204,6 @@ export default function ts2vault(opts = {}) {
   let isBuild = false;
   /** the resolved config of the bundle this instance works on */
   let bundle = {};
-  /** Rollup's references to the VM files emitted into it */
-  const vmRefs = new Set();
   /**
    * Filled as modules compile: the seed ledger of this build and (M54) the
    * protection reports of its modules (report: true). `written` is when the last
@@ -446,7 +447,6 @@ export default function ts2vault(opts = {}) {
         const viteDoes = () =>
           bundle.plugins.some((p) => p.name === "vite:asset" && p.resolveFileUrl);
         if (bundle.isWorker && !viteDoes()) {
-          vmRefs.add(refId);
           wasmRef = VM_URL + refId;
         } else {
           wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
@@ -486,17 +486,17 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm${isBuil
     // The URL of the VM in a worker.
     renderChunk(code, chunk, { format }) {
       if (!code.includes(VM_URL)) return null;
-      for (const ref of vmRefs) {
+      // Only the references in this chunk: one instance can serve several workers, and
+      // Rollup does not know the files of another bundle.
+      code = code.replace(new RegExp(`${VM_URL}([\\w$]+)`, "g"), (_, ref) => {
         const fileName = this.getFileName(ref);
-        const path = JSON.stringify(posix.relative(posix.dirname(chunk.fileName), fileName));
-        let url;
         // With an absolute base, say where the file is, as Vite does for other assets. An
         // inline worker has no address that a relative path could start from.
-        if (/^(\/|https?:)/.test(bundle.base)) url = JSON.stringify(bundle.base + fileName);
-        else if (format === "es") url = `new URL(${path}, import.meta.url).href`;
-        else url = `new URL(${path}, self.location.href).href`;
-        code = code.replaceAll(VM_URL + ref, () => url);
-      }
+        if (/^(\/|https?:)/.test(bundle.base)) return JSON.stringify(bundle.base + fileName);
+        const path = JSON.stringify(posix.relative(posix.dirname(chunk.fileName), fileName));
+        const from = format === "es" ? "import.meta.url" : "self.location.href";
+        return `new URL(${path}, ${from}).href`;
+      });
       return { code, map: null }; // nothing after it on its line that a map could be about
     },
 
