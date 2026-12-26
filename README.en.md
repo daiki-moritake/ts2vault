@@ -237,12 +237,13 @@ docs/                   documentation
 
 **Stable and tested, but pre-1.0 (not yet on npm).** 300+ compiler + 60+ Rust VM
 tests pass, and CI differential-fuzzes the reference implementation against the
-VM on every run. The bytecode is currently at **v9**. It is usable in production,
-but the public API may change before 1.0. See
+VM on every run. The browser tests of the packages run in Chromium, Firefox and WebKit
+(the engine of Safari). The bytecode is currently at **v9**. It is usable in
+production, but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 <details>
-<summary>Implemented milestones (M1–M80)</summary>
+<summary>Implemented milestones (M1–M81)</summary>
 
 VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
 CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a

@@ -125,7 +125,7 @@ these five jobs in parallel. A separate workflow checks the obfuscated VM once a
 | `lint` | Prettier, ESLint, rustfmt, clippy |
 | `test` | the Rust unit tests, then the JS suites of compiler, plugin and runtime (real wasm) |
 | `fuzz` | differential fuzzing of the reference interpreter against the real VM (2,000 seeds) |
-| `browser` | the three demos and the playground, driven in headless Chromium |
+| `browser` | the three demos and the playground, driven in headless Chromium; loading, workers, CSP and drawing of the packages, in Chromium, Firefox and WebKit |
 | `install` | the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md), run as written |
 
 - **Differential fuzzing as a permanent CI job.** It generates random in-subset programs and, per

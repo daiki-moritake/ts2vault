@@ -25,14 +25,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
-## [0.1.0] - 2026-12-26
+## [0.1.0] - 2026-12-27
 
 First public release. A toolchain (compiler, runtime, Vite plugin, and CLI) that
 compiles `.ts2` (a strict TypeScript subset) to custom bytecode and runs it on a
 Rust→wasm32 custom VM. It protects client-side logic with obfuscation
 (encryption, polymorphism, control-flow flattening, tamper detection, key
 rotation), and the repository includes tools that measure and check that
-protection. This consolidates milestones M1–M80; the full implementation history
+protection. This consolidates milestones M1–M81; the full implementation history
 is in [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 Bytecode VERSION: **9** (7 with M40's `MULFP`/`DIVFP`, 8 with M45's `FUSE`, 9 with
@@ -235,7 +235,10 @@ M47's `ISQRT`).
 - Differential fuzzing (an independent reference interpreter ⇄ the real VM) as a
   permanent CI job (many seeds per push, window rotation), build-determinism
   guarantees, and coverage of every trap kind. (M17, M20, M31)
-- Real-browser E2E (React/Vue/Svelte demos + the playground via Playwright).
+- Real-browser E2E (React/Vue/Svelte demos + the playground via Playwright). Loading,
+  web workers, CSP and drawing of the packages are checked in Chromium, Firefox and
+  WebKit (the engine of Safari). Drawing with WebGPU is checked in CI in Chromium only.
+  (M77, M81)
 - Lint CI (JS: Prettier + ESLint; Rust: fmt + clippy `-D warnings`) and
   repo-wide Prettier formatting. (quality track)
 - Public-facing hardening: a production build fails closed if `keyB` is left at

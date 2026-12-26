@@ -6,7 +6,8 @@ name: CI
 #   lint     Prettier + ESLint on the JS, rustfmt + clippy on the VM
 #   test     Rust unit tests, then the compiler, plugin and runtime suites (real wasm)
 #   fuzz     2000 random programs, reference interpreter against the real VM
-#   browser  the three demos and the playground, built and driven in headless Chromium
+#   browser  the three demos and the playground, built and driven in headless Chromium, and
+#            the packages' own browser tests, in Chromium, Firefox and WebKit
 #   install  docs/quickstart and docs/cli, both languages, followed word for word in an
 #            empty folder
 #
@@ -120,14 +121,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
 
-      # --with-deps also installs the system libraries Chromium needs. Those live outside
+      # --with-deps also installs the system libraries the browsers need. Those live outside
       # the browser download, so caching the download would not save this step.
-      - name: Install Playwright Chromium
-        run: npx --no -- playwright install --with-deps chromium
+      - name: Install Playwright's browsers
+        run: npx --no -- playwright install --with-deps chromium firefox webkit
 
-      # Each app's Playwright config builds and serves its own production bundle.
-      - name: Browser e2e (all demos + playground)
-        run: npm run test:e2e:all
+      # Each app's Playwright config builds and serves its own production bundle. The
+      # virtual display is for Firefox, which has no WebGL on Linux without one, headless
+      # or not.
+      - name: Browser e2e (all demos + playground + packages)
+        run: xvfb-run --auto-servernum npm run test:e2e:all
 
       # The runner is gone after the job, so keep the traces of a failure.
       - name: Upload Playwright traces

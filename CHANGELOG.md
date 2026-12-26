@@ -22,13 +22,13 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 
 まだありません。
 
-## [0.1.0] - 2026-12-26
+## [0.1.0] - 2026-12-27
 
 最初の公開リリース。`.ts2`（厳格な TypeScript サブセット）を独自バイトコードへ
 コンパイルし、Rust→wasm32 のカスタム VM で実行するツールチェーン（コンパイラ・
 ランタイム・Vite プラグイン・CLI）。クライアント側ロジックを難読化（暗号化・多態化・
 制御フロー平坦化・改ざん検知・鍵ローテーション）で守ります。その効き方を測定・検証
-する道具もリポジトリに含みます。マイルストーン M1〜M80 の集約です。実装履歴の一覧は
+する道具もリポジトリに含みます。マイルストーン M1〜M81 の集約です。実装履歴の一覧は
 [docs/ROADMAP.md](docs/ROADMAP.md) を参照してください。
 
 バイトコード VERSION: **9**（M40 の `MULFP`/`DIVFP` で 7、M45 の `FUSE` で 8、M47 の
@@ -205,7 +205,9 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 
 - 差分ファジング（独立した参照インタプリタ ⇄ 実 VM）を CI 常設化（push ごと多数 seed・
   窓ローテーション）・ビルド決定性保証・全 trap 種の網羅テスト。(M17, M20, M31)
-- 実ブラウザ E2E（React/Vue/Svelte デモ＋プレイグラウンドを Playwright で検証）。
+- 実ブラウザ E2E（React/Vue/Svelte デモ＋プレイグラウンドを Playwright で検証）。パッケージの
+  読み込み・Web Worker・CSP・描画は、Chromium・Firefox・WebKit（Safari のエンジン）で確かめます。
+  WebGPU の描画は、CI では Chromium だけで検査しています。(M77, M81)
 - lint CI（JS: Prettier + ESLint、Rust: fmt + clippy `-D warnings`）・コードベース全体の
   Prettier 整形。(品質トラック)
 - 公開向けハードニング: 本番ビルドで `keyB` が公開既定値のままだと fail-closed

@@ -116,7 +116,7 @@ main / develop への push と、fork を含むすべての PR で、GitHub ホ�
 | `lint` | Prettier・ESLint・rustfmt・clippy |
 | `test` | Rust の単体テストと、compiler・plugin・runtime の JS テスト（実 wasm） |
 | `fuzz` | 参照解釈器と実 VM の差分ファジング（2,000 シード） |
-| `browser` | 3 つのデモとプレイグラウンドを、ヘッドレスの Chromium で操作 |
+| `browser` | 3 つのデモとプレイグラウンドを、ヘッドレスの Chromium で操作。パッケージの読み込み・Worker・CSP・描画は、Chromium・Firefox・WebKit で検査 |
 | `install` | [quickstart.md](quickstart.md) と [cli.md](cli.md) のコマンドとコードを、書いてあるとおりに実行 |
 
 - **差分ファジングの CI 常設化。** ランダムな in-subset プログラムを生成し、コンパイラと一切コード
