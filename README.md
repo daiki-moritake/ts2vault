@@ -112,25 +112,33 @@ English: **[README.en.md](README.en.md)**
 - **鍵ローテーション** — 復号鍵をセッション／ビルド単位で差し替えられ、1 つのブロブを
   解析しても他セッションには使い回せません。
 - **型安全な入力言語** — `.ts2` は本物の TypeScript サブセット。サブセット外は行・列・
-  キャレット付きのコンパイルエラーになり、エディタ補完も効きます。
+  キャレット付きのコンパイルエラーになります。VS Code では、
+  [2 つのファイルを置けば](docs/language.md#エディタ補完のセットアップ)補完も効きます。
 - **難読化を測定・証明** — 強度を散文で主張せず、プロジェクト自身の Z3 + 差分ファザで
   解析コストを数値化・CI 回帰し（①）、適用内容を可視化し（②）、「難読化がロジックを
   壊していないか」を証明します（③）。上記の **🔬 測定三部作** を参照。
-- **箱出しで動く** — `@ts2vault/vite` が独自 VM の wasm 配信まで自動配線。Rust の
-  ビルドは不要です。現状パッケージは npm 未公開（`private: true`）のため、導入は
-  tarball か npm workspace で行います（[quickstart.md](docs/quickstart.md) に 3 手段）。
-  公開後は `npm i -D @ts2vault/vite` だけで入ります。
+- **配線はプラグイン 1 つ** — `@ts2vault/vite` が、コンパイルから独自 VM の wasm の配信までを
+  受け持ちます。パッケージはまだ npm にないので、リポジトリから作った tarball で導入します
+  （[quickstart.md](docs/quickstart.md)。そのコマンドとコードは、変更のたびに CI が実行して
+  確かめています）。
+- **Rust が必要なのは VM をビルドするとき** — リポジトリから導入するときと、本番用に自分の鍵を
+  VM に埋め込むときです。ビルド済みの VM があれば、アプリの開発とビルドには要りません
+  （[場面ごとの表](docs/quickstart.md#0-前提)）。
 
-## 30 秒で試す
+## 手元で試す
 
-npm workspace です。**ルートで一度 `npm install`** すれば全パッケージが連携します。
+**Node.js 20 以上**と **Rust**（[rustup](https://rustup.rs/)）が必要です。Rust を入れずに
+試すなら、[プレイグラウンド](https://daiki-moritake.github.io/ts2vault/)をどうぞ。自分のアプリに
+入れる手順は [quickstart.md](docs/quickstart.md) にあります。
 
 ```bash
+git clone https://github.com/daiki-moritake/ts2vault.git
+cd ts2vault
 npm install          # 依存を一括インストール
-npm run build:vm     # VM を wasm32 にビルド（demo/playground/certify の前に一度）
-npm test             # VM wasm ビルド → Rust → コンパイラ/プラグイン/実 wasm E2E
-npm run demo         # 動作デモ（ブラウザで開く）
+npm run build:vm     # VM を wasm32 にビルド（以下のコマンドの前に一度）
+npm run demo         # 動作デモ（表示された URL をブラウザで開く）
 npm run playground   # ブラウザで .ts2 を書いてその場でコンパイル＆実行
+npm test             # Rust・コンパイラ・プラグイン・ランタイムのテスト
 
 # 🔬 測定三部作をその場で（＝このプロジェクトの核心価値を体感する）
 npm run deobf-cost         # ① 難読化のはがしにくさ（記号式ノード数）を測定
@@ -143,32 +151,34 @@ npm run certify            # ③ 難読化がロジックを壊していない�
 > 「動的トレースは防げない」等の正直な限界が付きます。`npm run certify -- --file mine.ts2`
 > のように自分の `.ts2` も検査できます。
 
-守りたいロジックを `.ts2` で書く。モジュール直下の `let x: i32;` が状態スロット、
-`tick()` が 1 ステップの実行単位です:
+守りたいロジックは `.ts2` で書きます。モジュール直下の `let x: i32;` が状態スロット（アプリと
+値をやり取りする場所）、`tick()` が 1 回ぶんの実行です。隠したい値は、スロットではなく `const` に
+書きます:
 
 ```ts
-// score.ts2 — 採点ロジックの一例（中身をクライアントに晒さない）
-let answer: i32; // 状態スロット（外から set/get できる）
-let guess: i32;
-let score: i32;
+// src/logic/score.ts2
+const ANSWER: i32 = 3776; // 正解。このファイルの外には書かない
 
-function grade(a: i32, g: i32): i32 {
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+let guess: i32; // 入力: アプリが書き込む
+let score: i32; // 出力: アプリが読み取る
+
+function grade(g: i32): i32 {
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
 }
 ```
 
-ビルド時に TypeScript Compiler API が AST を検証し、サブセット外（浮動小数・文字列・
-未宣言変数など）は**ビルドエラー**になります:
+サブセットにないもの（浮動小数・文字列・未宣言の変数など）を書くと、行と桁を示す**ビルド
+エラー**になります:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 12:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+12 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 ## ドキュメント
@@ -176,8 +186,10 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | ドキュメント                                  | 内容                                                   |
 | --------------------------------------------- | ------------------------------------------------------ |
 | [concepts.md](docs/concepts.md)               | 何を解決するか・汎用ユースケース・制約・用語           |
-| [quickstart.md](docs/quickstart.md)           | 技術スタック別クイックスタート（React + Vite 中心）    |
-| [getting-started.md](docs/getting-started.md) | インストール → 最小例 → Vite 配線 → フレームワーク連携 |
+| [quickstart.md](docs/quickstart.md)           | 導入から本番ビルドまで（React / Vue / Svelte / なし）  |
+| [getting-started.md](docs/getting-started.md) | 書き方・ビルドエラー・プラグイン設定・trap からの回復  |
+| [cli.md](docs/cli.md)                         | Vite 以外で使う（Next.js・webpack・サーバーなど）      |
+| [examples/recipes/](examples/recipes/)        | そのまま使える実用例 7 本                              |
 | [security.md](docs/security.md)               | 多層難読化・改ざん検知・鍵ローテーション・脅威モデル   |
 | [language.md](docs/language.md)               | `.ts2` 言語リファレンス（許容構文の source of truth）  |
 | [bytecode.md](docs/bytecode.md)               | 独自バイトコード／VM 仕様                              |
@@ -200,7 +212,7 @@ examples/demo-react/    Vite + React 動作デモ（汎用基盤のゲーム応�
 examples/demo-vue/      Vite + Vue 動作デモ（同じゲームを公式 Vue バインディングで）
 examples/demo-svelte/   Vite + Svelte 動作デモ（同じゲームを公式 Svelte バインディングで）
 examples/playground/    ブラウザで .ts2 を書いてその場でコンパイル＆実行するプレイグラウンド
-examples/recipes/       非ゲームの実用レシピ（ライセンス検証・採点・レート制限・固定小数点）+ 検証スクリプト
+examples/recipes/       非ゲームの実用レシピ 7 本（ライセンス検証・採点・レート制限・価格計算など）+ 検証スクリプト
 tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
 docs/                   ドキュメント
 ```
@@ -213,7 +225,7 @@ docs/                   ドキュメント
 可能性があります。詳細は [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 <details>
-<summary>実装済みマイルストーン（M1〜M55）</summary>
+<summary>実装済みマイルストーン（M1〜M75）</summary>
 
 VM・多層難読化・改ざん検知・鍵ローテーション・`.ts2` 言語・差分ファジング付き CI・
 配布・型定義・DX。M36 で実行時トラップを `.ts2` の行・桁へ解決、M37 で開発時に
@@ -226,7 +238,10 @@ SMT/Z3 証明まで）、M45 でハンドラ意味マージ `FUSE`（不透明�
 バイトコード v8）、M46 で i32／固定小数点ヘルパ、M47 で整数平方根 `isqrt`
 （バイトコード v9）、M48〜M50 でプレイグラウンドの整備（共有リンク・GitHub Pages への
 静的デプロイ）、そして **測定三部作**（M53 難読化解析コスト指標・M54 保護レポート・
-M55 等価性証明書）で難読化を「主張」から「測定・証明」へ。
+M55 等価性証明書）で難読化を「主張」から「測定・証明」へ。その後は、Vite なしで使うための
+`ts2vault compile` CLI（M65）、レシピの追加（M66）、GitHub ホストの CI とリリース用の workflow
+（M68〜M71）、ランタイム・コンパイラの堅牢化（M72・M73）、CI が実行して確かめるクイックスタート
+（M75）と、公開に向けた整備を進めています。
 
 </details>
 

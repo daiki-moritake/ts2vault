@@ -25,7 +25,7 @@ export default defineConfig({ plugins: [ts2vault()] });
 ```
 
 ```js
-import logic from "./score.ts2?vault"; // pass it to useVault(), createVault() or loadVm()
+import logic from "./score.ts2?vault"; // pass it to useVault() or createVault()
 ```
 
 In a TypeScript app, add `/// <reference types="@ts2vault/vite/client" />` to a `.d.ts` file so

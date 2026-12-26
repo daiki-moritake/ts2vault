@@ -81,6 +81,7 @@ VS Code で `.ts2` を開いたときに、組込み関数の補完・説明と�
 ```ts
 const W: i32 = 320;
 const MASK: i32 = 0xFF;
+const FP: i32 = 1 << 8;             // 固定小数点の 1（小数 8 ビット）
 const PACKED: i32 = (1 << 4) | 2;   // 先に書いた const や min/max も使える
 ```
 
@@ -139,7 +140,7 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // 各要素は定数式でよい
 ### 状態スロット
 
 ```ts
-let answer: i32;        // スカラ状態（ホストが読み書きする唯一の窓）
+let guess: i32;         // スカラ状態（ホストが読み書きする唯一の窓）
 let board: i32[9];      // 固定長 1 次元配列（N は正の整数リテラル）
 let grid: i32[8][8];    // 多次元配列。row-major で連続配置
 ```
@@ -165,7 +166,7 @@ function dmg(atk: i32, def: i32): i32 {
 }
 
 function reset(): void {      // 戻り値 void の副作用関数
-  answer = 0;
+  guess = 0;
 }
 ```
 
@@ -440,10 +441,10 @@ VM にヒープ・型タグ・GC が必要になり、保護対象の定数が�
 付きます:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 13:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+13 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 `CompileError` は `.line` / `.column` / `.reason` / `.frame` を持ちます。
@@ -451,18 +452,19 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 ## 完全な例（採点ロジック）
 
 ```ts
-let answer: i32;    // 状態スロット（外から set/get する）
-let guess: i32;
-let score: i32;
-let attempts: i32;
+const ANSWER: i32 = 3776; // 正解。状態スロットに置くと、アプリから読めてしまう
 
-function grade(a: i32, g: i32): i32 {
+let guess: i32;    // 入力
+let score: i32;    // 出力
+let attempts: i32; // 出力
+
+function grade(g: i32): i32 {
   // 完全一致で満点、離れるほど減点（下限 0）
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
   attempts++;
 }
 ```

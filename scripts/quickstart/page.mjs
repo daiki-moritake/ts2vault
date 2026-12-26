@@ -1,7 +1,14 @@
-// What the install smoke test (smoke.mjs) knows about docs/quickstart.md and its English
-// pair: how to take the code out of the page, which blocks make up one reader's path, and
-// how to tell that a built app gives the answer away. Pure functions, so that the fast
-// test suite can check the pages without installing anything.
+// What the install smoke test (smoke.mjs) knows about docs/quickstart.md, docs/cli.md and
+// their English pairs: how to take the code out of a page, which blocks make up one
+// reader's path, and how to tell that a built app gives the answer away. Pure functions, so
+// that the fast test suite can check the pages without installing anything.
+
+// The pages of one language are read as one, because docs/cli.md starts from the tarballs
+// of the quickstart.
+export const PAGES = {
+  ja: ["docs/quickstart.md", "docs/cli.md"],
+  en: ["docs/quickstart.en.md", "docs/cli.en.md"],
+};
 
 // One path through the page per scenario, in the order a reader meets the blocks. A name is
 // the step of a block, set by the comment above it (`<!-- smoke: score -->`, which a
@@ -30,11 +37,21 @@ export const SCENARIOS = {
     ...["app-workspace", "score", "config-workspace", "quiz-react"],
     ...["dev", "release-workspace", "preview"],
   ],
+  // docs/cli.md, in an app without Vite, after "pack".
+  cli: [
+    ...["cli-install", "cli-logic", "cli-compile", "cli-node", "cli-check"],
+    ...["cli-release", "cli-check"],
+  ],
 };
 
-// The code blocks of a page: { step, lang, code, line, file }. `file` is the path in the
+// Blocks that another test checks: the browser example is bundled and run in
+// packages/vite-plugin/test/app.test.js, the artifact's fields are compared with a real one
+// in packages/compiler/test/docs.test.js.
+const ELSEWHERE = ["cli-browser", "cli-artifact"];
+
+// The code blocks of a page: { page, step, lang, code, line, file }. `file` is the path in the
 // comment on the first line of a block that is a file; a shell block has none.
-export function parsePage(markdown) {
+export function parsePage(markdown, page = "page") {
   const blocks = [];
   let step = null;
   let open = null;
@@ -43,7 +60,7 @@ export function parsePage(markdown) {
       if (line === "```") {
         const code = open.code.join("\n") + "\n";
         const file = code.match(/^(?:\/\/|<!--) (\S+\.\w+)(?: -->)?\n/)?.[1] ?? null;
-        blocks.push({ ...open, code, file });
+        blocks.push({ page, ...open, code, file });
         open = null;
       } else open.code.push(line);
       continue;
@@ -61,17 +78,19 @@ export function parsePage(markdown) {
   return blocks;
 }
 
-// Why the smoke test could miss something on this page. A block nobody runs is a block
+// Why the smoke test could miss something on these pages. A block nobody runs is a block
 // that can be wrong, so every block needs a step and every step needs a scenario.
 export function pageProblems(blocks) {
   const problems = [];
-  const used = new Set(["pack", ...Object.values(SCENARIOS).flat()]);
+  const used = new Set(["pack", ...ELSEWHERE, ...Object.values(SCENARIOS).flat()]);
   const seen = new Set(["rebuild"]);
-  for (const { step, line, lang, file } of blocks) {
-    if (!step) problems.push(`line ${line}: no "<!-- smoke: step -->" above this code block`);
-    else if (seen.has(step)) problems.push(`line ${line}: a second block called "${step}"`);
-    else if (!used.has(step)) problems.push(`line ${line}: no scenario runs "${step}"`);
-    if (lang !== "bash" && !file) problems.push(`line ${line}: the first line must name the file`);
+  for (const { page, step, line, lang, file } of blocks) {
+    const at = `${page}:${line}`;
+    if (!step) problems.push(`${at}: no "<!-- smoke: step -->" above this code block`);
+    else if (seen.has(step)) problems.push(`${at}: a second block called "${step}"`);
+    else if (!used.has(step)) problems.push(`${at}: no scenario runs "${step}"`);
+    if (lang !== "bash" && !file && !ELSEWHERE.includes(step))
+      problems.push(`${at}: the first line must name the file`);
     seen.add(step);
   }
   for (const step of used) if (!seen.has(step)) problems.push(`no block is called "${step}"`);

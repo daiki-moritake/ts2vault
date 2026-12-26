@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build, createServer } from "vite";
 import { loadVm, VaultModule } from "../../runtime/src/index.js";
+import { parsePage } from "../../../scripts/quickstart/page.mjs";
 import { CRATE_WASM, crateWasm } from "../test-support/vm.js";
 
 const run = promisify(execFile);
@@ -216,3 +217,37 @@ test(
     }
   },
 );
+
+test("the files in getting-started make a working app", { skip }, async (t) => {
+  for (const doc of ["getting-started.md", "getting-started.en.md"]) {
+    const files = parsePage(await readFile(join(packages, "../docs", doc), "utf8"))
+      .filter((block) => block.file)
+      .map((block) => [block.file, block.code]);
+    assert.deepEqual(
+      files.map(([name]) => name),
+      ["src/logic/price.ts2", "vite.config.js", "src/ts2vault.d.ts", "src/main.js"],
+      doc,
+    );
+    const dir = await project(t, { "package.json": '{"type":"module"}' });
+    await mkdir(join(dir, "src/logic"), { recursive: true });
+    for (const [name, text] of files) await writeFile(join(dir, name), text);
+
+    const server = await createServer({
+      root: dir,
+      configFile: join(dir, "vite.config.js"),
+      logLevel: "error",
+      server: { port: 0, host: "127.0.0.1" },
+    });
+    try {
+      await server.listen();
+      globalThis.location = new URL(`http://127.0.0.1:${server.httpServer.address().port}/`);
+      const printed = new Promise((done) => t.mock.method(console, "log", done));
+      await server.ssrLoadModule("/src/main.js");
+      assert.equal(await printed, 13800, doc);
+    } finally {
+      t.mock.restoreAll();
+      delete globalThis.location;
+      await server.close();
+    }
+  }
+});

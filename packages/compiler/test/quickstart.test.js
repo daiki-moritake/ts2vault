@@ -1,6 +1,7 @@
-// docs/quickstart.md and its English pair, checked without installing anything. The real
-// proof is scripts/quickstart/smoke.mjs, which runs both pages in CI; these tests make sure
-// that it runs all of them, and that its search for the hidden answer finds what it should.
+// docs/quickstart.md, docs/cli.md and their English pairs, checked without installing
+// anything. The real proof is scripts/quickstart/smoke.mjs, which runs them in CI; these
+// tests make sure that it runs all of them, and that its search for the hidden answer finds
+// what it should.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -9,26 +10,25 @@ import { compile } from "../src/index.js";
 import {
   answerOf,
   findAnswer,
+  PAGES,
   pageProblems,
   parsePage,
   SCENARIOS,
 } from "../../../scripts/quickstart/page.mjs";
 
 const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
-const pages = {
-  "docs/quickstart.md": parsePage(read("docs/quickstart.md")),
-  "docs/quickstart.en.md": parsePage(read("docs/quickstart.en.md")),
-};
-const [ja, en] = Object.values(pages);
+const blocksOf = (paths) => paths.flatMap((path) => parsePage(read(path), path));
+const languages = { ja: blocksOf(PAGES.ja), en: blocksOf(PAGES.en) };
+const { ja, en } = languages;
 
-test("quickstart: the smoke test runs every code block of both pages", () => {
-  for (const [path, blocks] of Object.entries(pages)) {
-    assert.ok(blocks.length > 20, `${path}: ${blocks.length} blocks`);
-    assert.deepEqual(pageProblems(blocks), [], path);
+test("quickstart: the smoke test runs every code block in both languages", () => {
+  for (const blocks of [ja, en]) {
+    assert.ok(blocks.length > 30, `${blocks.length} blocks`);
+    assert.deepEqual(pageProblems(blocks), []);
   }
 });
 
-test("quickstart: the two pages give the same steps, commands and logic", () => {
+test("quickstart: both languages give the same steps, commands and logic", () => {
   assert.deepEqual(
     ja.map((b) => b.step),
     en.map((b) => b.step),
@@ -36,26 +36,29 @@ test("quickstart: the two pages give the same steps, commands and logic", () => 
   // The words a user of the app reads are translated. Everything else must not differ.
   const code = (b) => b.code.replace(/\s*(?:# |\/\/ (?!src|vite)).*$/gm, "");
   for (const [i, b] of ja.entries())
-    if (!/^(quiz|game)-/.test(b.step)) assert.equal(code(b), code(en[i]), b.step);
+    if (!/^(quiz|game)-|^cli-artifact$/.test(b.step)) assert.equal(code(b), code(en[i]), b.step);
 });
 
 test("quickstart: a block that no scenario runs is reported", () => {
-  const problems = (md) => pageProblems(parsePage(md)).join("\n");
+  const cli = blocksOf(["docs/cli.en.md"]);
+  const problems = (md) => pageProblems([...parsePage(md), ...cli]).join("\n");
+  assert.equal(problems(read("docs/quickstart.en.md")), "");
   const page = read("docs/quickstart.en.md");
   assert.match(problems(page.replace("<!-- smoke: types -->\n", "")), /no "<!-- smoke: step -->"/);
   assert.match(problems(`${page}\n\`\`\`bash\nnpm i nope\n\`\`\`\n`), /above this code block/);
   assert.match(problems(page.replace("smoke: types", "smoke: tpyes")), /no scenario runs "tpyes"/);
   assert.match(problems(page.replace("// src/logic/score.ts2\n", "")), /must name the file/);
-  for (const steps of Object.values(SCENARIOS)) assert.ok(steps.includes("preview"));
+  // Every path ends where the reader sees a result.
+  for (const steps of Object.values(SCENARIOS)) assert.match(steps.at(-1), /^(preview|cli-check)$/);
 });
 
 test("quickstart: the answer is in the .ts2 file only, and not in a state slot", () => {
-  for (const [path, blocks] of Object.entries(pages)) {
+  for (const [lang, blocks] of Object.entries(languages)) {
     const answer = answerOf(blocks);
     const others = blocks
       .filter((b) => b.file && b.step !== "score")
       .map((b) => ({ name: b.step, bytes: Buffer.from(b.code) }));
-    assert.deepEqual(findAnswer(others, answer), [], path);
+    assert.deepEqual(findAnswer(others, answer), [], lang);
     const score = blocks.find((b) => b.step === "score");
     assert.deepEqual([...compile(score.code, { seed: 1 }).globalIndex.keys()], ["guess", "score"]);
     compile(blocks.find((b) => b.step === "game").code, { seed: 1 });

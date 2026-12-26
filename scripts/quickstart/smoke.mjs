@@ -1,8 +1,8 @@
 // The install smoke test: does somebody who follows docs/quickstart.md word for word get a
-// working app?
+// working app? And docs/cli.md, a working artifact?
 //
-//   npm run test:install                        both pages, every scenario
-//   npm run test:install -- en react workspace  one page, some scenarios
+//   npm run test:install                        both languages, every scenario
+//   npm run test:install -- en react workspace  one language, some scenarios
 //   npm run test:install -- --keep              keep the temporary folder
 //
 // It takes the commands and the files out of the page and runs them in an empty folder
@@ -24,10 +24,9 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { chromium } from "@playwright/test";
-import { SCENARIOS, answerOf, findAnswer, pageProblems, parsePage } from "./page.mjs";
+import { PAGES, SCENARIOS, answerOf, findAnswer, pageProblems, parsePage } from "./page.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const PAGES = { ja: "docs/quickstart.md", en: "docs/quickstart.en.md" };
 const REMOTE = "https://github.com/daiki-moritake/ts2vault.git";
 const STEP_TIMEOUT = 5 * 60_000;
 
@@ -84,14 +83,15 @@ else await rm(root, { recursive: true, force: true });
 const failures = results.filter((r) => r.status === "rejected");
 for (const { reason } of failures) console.error(`\n${reason.stack ?? reason}`);
 if (failures.length) process.exit(1);
-console.log("The quickstart works as written.");
+console.log("The documented steps work as written.");
 
 // ---------------------------------------------------------------------------
 
 async function runPage(lang) {
-  const blocks = parsePage(await readFile(join(REPO, PAGES[lang]), "utf8"));
+  const texts = await Promise.all(PAGES[lang].map((path) => readFile(join(REPO, path), "utf8")));
+  const blocks = texts.flatMap((text, i) => parsePage(text, PAGES[lang][i]));
   const problems = pageProblems(blocks);
-  if (problems.length) throw new Error(`${PAGES[lang]}:\n  ${problems.join("\n  ")}`);
+  if (problems.length) throw new Error(problems.join("\n"));
   const block = (step) => blocks.find((b) => b.step === step);
   const answer = answerOf(blocks);
   const scenarios = pick(Object.keys(SCENARIOS));
@@ -110,6 +110,10 @@ async function runPage(lang) {
         `${lang}/pack`,
       );
       shell = packed;
+    }
+    if (scenario === "cli") {
+      const other = "mkdir my-other-app && cd my-other-app && npm init --yes";
+      shell = await run(shell, { code: other }, `${label}: an app without Vite`);
     }
     await runScenario(
       label,
@@ -144,7 +148,11 @@ async function runScenario(label, shell, steps, answer) {
       shell = await run(shell, { code: "npm run build" }, name, { rust: false });
     } else {
       // Method A gets this far without Rust. Method B builds the VM here.
-      shell = await run(shell, block, name, { rust: step === "app-workspace" });
+      const rust = step === "app-workspace" || step === "cli-release";
+      const next = await run(shell, block, name, { rust });
+      if (step === "cli-check" && next.output.trim() !== "13")
+        throw new Error(`${name}: printed ${next.output}`);
+      shell = next;
     }
   }
 }
@@ -203,7 +211,7 @@ async function run(shell, { code }, name, { rust, expect = 0 } = {}) {
   if (expect !== 0) return child.output;
   const next = JSON.parse(await readFile(state, "utf8"));
   next.env.PATH = shell.env.PATH;
-  return next;
+  return { ...next, output: child.output };
 }
 
 // Starts the block's server, opens the URL it prints, and looks at the page.

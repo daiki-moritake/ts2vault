@@ -82,6 +82,7 @@ declaring the same name twice is an error even when the two are of different kin
 ```ts
 const W: i32 = 320;
 const MASK: i32 = 0xFF;
+const FP: i32 = 1 << 8;             // 1.0 in fixed point (8 fraction bits)
 const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 ```
 
@@ -147,7 +148,7 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
 ### State slots
 
 ```ts
-let answer: i32;        // scalar state (the only window the host reads/writes)
+let guess: i32;         // scalar state (the only window the host reads/writes)
 let board: i32[9];      // fixed-length 1-D array (N is a positive integer literal)
 let grid: i32[8][8];    // multi-dimensional array, laid out contiguously row-major
 ```
@@ -174,7 +175,7 @@ function dmg(atk: i32, def: i32): i32 {
 }
 
 function reset(): void {      // void side-effect function
-  answer = 0;
+  guess = 0;
 }
 ```
 
@@ -478,10 +479,10 @@ Anything outside the subset throws a `CompileError` whose message carries the **
 and a **caret excerpt** of the offending line:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 13:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+13 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 `CompileError` has `.line` / `.column` / `.reason` / `.frame`.
@@ -489,18 +490,19 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 ## Full example (scoring logic)
 
 ```ts
-let answer: i32;    // state slots (set/get from outside)
-let guess: i32;
-let score: i32;
-let attempts: i32;
+const ANSWER: i32 = 3776; // the answer; in a state slot, the app could read it
 
-function grade(a: i32, g: i32): i32 {
+let guess: i32;    // input
+let score: i32;    // output
+let attempts: i32; // output
+
+function grade(g: i32): i32 {
   // full marks on an exact match; lose points the farther off (floored at 0)
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
   attempts++;
 }
 ```

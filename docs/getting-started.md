@@ -2,175 +2,152 @@
 
 English: **[getting-started.en.md](getting-started.en.md)**
 
-守りたいロジックを `.ts2` で書き、`@ts2vault/vite` で暗号化バイトコード＋VM wasm
-として配線し、フレームワークにつなぐまでの最短手順です。言語の全仕様は
-[language.md](language.md)、鍵管理と脅威モデルは [security.md](security.md) を参照してください。
+`.ts2` の書き方、ビルドエラーの読み方、プラグインの設定、ランタイムの使い方、VM が止まったときの
+回復方法を、小さな例で順に説明します。
 
-## インストール
-
-npm workspace です。**ルートで一度 `npm install`** すれば全パッケージが連携します。
-
-```bash
-npm install                  # 依存を一括インストール（このリポジトリ内）
-```
-
-> **自分のアプリに追加する場合:** パッケージは npm 未公開（`private: true`）のため、
-> 公開されるまで `npm i -D @ts2vault/vite` は使えません。現状は tarball か
-> npm workspace で導入します（3 手段は
-> [quickstart.md](quickstart.md#1-インストール)）。公開後は
-> `npm i -D @ts2vault/vite` だけで入ります。
-
-VM の wasm は `@ts2vault/vite` に同梱されて配布されるため、Rust のビルドなしに
-導入できます（`wasm: "obfuscated"` を使うときだけ別途 crate/Docker ビルドが要ります）。
+**自分のアプリに入れて動かすまでの手順は [quickstart.md](quickstart.md) にあります。** パッケージは
+まだ npm にないので、インストール方法もそちらを見てください（Rust が必要な場面も、そこの表に
+まとめています）。
 
 ## 最小の例
 
-守りたい計算コアだけを `.ts2` に書きます。モジュール直下の `let x: i32;` が
-**状態スロット**（外から `set`/`get` できる記憶領域）、`export function tick()` が
-**1 ステップの実行単位**です。
+守りたい計算だけを `.ts2` に書きます。モジュール直下の `let x: i32;` が**状態スロット**（外から
+`set` / `get` できる値）、`tick()` が**1 回ぶんの実行**です。次の例は、値引きが始まる金額と
+値引き率を隠した料金計算です。
 
 ```ts
-// license.ts2 — ライセンスキー検証ロジック（中身をクライアントに晒さない）
-let key: i32;      // 状態スロット（入力）
-let today: i32;    // 現在日（整数エポック等）
-let valid: i32;    // 状態スロット（出力）
+// src/logic/price.ts2
+const THRESHOLD: i32 = 12000; // 値引きが始まる金額（円）
+const PERCENT_OFF: i32 = 8;
 
-function checksum(k: i32): i32 {
-  return ((k ^ (k >>> 16)) * 2654435761) & 0x7fffffff;
-}
+let subtotal: i32; // 入力: 小計（円）
+let total: i32; // 出力: 値引き後の金額
 
 export function tick(): void {
-  let expiry: i32 = (key >>> 8) & 0xffff;        // キーに埋めた有効期限
-  valid = (checksum(key) === 0 && today <= expiry) ? 1 : 0;
+  total = subtotal;
+  if (subtotal >= THRESHOLD) total -= (subtotal * PERCENT_OFF) / 100;
 }
 ```
 
-ビルド時に TypeScript Compiler API が AST を検証し、サブセット外（浮動小数・
-文字列・未宣言変数など）は**ビルドエラー**になります。エラーは**行・列**と
-該当行の**キャレット付き抜粋**で位置を示します。
+- **隠したい値は `const` に書きます。** 状態スロットの値は、アプリの JS から読み書きできるので
+  秘密にはなりません。
+- **値は 32 ビット整数（`i32`）だけです。** 小数・文字列・オブジェクトはありません。金額は円や
+  セントなどの最小単位で、割合は上のように `/ 100` で扱います（割り算の端数は切り捨て）。
+- **隠せるのは式と定数で、計算結果は隠せません。** 金額をいくつも入れて結果を比べれば、値引きの
+  始まる金額は推測できます。請求額の確定はサーバーで行ってください。
+
+使える構文は [language.md](language.md)、向いている用途は [concepts.md](concepts.md) にあります。
+エディタで補完するには、[language.md の設定](language.md#エディタ補完のセットアップ)が必要です。
+
+## ビルドエラー
+
+サブセットにないものを書くと、ビルドが止まり、位置を**行・桁**と `^` で示します。たとえば、上の
+値引きを `subtotal * 0.08` と書くと、次のようになります。
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 10:50)
 
-4 |   valid = score(key, 0.5);
-                         ^
+10 |   if (subtotal >= THRESHOLD) total -= subtotal * 0.08;
+                                                      ^
 ```
 
-`.ts2` は本物の TypeScript サブセットなので、エディタ補完も効きます。プロジェクトの
-`tsconfig`/`jsconfig` から同梱設定を継承してください。
+Vite の開発サーバでは同じ内容がブラウザに重ねて表示され、クリックするとファイルの該当箇所が
+開きます。`.ts2` を保存すると、自動で再コンパイルされます。
 
-```jsonc
-{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
-```
+## Vite プラグインの設定
 
-> i32 整数のみ（浮動小数・文字列・オブジェクトなし）です。金額などは最小単位や
-> 固定小数点で扱います。制約の詳細は [concepts.md](concepts.md)、許容構文の
-> source of truth は [language.md](language.md) を参照してください。
-
-## Vite プラグインの配線
-
-`vite.config` にプラグインを足すと、`import logic from "./license.ts2?vault"` の
-**戻り 1 つ**に、暗号化バイトコード・ビルド seed・状態スロット名マップ・そして
-**VM wasm のフェッチ**まで含まれます。アプリ側で `fetch(wasmUrl)` したり seed を
-手渡ししたりする配線は不要で、**平文の `.ts2` はブラウザに一切届きません**。
+`vite.config.js` にプラグインを足すと、`import logic from "./logic/price.ts2?vault"` が使えます。
+`logic` には、暗号化されたバイトコード・復号に使う seed・スロット名の表・VM wasm の場所が入って
+いて、ランタイムにはこれをそのまま渡します。`.ts2` のソースコードはブラウザに届きません。
 
 ```js
 // vite.config.js
+import { defineConfig } from "vite";
 import ts2vault from "@ts2vault/vite";
-export default {
+
+export default defineConfig({
   plugins: [
     ts2vault({
-      wasm: "plain",      // "plain" | "obfuscated" | wasm へのパス文字列
-      rotateSeed: true,   // ビルドごとに全 seed を乱択し台帳(JSON)を出力
+      // 本番用。鍵を渡したときだけ、その鍵でビルドした VM を使う
+      wasmPath: process.env.TS2VAULT_KEY_B && "vendor/ts2vault_vm.wasm",
     }),
   ],
-};
+});
 ```
 
-主なオプション:
+**本番ビルド（`vite build`）には、自分だけの鍵が必要です。** 環境変数 `TS2VAULT_KEY_B` に鍵を
+設定し、同じ鍵でビルドした VM を `wasmPath` で指定します。鍵が公開の既定値のままだとビルドは
+失敗します。手順は [quickstart.md の 5](quickstart.md#5-本番用にビルドする) にあります。
 
-| オプション | 役割 |
-| --- | --- |
-| `wasm` | 配信する VM。`"plain"`（同梱）／`"obfuscated"`（難読化ビルド成果物）／パス文字列 |
-| `wasmPath` | wasm の明示パス |
-| `rotateSeed` | ビルドごとに全 seed をローテーション |
-| `manifest` | seed 台帳（JSON）の出力先 |
-| `flatten` | `false` で直線バイトコード（デバッグ用。既定は平坦化有効） |
-| `keyB` | 分割鍵の秘密（→ [security.md](security.md)） |
-| `nonce` | セッション／ビルド単位の鍵ローテーション（既定 `0`＝無効。→ [security.md](security.md)） |
+オプションはすべて省略できます。
 
-`.ts2` を保存すると HMR で再コンパイルされます。コンパイルエラーは Vite/Rollup の
-構造化エラー（`file:line:column` ＋コードフレーム）として surface され、エラー
-オーバーレイのリンクから該当箇所へ直接ジャンプできます。
+| オプション | 既定 | 意味 |
+| --- | --- | --- |
+| `wasmPath` | — | 使う VM wasm のファイル（プロジェクトのルートからの相対パス） |
+| `keyB` | 環境変数 `TS2VAULT_KEY_B`、なければ公開の既定値 | VM に埋め込んだ鍵。環境変数で渡すほうが安全です（設定ファイルはコミットされるため） |
+| `allowDefaultKeyB` | `false` | `true` なら、公開の既定鍵のままでも本番ビルドを許す。デモや CI 用 |
+| `nonce` | 環境変数 `TS2VAULT_NONCE`、なければ `0` | 鍵をリリースごとに変えるための値（→ [security.md](security.md)） |
+| `rotateSeed` | `false` | `true` なら、ビルドで使った seed を台帳に記録し、同じバイト列を後から再現できるようにする。seed は `false` でも毎回ランダム |
+| `manifest` | `ts2vault-build-manifest.json` | 台帳の出力先。公開フォルダには置かないこと |
+| `report` | `false` | `true` なら、適用した難読化の集計（保護レポート）を出力する |
+| `reportFile` | `ts2vault-protection-report.json` | 保護レポートの出力先 |
+| `flatten` | `true` | `false` なら制御フローの平坦化をやめる（デバッグ用。保護は弱くなる） |
+| `wasm` | `"plain"` | `"obfuscated"` で、難読化ビルドした VM を使う（Docker が必要。→ [tools/README.md](../tools/README.md)） |
 
-## フレームワーク連携
+TypeScript のアプリでは、`?vault` の import に型が付くように、次のファイルを 1 つ置いてください。
 
-### まず知っておくこと: ランタイムコアは非依存
+```ts
+// src/ts2vault.d.ts
+/// <reference types="@ts2vault/vite/client" />
+```
 
-React や canvas は**連携パスの一つ**にすぎません。ランタイムの中核は
-`VaultModule`（`@ts2vault/runtime` の `loadVm` が返す）で、これ自体は
-**フレームワーク非依存**です。`tick()` で 1 ステップ進め、`get(name)`/`set(name, v)`
-（または `getSlot(i)`/`setSlot(i, v)`）で状態スロットを読み書きするだけなので、
-React も canvas も使わない純粋な計算用途でそのまま利用できます。
+## ランタイムを使う
+
+React・Vue・Svelte には専用のバインディングがあります。使い方と、そのまま動くコードは
+[quickstart.md](quickstart.md#4-react-に組み込む) にあります。フレームワークを使わないときや、
+Web Worker・テストで動かすときは、`VaultController` を直接使います。
 
 ```js
-import { loadVm } from "@ts2vault/runtime";
-import logic from "./license.ts2?vault";
+// src/main.js
+import { loadVm, VaultController } from "@ts2vault/runtime";
+import logic from "./logic/price.ts2?vault";
 
-const vm = await loadVm(logic);
-vm.set("key", userKey);
-vm.set("today", epochDay);
-vm.tick();
-const ok = vm.get("valid");   // 計算結果だけを読み出す
+async function totalOf(subtotal) {
+  const vm = await loadVm(logic.wasm);
+  const price = new VaultController(vm, logic);
+
+  price.set("subtotal", subtotal); // スロットに書き込む
+  const result = price.tick(); // 1 回実行する。"ok" か、trap の名前が返る
+  if (result !== "ok") throw new Error(`VM trap: ${result}`);
+  return price.get("total"); // スロットを読み取る
+}
+
+totalOf(15000).then((total) => console.log(total)); // 13800
 ```
 
-### React: DOM に状態を表示する
+- `loadVm()` が返すのは、空の VM です。モジュールは `VaultController` が載せます。
+- **1 つの VM に載るモジュールは 1 つだけ**なので、`loadVm()` は `.ts2` モジュール 1 つにつき
+  1 回呼びます。同じ wasm のダウンロードは 1 回で済みます。
+- 何度も計算するときは、`VaultController` を 1 つ作って使い回してください。
 
-`useVault(logic, { initial })` は `{ state, tick, set }` を返します（ほかに
-`ready`・`error`・`trap`・`recover`・`getStats` も返ります）。`state.<スロット名>`
-を表示し、`tick()` で 1 ステップ進めます。
+## VM が止まったら（trap）
 
-```jsx
-import { useVault } from "@ts2vault/runtime/react";
-import logic from "./license.ts2?vault";
+ゼロ除算、終わらないループ、配列の範囲外アクセスなどが起きると、VM は安全に停止します。これを
+**trap** と呼びます。`tick()` が `"ok"` の代わりに `"div-by-zero"` や `"step-limit"` といった名前を
+返し、それ以降は進みません。アプリの JS が巻き込まれて落ちることはありません。
 
-const { state, tick, set } = useVault(logic, { initial: { key: 0, today: 0 } });
-// set("key", input) で入力、tick() で検証、state.valid を表示
-```
+- **回復する**: `recover(initial?)` で、同じモジュールの新しい VM に入れ替わり、スロットは
+  `initial` の値（省略時は最初に渡した `initial`）に戻ります。canvas の描画ループも再開します。
+- **見せる**: React / Vue / Svelte では、`trap` に名前が入ります。「最初から」ボタンを出す例が
+  [quickstart.md の 4-b](quickstart.md#4-b-usevaultcanvas--canvas-に描く) にあります。
+- **記録する**: `onTrap(info)` に、名前・説明・起きた `.ts2` の行と桁・`recoverable` が渡されます。
+  `recoverable` が `false` なら、モジュールが壊れているか VM と合っていないので、`recover()`
+  しても直りません。
+- **数える**: `getStats()` が `{ ticks, traps, lastTrap, fps }` を返します。呼んでも再描画は
+  起きません。
 
-### React: canvas に描画する
+## 次に読むもの
 
-`useVaultCanvas(logic, { width, height, initial, backend })` は
-`{ canvasRef, set, trap, recover }` を返します（ほかに `ready`・`error`・
-`backendName`・`getStats`）。`<canvas ref={canvasRef} />` をマウントすると、
-`requestAnimationFrame` ループが毎フレーム `tick()` して VM が emit した描画
-コマンドを描きます。`backend` は `"auto"`（既定）｜`"webgpu"`｜`"webgl"`｜`"2d"`。
-
-```jsx
-import { useVaultCanvas } from "@ts2vault/runtime/react";
-import logic from "./demo.ts2?vault";
-
-const { canvasRef, set, trap, recover } = useVaultCanvas(logic, {
-  width: 320, height: 180, initial: { lives: 3 },
-});
-// <canvas ref={canvasRef} onClick={() => set("serve", 1)} />
-// {trap && <Overlay onRestart={() => recover({ lives: 3 })}>VM trap: {trap}</Overlay>}
-```
-
-### trap からの回復と観測性
-
-VM が trap（`step-limit`・`div-by-zero` など）すると、両フックは `trap` に
-その名前をセットし、それ以上ティックを進めません（canvas 版は rAF ループを停止）。
-`recover(initial?)` が同じモジュールから新しい VM を作り直し、状態を再シードして
-trap を解除・ループを再開します。
-
-- `classifyTrap(name)`（`@ts2vault/runtime`）で trap 名を
-  `{ name, code, kind, recoverable, message }` に分類できます。`recoverable` は
-  `recover()` で復帰が見込めるか（論理 trap は `true`、モジュール破損・非互換は
-  `false`）を示します。
-- `onTrap(info)` コールバックで trap を観測できます。
-- `getStats()` は再レンダーを起こさない pull 型で `{ ticks, traps, lastTrap, fps }`
-  を返します。
-
-canvas・React 連携や描画バックエンドの詳細は実装デモ（`examples/demo-react`）を、
-鍵（`keyB`／`nonce`）のローテーション運用は [security.md](security.md) を参照してください。
+- [security.md](security.md) — 何を守り、何を守らないか。鍵の扱い
+- [cli.md](cli.md) — Vite を使わないビルド（Next.js、webpack など）
+- [examples/recipes/](../examples/recipes/) — そのまま使える例

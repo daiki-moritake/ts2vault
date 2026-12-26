@@ -76,6 +76,20 @@ runtime-only).
 | M46 | i32 / fixed-point helpers `avg`/`tofp`/`fromfp`/`lerp` (expression macros over existing IR — e.g. an overflow-safe midpoint. No new VM op) |
 | M47 | Integer square root `isqrt(x)`: `floor(sqrt(x))`, `0` for `x < 0` (branch-free, total over the whole domain, never traps). The bit-by-bit method has no finite expression-tree form (exponential blow-up), so it earns a dedicated opcode. → bytecode **v9** |
 | M48–M50 | In-browser playground polish: fix the stale version display + add fixed-point/`isqrt` examples (M48), shareable links that gzip the source into the URL fragment (M49), static auto-deploy to GitHub Pages (no backend, M50) |
+| M51–M52 | Bring the docs and the README in line with the code (the description of `FUSE`, v9, M45–M50) |
+| M53 | **De-obfuscation cost metric** `npm run deobf-cost`: puts a number on how much the obfuscation adds and fails CI when it drops ([design note](design/deobf-cost-metric.en.md)) |
+| M54 | **Protection report** `npm run protection-report`: counts the obfuscation applied to each module; `report: true` in the plugin. The emitted bytes do not change |
+| M55 | **Equivalence certificate** `npm run certify`: checks that obfuscation did not change the logic, by comparison with an independent reference interpreter (testing) and by SMT proofs of arithmetic kernels ([design note](design/equivalence-cert.en.md)) |
+| M56–M62 | Finishing the measurement trilogy: at the centre of the README (M56, M61), a Protection tab in the playground (M57), one command each (M58), a comparison with other tools (M59), a certificate for the grading recipe (M60), a self-check that a VM broken on purpose is caught (M62) |
+| M63–M64 | Playground: published from a GitHub-hosted runner (M63), Japanese and English UI (M64) |
+| M65 | **CLI** `ts2vault compile`: compiles `.ts2` to a JSON artifact, for use without Vite ([cli.en.md](cli.en.md)) |
+| M66 | Two more recipes: `pricing-rules` and `ab-bucketing`, which makes seven |
+| M67–M69 | A more careful README (M67), CI that also runs for fork PRs (M68), the CI guide [ci.en.md](ci.en.md) (M69) |
+| M70 | A workflow that packs the release tarballs, and [releasing.en.md](releasing.en.md). It does not publish to npm |
+| M71 | All of CI on GitHub-hosted runners: 2,000 fuzzing seeds per run, and a weekly check of the obfuscated VM |
+| M72 | A more robust runtime and plugin: the compiled VM is reused, React StrictMode and SSR work, the build checks that the shipped VM can open the module, and `?vault` imports have types (`@ts2vault/vite/client`) |
+| M73 | A more robust compiler and VM: arguments of built-ins are evaluated once and in order, programs beyond the VM's limits are refused at build time, a reworked tamper check, and a reason when loading fails |
+| M75 | Installing and getting started: CI runs the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md) on every change, the CLI's artifact no longer holds the obfuscation seeds, a working editor setup, a licence and a README in every package, and a check that a tag matches the package versions |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 
@@ -86,5 +100,5 @@ Non-milestone-numbered tracks toward a public release:
 | Code quality | lint CI (JS: Prettier + ESLint; Rust: fmt + clippy `-D warnings`), repo-wide Prettier formatting, safe React/VM cleanups |
 | Docs | all docs rewritten for general (non-game) use in English + Japanese, per-stack quickstart, an "AI-era VM protection" repositioning |
 | Bindings | official Vue / Svelte bindings alongside React (one shared core), real-browser E2E for every demo |
-| Examples | non-game recipes (license-check, quiz-grading, rate-limit, fixed-point) |
+| Examples | seven non-game recipes (license-check, quiz-grading, rate-limit, fixed-point, secret-code, pricing-rules, ab-bucketing) |
 | Release | CHANGELOG (Keep a Changelog), packages at 0.1.0, bytecode VERSION vs npm version made explicit |
