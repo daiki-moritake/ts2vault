@@ -71,6 +71,7 @@ export function useVault(logic, extra) {
     seed,
     globalIndex,
     srcMap,
+    file,
     initial,
     nonce = 0,
     onTrap,
@@ -106,7 +107,7 @@ export function useVault(logic, extra) {
         if (!alive) return;
         const ctl = new VaultController(
           vm,
-          { module, seed, globalIndex, nonce, srcMap, initial: initialRef.current },
+          { module, seed, globalIndex, nonce, srcMap, file, initial: initialRef.current },
           {
             onTrap: (info) => cbRef.current.onTrap?.(info),
             onError: (e) => fail(e),
@@ -128,7 +129,7 @@ export function useVault(logic, extra) {
     // decrypt+load), and `globalIndex` (the name->slot map). The plugin emits
     // all four from one virtual module, so in practice they co-vary with
     // `module`; listing them makes that correct even for a hand-built legacy
-    // options object that mutates one without the others. `wasm` and `srcMap`
+    // options object that mutates one without the others. `wasm`, `srcMap` and `file`
     // are intentionally omitted: they travel with `module`, and a caller that
     // writes `wasm: () => url` inline must not reload on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -220,6 +221,7 @@ export function useVaultCanvas(logic, extra) {
     seed,
     globalIndex,
     srcMap,
+    file,
     width,
     height,
     initial,
@@ -245,7 +247,7 @@ export function useVaultCanvas(logic, extra) {
   useEffect(() => {
     setView(NO_VIEW);
     const driver = createCanvasDriver(
-      { wasm, module, seed, globalIndex, nonce, srcMap, backend, ...nowRef.current },
+      { wasm, module, seed, globalIndex, nonce, srcMap, file, backend, ...nowRef.current },
       {
         change: (v) => {
           modRef.current = driver.module;
@@ -265,7 +267,7 @@ export function useVaultCanvas(logic, extra) {
     // Rebuild the VM when any input that changes the decrypted module
     // (`module`/`seed`/`nonce`) or its slot map (`globalIndex`) changes, and
     // nothing else: size and `loop` are applied in place by the effects below,
-    // `initial` is recover()'s job, and `wasm`/`srcMap` travel with `module`.
+    // `initial` is recover()'s job, and `wasm`/`srcMap`/`file` travel with `module`.
     // `backend` is handled with the canvas, because it needs a new one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [module, seed, nonce, globalIndex]);

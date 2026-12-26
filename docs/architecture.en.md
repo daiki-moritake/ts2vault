@@ -186,7 +186,8 @@ with and without it. When a tick traps, the VM exports the offset of the faultin
 The Vite plugin emits the table as the `srcMap` export of a `?vault` module:
 
 - **In dev** each entry also carries the text of its source line, and the bindings print the line with
-  a caret to `console.error`.
+  a caret to `console.error`. The module also exports `file`, the path of the `.ts2` from the project
+  root, which the bindings put into `frame`.
 - **In a production build** the table is empty, because it tells code that came from the source apart
   from decoys and filler ([security.en.md](security.en.md) §7). A trap then has its name and `pc` but
   no line, and `frame` is one line with the name. `ts2vault({ srcMap: true })` puts the positions in,

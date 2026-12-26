@@ -82,7 +82,7 @@ test("Vitest is told not to keep what depends on the key", async () => {
     const plugin = ts2vault({ allowDefaultKeyB: true });
     plugin.configureVitest({ [name]: (fn) => (keyOf = fn) });
     assert.equal(keyOf({ id: VAULT }), false, name);
-    assert.equal(keyOf({ id: plugin.resolveId("virtual:ts2vault/vm") }), false, name);
+    assert.equal(keyOf({ id: await plugin.resolveId("virtual:ts2vault/vm") }), false, name);
     assert.equal(keyOf({ id: "/app/src/main.js" }), undefined, name);
   }
   ts2vault({ allowDefaultKeyB: true }).configureVitest({}); // a Vitest without a cache

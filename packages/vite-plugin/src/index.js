@@ -39,7 +39,7 @@
 //               build leaves it empty unless this is true.
 
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve, isAbsolute, basename, posix } from "node:path";
+import { resolve, isAbsolute, basename, posix, relative } from "node:path";
 import { compile, parseU32, DEFAULT_KEY_B } from "./compiler.js";
 import { selectVm, opens } from "./vm.js";
 
@@ -212,6 +212,8 @@ export default function ts2vault(opts = {}) {
   let notice = (msg) => console.warn(msg);
   /** the checked VM wasm this build ships, as a promise (chosen once) */
   let vmP = null;
+  /** id of a .ts2 imported without ?vault -> the path as written, and the importing file */
+  const bareImports = new Map();
   const getVm = () => {
     vmP ??= selectVm(
       { wasm, wasmPath, root },
@@ -227,6 +229,21 @@ export default function ts2vault(opts = {}) {
     );
     vmP.catch(() => {}); // reported by whoever awaits it
     return vmP;
+  };
+
+  /** A path as developers know it: from the project root, with "/". */
+  const fromRoot = (file) => relative(root, file).replaceAll("\\", "/");
+  const explainBareImport = (file) => {
+    const { source, importer } = bareImports.get(file) ?? {};
+    let path = source;
+    // An alias has already been replaced by a full path here, which nobody would write.
+    // Vite also takes a path from the project root.
+    if (!source || isAbsolute(source)) path = `/${fromRoot(file)}`;
+    const where = importer ? ` in ${fromRoot(importer)}` : "";
+    return (
+      `[ts2vault] ${basename(file)} is imported without "?vault"${where}, so it is not compiled.\n` +
+      `  Write the import like this:\n\n    import logic from "${path}?vault";\n`
+    );
   };
 
   // Several workers can finish at the same moment, so the instances write in turn.
@@ -304,8 +321,16 @@ export default function ts2vault(opts = {}) {
       }
     },
 
-    resolveId(source) {
-      return source === DEV_VM ? DEV_VM_ID : null;
+    async resolveId(source, from) {
+      if (source === DEV_VM) return DEV_VM_ID;
+      if (!from || !source.endsWith(".ts2")) return null;
+      // Not for us, but load() can only show the right import if it knows this one.
+      const found = await this.resolve(source, from, { skipSelf: true });
+      // In dev Vite asks again, by the full path. It then says index.html for want of
+      // an importer.
+      const known = resolve(from) !== resolve(root, "index.html");
+      if (found && known) bareImports.set(found.id, { source, importer: from.split("?")[0] });
+      return found;
     },
 
     async load(id) {
@@ -315,7 +340,13 @@ export default function ts2vault(opts = {}) {
         return `const _b64 = "${b64}";\nexport default ${decoded("_b64")};\n`;
       }
       const file = vaultTarget(id);
-      if (!file) return null;
+      if (!file) {
+        // It would go on to a JavaScript parser, which stops at the first type with a
+        // message that does not say what is wrong. (An import with another query, such
+        // as ?raw, is meant for somebody else.)
+        if (id.endsWith(".ts2")) this.error({ message: explainBareImport(id), id });
+        return null;
+      }
       // Rollup only knows the id with its query, which is not a file on disk, so
       // `vite build --watch` would not notice an edit.
       this.addWatchFile?.(file);
@@ -426,8 +457,11 @@ export default function ts2vault(opts = {}) {
 
       const b64 = Buffer.from(module).toString("base64");
       const indexEntries = [...globalIndex.entries()];
+      const forDev = `import _vm from "${DEV_VM}";
+// Which .ts2 this is, for messages. Never in a production build.
+export const file = ${JSON.stringify(fromRoot(file))};`;
 
-      return `${isBuild ? "" : `import _vm from "${DEV_VM}";`}
+      return `${isBuild ? "" : forDev}
 const _b64 = "${b64}";
 const _bin = ${decoded("_b64")};
 export const module = _bin;
@@ -445,7 +479,7 @@ export const srcMap = ${JSON.stringify(outSrcMap)};
 // safe on a server, and it can be loaded again for every mount. Passing the whole
 // logic object to useVault/useVaultCanvas wires this automatically.
 export const wasm = () => ${wasmRef};
-export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
+export default { module, seed, nonce, globals, globalIndex, srcMap, wasm${isBuild ? "" : ", file"} };
 `;
     },
 

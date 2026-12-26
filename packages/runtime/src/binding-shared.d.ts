@@ -43,6 +43,11 @@ export interface VaultLogic {
    */
   srcMap?: ReadonlyArray<SrcMapEntry>;
   /**
+   * Path of the `.ts2` source, for messages such as {@link TrapEvent.frame}. The
+   * plugin adds it in development only.
+   */
+  file?: string;
+  /**
    * The VM wasm, in any form {@link loadVm} accepts. The plugin emits a function
    * returning its URL (in development, its bytes), so nothing is fetched until a
    * component mounts and the import is safe on a server.
@@ -103,7 +108,7 @@ export function readState(
   m: VaultModule,
   globalIndex?: Map<string, number>
 ): VaultState;
-export function enrichTrap(info: TrapClassification, m: VaultModule): TrapEvent;
+export function enrichTrap(info: TrapClassification, m: VaultModule, file?: string): TrapEvent;
 
 /** Callbacks a {@link VaultController} forwards. */
 export interface VaultControllerCallbacks {

@@ -36,10 +36,13 @@ export function readState(m, globalIndex) {
 //
 // By default it resolves no position either. `frame` is there all the same, with
 // just the trap's name, so that an app which prints it needs no second case.
-export function enrichTrap(info, m) {
+//
+// `file` is the path of the .ts2 source, which the plugin adds in dev, so that an app
+// with several modules shows which one trapped.
+export function enrichTrap(info, m, file) {
   const pos = m && m.lastTrapPos;
   const pc = m ? m.lastTrapPc : -1;
-  const frame = formatTrapFrame(info.name, pos);
+  const frame = formatTrapFrame(info.name, pos, { file });
   if (!pos) return { ...info, pc, frame };
   if (typeof pos.text === "string" && typeof console !== "undefined" && console.error) {
     console.error(frame);
@@ -77,6 +80,7 @@ export class VaultController {
   #globalIndex;
   #nonce;
   #srcMap;
+  #file;
   #m = null;
   #initial;
   #onTrap;
@@ -85,13 +89,15 @@ export class VaultController {
   stats = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
   trap = null;
 
-  constructor(vm, { module, seed, globalIndex, nonce = 0, srcMap = null, initial } = {}, cbs = {}) {
+  constructor(vm, logic = {}, cbs = {}) {
+    const { module, seed, globalIndex, nonce = 0, srcMap = null, file, initial } = logic;
     this.#vm = vm;
     this.#module = module;
     this.#seed = seed;
     this.#globalIndex = globalIndex;
     this.#nonce = nonce;
     this.#srcMap = srcMap;
+    this.#file = file;
     this.#initial = initial;
     this.#onTrap = cbs.onTrap;
     this.#onError = cbs.onError;
@@ -161,7 +167,7 @@ export class VaultController {
       this.stats.ticks++;
     } else {
       this.stats.traps++;
-      this.stats.lastTrap = enrichTrap(classifyTrap(r), m);
+      this.stats.lastTrap = enrichTrap(classifyTrap(r), m, this.#file);
       this.trap = r;
       this.#onTrap?.(this.stats.lastTrap);
     }

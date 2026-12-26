@@ -36,6 +36,8 @@ declare module "*.ts2?vault" {
    * the plugin was given `{ srcMap: true }`.
    */
   export const srcMap: SourcePosition[];
+  /** Path of the `.ts2` file from the project root. Development only. */
+  export const file: string | undefined;
   /**
    * Returns the URL of the VM wasm, or in development its bytes. Pass the function
    * itself to `loadVm()`, which takes both.
@@ -50,6 +52,7 @@ declare module "*.ts2?vault" {
     globals: string[];
     globalIndex: Map<string, number>;
     srcMap: SourcePosition[];
+    file?: string;
     wasm: () => string | Uint8Array;
   };
   export default logic;
