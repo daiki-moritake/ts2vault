@@ -9,11 +9,16 @@
 //     locals shadowing globals / consts / outer locals, params shadowing
 //     globals;
 //   - user functions (M18): params, locals, early `return` from inside loops
-//     and switches, void functions with side effects, calls in a DAG plus one
-//     bounded recursive function — each function is flattened on its own;
-//   - switch: empty-case fall-through, brace-wrapped case bodies with their own
-//     declarations, `continue` ending a case, a `break` from inside an `if`;
-//   - nested and labeled loops, for-of over 1-D/2-D/3-D arrays.
+//     and switches, void functions with side effects, calls in a DAG plus
+//     bounded recursion, direct and mutual — each function is flattened on its own;
+//   - calls anywhere inside the operands of the built-ins that read an operand
+//     more than once (abs, sign, clamp, avg, lerp), directly or hidden in
+//     another built-in, and long `?:` chains and hashes, whose code must grow
+//     with their length and not faster;
+//   - switch: any statement in a clause, switches directly inside a clause,
+//     `default` in any position with or without a way out, repeated labels,
+//     clauses that leave through every branch of an `if` or a nested switch;
+//   - nested and labeled loops, for-of over 1-D/2-D/3-D arrays and const arrays.
 //
 // The generator tracks scope like TS does so every program is valid TS: a name
 // is only read where it is visible and not in its temporal dead zone, and only
@@ -82,6 +87,9 @@ export function generate(seed) {
     { name: "cube", dims: [2, 2, 3] },
   ];
 
+  // Literals for hash(): ASCII, Latin-1, Japanese, a surrogate pair, a NUL.
+  const HASH_LITERALS = ["", "W", "OPEN", "caf\u00e9", "合言葉", "鍵🔑", "a\0b"];
+
   // Names a block may (re)declare at its top: reused across siblings, and
   // shadowing globals (`a`, `b`) and a const (`KW`) as well as outer locals.
   const BLOCK_POOL = ["p", "q", "r", "a", "b", "KW"];
@@ -92,10 +100,12 @@ export function generate(seed) {
   const PARAM_POOL = ["x", "y", "a", "c"];
 
   // --- scope model ------------------------------------------------------------
-  // env = { vars: [{ name, ro }] innermost last, tdz: Set, fn, loopDepth }
+  // env = { vars: [{ name, ro }] innermost last, tdz: Set, fn, loopDepth,
+  //         labels, inSwitch, risky }
   //   ro  — not assignable here (a `const` local, a loop variable)
   //   tdz — names declared later in the current block: must not be referenced
   //   fn  — the enclosing user function's info, or null in tick()
+  //   inSwitch — a plain `break` here ends a switch, not a loop
   const binding = (env, name) => {
     for (let i = env.vars.length - 1; i >= 0; i--)
       if (env.vars[i].name === name) return env.vars[i];
@@ -124,14 +134,18 @@ export function generate(seed) {
 
   // --- functions ----------------------------------------------------------------
   // Fixed helpers plus 1..3 generated ones. Generated function k may call only
-  // functions declared before it (a DAG), so calls always terminate; `rec` is
-  // the single recursive function and is depth-bounded by its own guard.
+  // functions declared before it (a DAG), so calls always terminate; `rec` and
+  // the pair `ping`/`pong` recurse, depth-bounded by their own guards.
   const fixedFns = [
     `function f(x: i32): i32 { return (x & 1023) - 512; }`,
     `function g(x: i32, y: i32): i32 { return x - y; }`,
     `function noop(x: i32): void { out = out ^ x; }`,
     `function rec(n: i32, acc: i32): i32 { if (n <= 0 || n > 8) { return acc; } return rec(n - 1, (acc * 3 + n) & 0xFFFF); }`,
+    // Two that call each other, the first of them a function declared below it.
+    `function ping(n: i32, acc: i32): i32 { return n <= 0 || n > 8 ? acc : pong(n - 1, acc ^ n) - 1; }`,
+    `function pong(n: i32, acc: i32): i32 { if (n > 0) { return ping(n - 1, acc * 5); } return acc + 1; }`,
   ];
+  const RECURSIVE = ["rec", "ping"];
   const userFns = []; // { name, params: string[], isVoid }
 
   const callableI32 = (env) =>
@@ -158,9 +172,9 @@ export function generate(seed) {
     return pick(names);
   };
 
-  // A subscript for a dimension of size `dim`. `noCall` keeps it call-free;
-  // `nested` (a subscript inside a subscript) keeps it from nesting further.
-  const subscript = (dim, env, noCall = false, nested = false) => {
+  // A subscript for a dimension of size `dim`. `nested` (a subscript inside a
+  // subscript) keeps it from nesting further.
+  const subscript = (dim, env, nested = false) => {
     const mask = dim >= 4 ? 3 : 1;
     const r = rand();
     if (r < 0.45) return String((rand() * dim) | 0); // in-range constant
@@ -168,20 +182,19 @@ export function generate(seed) {
     if (r < 0.84 || nested) return `(${pick(runtimeNames(env))} & ${mask})`;
     // A masked subscript that calls, divides or reads another element: its
     // side effects and traps must happen in TS order, exactly once (M16, M17).
-    if (r < 0.94) return `(${riskySubscript(env, noCall)} & ${mask})`;
+    if (r < 0.94) return `(${riskySubscript(env)} & ${mask})`;
     // A raw runtime value: may be out of range, and both engines must trap
     // alike. Safe programs never emit it: they must survive every tick (M20).
     if (!env.risky) return `(${pick(runtimeNames(env))} & ${mask})`;
     return pick(runtimeNames(env));
   };
 
-  const riskySubscript = (env, noCall) => {
+  const riskySubscript = (env) => {
     const r = rand();
     // In a safe program the divisor is forced odd, hence non-zero (M20).
     const divisor = () => (env.risky ? leaf(env) : `(${leaf(env)} | 1)`);
     if (r < 0.3) return `(100 / ${divisor()})`;
-    if (r < 0.5) return arrayRead(env, noCall, true);
-    if (noCall) return `(100 / ${divisor()})`;
+    if (r < 0.5) return arrayRead(env, true);
     if (r < 0.7) return `f(${leaf(env)})`;
     if (r < 0.8) return `g(${leaf(env)}, ${leaf(env)})`;
     const fns = callableI32(env);
@@ -189,30 +202,35 @@ export function generate(seed) {
       const u = pick(fns);
       return `${u.name}(${u.params.map(() => leaf(env)).join(", ")})`;
     }
-    return `rec(${leaf(env)}, ${leaf(env)})`;
+    return `${pick(RECURSIVE)}(${leaf(env)}, ${leaf(env)})`;
   };
 
-  const arrayRead = (env, noCall = false, nested = false) => {
+  const arrayRead = (env, nested = false) => {
     // M42: sometimes read the const-array table LUT (length 6). It reuses the
     // same subscript generator (constant / masked-runtime / risky), so both the
     // const-fold and dynamic-selection paths are exercised and compared.
-    if (chance(0.2)) return `LUT[${subscript(6, env, noCall, nested)}]`;
-    // M43: sometimes hash a prefix of the 1-D array `arr` (length 6) over a
-    // CONSTANT length 1..6. The FNV+triple32 unrolls to MUL/XOR/SHR/AND, so the
-    // reference interpreter and real VM must agree bit-for-bit on the result.
-    // Not nested inside a subscript (hash() yields a value, not a subscript).
-    if (!nested && chance(0.08)) return `hash(arr, ${1 + Math.floor(rand() * 6)})`;
+    if (chance(0.2)) return `LUT[${subscript(6, env, nested)}]`;
+    // M43: sometimes hash a prefix of a 1-D array over a CONSTANT length. The
+    // FNV+triple32 unrolls to MUL/XOR/SHR, so the reference interpreter and real
+    // VM must agree bit-for-bit on the result, whatever the elements hold (they
+    // are any i32, not only character codes). Not nested inside a subscript
+    // (hash() yields a value, not a subscript).
+    if (!nested && chance(0.08)) {
+      const r = rand();
+      if (r < 0.2) return `hash(${JSON.stringify(pick(HASH_LITERALS))})`;
+      if (r < 0.4) return `hash(buf, ${(rand() * 17) | 0})`;
+      return `hash(arr, ${(rand() * 7) | 0})`;
+    }
     const a = pick(arrays);
-    return a.name + a.dims.map((d) => `[${subscript(d, env, noCall, nested)}]`).join("");
+    return a.name + a.dims.map((d) => `[${subscript(d, env, nested)}]`).join("");
   };
 
-  const callExpr = (depth, env, noCall) => {
-    if (noCall) return leaf(env);
+  const callExpr = (depth, env) => {
     const r = rand();
     const fns = callableI32(env);
     if (r < 0.3) return `f(${expr(depth - 1, env)})`;
     if (r < 0.45) return `g(${expr(depth - 1, env)}, ${expr(depth - 1, env)})`;
-    if (r < 0.55) return `rec(${expr(depth - 1, env)}, ${expr(depth - 1, env)})`;
+    if (r < 0.55) return `${pick(RECURSIVE)}(${expr(depth - 1, env)}, ${expr(depth - 1, env)})`;
     if (fns.length) {
       const u = pick(fns);
       return `${u.name}(${u.params.map(() => expr(depth - 1, env)).join(", ")})`;
@@ -220,11 +238,29 @@ export function generate(seed) {
     return `f(${expr(depth - 1, env)})`;
   };
 
-  // An expression. `noCall` keeps it free of calls (for abs/sign/clamp, whose
-  // argument may be evaluated more than once).
-  const expr = (depth, env, noCall = false) => {
+  // A `?:` chain, the shape a value table takes: `c0 ? v0 : c1 ? v1 : ... : v`.
+  // Plain arms are lowered branch-free, arms that can trap or call are jumped
+  // over; either way each arm must cost its own code once.
+  const chain = (env) => {
+    const lazy = chance(0.3);
+    const arm = () => (lazy && chance(0.4) ? expr(1, env) : pureLeaf(env));
+    const n = 3 + ((rand() * 6) | 0);
+    let s = arm();
+    for (let k = 0; k < n; k++) {
+      const c = cmp(0, env);
+      // Mostly nested in the else arm, as people write it; sometimes in the other.
+      s = chance(0.85) ? `(${c} ? ${arm()} : ${s})` : `(${c} ? ${s} : ${arm()})`;
+    }
+    return s;
+  };
+
+  // Free of calls and traps, so the compiler may evaluate it eagerly.
+  const pureLeaf = (env) =>
+    chance(0.5) ? leaf(env) : `(${leaf(env)} ${pick(["+", "-", "^"])} ${leaf(env)})`;
+
+  const expr = (depth, env) => {
     if (depth <= 0) return leaf(env);
-    const sub = () => expr(depth - 1, env, noCall);
+    const sub = () => expr(depth - 1, env);
     const r = rand();
     if (r < 0.18) return `(${sub()} ${pick(["+", "-", "*"])} ${sub()})`;
     // Division: most divisors are made non-zero, so a tick gets further; in a
@@ -241,11 +277,10 @@ export function generate(seed) {
       // Pure, trap-free right operand / arms: the compiler lowers these
       // branch-free, evaluating parts eagerly — which must still look like TS
       // when the condition calls a function that writes what they read (M19).
-      const pureLeaf = () =>
-        chance(0.5) ? leaf(env) : `(${leaf(env)} ${pick(["+", "-", "^"])} ${leaf(env)})`;
-      if (chance(0.5))
-        return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${pureLeaf()})`;
-      return `(${cmp(depth - 1, env, noCall)} ? ${pureLeaf()} : ${pureLeaf()})`;
+      const r = rand();
+      if (r < 0.4) return `(${cmp(depth - 1, env)} ${pick(["&&", "||"])} ${pureLeaf(env)})`;
+      if (r < 0.8) return `(${cmp(depth - 1, env)} ? ${pureLeaf(env)} : ${pureLeaf(env)})`;
+      return chain(env);
     }
     if (r < 0.5) {
       // Short-circuit: bias the right side toward something that can trap. In
@@ -253,19 +288,18 @@ export function generate(seed) {
       // (a `(x | 1)` divisor and a masked subscript are still mayTrapOrEffect).
       const risky = chance(0.35)
         ? `(100 / ${env.risky ? sub() : `(${sub()} | 1)`})`
-        : arrayRead(env, noCall);
-      return `(${cmp(depth - 1, env, noCall)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
+        : arrayRead(env);
+      return `(${cmp(depth - 1, env)} ${pick(["&&", "||"])} ${risky} ${pick(["<", ">", "=="])} 0)`;
     }
     if (r < 0.6) {
-      // Lazy ?: whose arms can trap or (unless noCall) call.
-      const t =
-        noCall || chance(0.3)
-          ? `(50 / ${env.risky ? sub() : `(${sub()} | 1)`})`
-          : callExpr(depth, env, noCall);
-      const f = chance(0.5) ? arrayRead(env, noCall) : sub();
-      return `(${cmp(depth - 1, env, noCall)} ? ${t} : ${f})`;
+      // Lazy ?: whose arms can trap or call.
+      const t = chance(0.3)
+        ? `(50 / ${env.risky ? sub() : `(${sub()} | 1)`})`
+        : callExpr(depth, env);
+      const f = chance(0.5) ? arrayRead(env) : sub();
+      return `(${cmp(depth - 1, env)} ? ${t} : ${f})`;
     }
-    if (r < 0.68) return callExpr(depth, env, noCall);
+    if (r < 0.68) return callExpr(depth, env);
     if (r < 0.73) return pick(["min", "max"]) + `(${sub()}, ${sub()})`;
     if (r < 0.76) return pick(["min3", "max3"]) + `(${sub()}, ${sub()}, ${sub()})`;
     if (r < 0.79) {
@@ -281,21 +315,19 @@ export function generate(seed) {
       return `${fn}(${sub()}, ${b}, ${sh})`;
     }
     if (r < 0.82) {
-      // abs / sign / clamp: their arguments must be call-free.
-      const pure = () => expr(depth - 1, env, true);
+      // abs / sign read their operand twice, so the call that makes it up must
+      // run once all the same.
       const k = pick(["abs", "sign", "clamp"]);
-      return k === "clamp" ? `clamp(${pure()}, ${pure()}, ${pure()})` : `${k}(${pure()})`;
+      return k === "clamp" ? `clamp(${sub()}, ${sub()}, ${sub()})` : `${k}(${sub()})`;
     }
     if (r < 0.84) {
-      // M46 i32 / fixed-point helpers. avg and lerp's a/b duplicate their
-      // operands, so those must be call-free (like abs/clamp); tofp/fromfp use
-      // their value once (a call is fine) but need a CONSTANT shift literal. lerp
-      // reuses mulfp's 64-bit intermediate; its t and shift are evaluated once.
-      const pure = () => expr(depth - 1, env, true);
+      // M46 i32 / fixed-point helpers. avg reads both operands twice and lerp its
+      // first; tofp/fromfp need a CONSTANT shift literal. lerp reuses mulfp's
+      // 64-bit intermediate.
       const sh = pick(["0", "4", "8", "12", "16"]);
       const k = pick(["tofp", "fromfp", "avg", "lerp"]);
-      if (k === "avg") return `avg(${pure()}, ${pure()})`;
-      if (k === "lerp") return `lerp(${pure()}, ${pure()}, ${sub()}, ${sh})`;
+      if (k === "avg") return `avg(${sub()}, ${sub()})`;
+      if (k === "lerp") return `lerp(${sub()}, ${sub()}, ${sub()}, ${sh})`;
       return `${k}(${sub()}, ${sh})`; // tofp / fromfp
     }
     if (r < 0.85) {
@@ -303,7 +335,7 @@ export function generate(seed) {
       // exactly once (the opcode pops it), so a call-bearing argument is fine.
       return `isqrt(${sub()})`;
     }
-    if (r < 0.86) return arrayRead(env, noCall);
+    if (r < 0.86) return arrayRead(env);
     if (r < 0.9) return pick(["-", "~", "!", "+"]) + `(${sub()})`;
     if (r < 0.93) return `(${sub()} as i32)`;
     if (r < 0.95) return `(${sub()})!`;
@@ -311,8 +343,8 @@ export function generate(seed) {
     return pick(["Dir.Up", "Dir.Down", "Dir.Left", "Dir.Right"]);
   };
 
-  const cmp = (depth, env, noCall) =>
-    `(${expr(depth, env, noCall)} ${pick(["<", "<=", ">", ">=", "==", "!="])} ${expr(depth, env, noCall)})`;
+  const cmp = (depth, env) =>
+    `(${expr(depth, env)} ${pick(["<", "<=", ">", ">=", "==", "!="])} ${expr(depth, env)})`;
 
   // --- statements ---------------------------------------------------------------
   const assignTarget = (env) => {
@@ -380,6 +412,7 @@ export function generate(seed) {
       ...env,
       loopDepth: env.loopDepth + 1,
       labels: label ? [...env.labels, label] : env.labels,
+      inSwitch: false,
     };
     const n = 2 + ((rand() * 3) | 0);
     const kind = pick(["for", "for", "while", "do", "forof"]);
@@ -400,7 +433,7 @@ export function generate(seed) {
       return `${pre}for (let ${iv}: i32 = 0; ${iv} < ${n}; ${iv}++) ${body}`;
     }
     if (kind === "forof") {
-      const a = pick(arrays);
+      const a = pick([...arrays, { name: "LUT" }]);
       const x = chance(0.5) ? pick(LOOP_POOL) : fresh();
       const mark = env.vars.length;
       env.vars.push({ name: x, ro: false }); // a `let` copy: assignable, harmless
@@ -417,38 +450,75 @@ export function generate(seed) {
     return `let ${iv}: i32 = 0; ${pre}do { ${iv}++; ${body} } while (${iv} < ${n});`;
   };
 
-  const switchStmt = (depth, env) => {
-    const sv = pick(runtimeNames(env));
-    const parts = [];
-    const nCases = 2 + ((rand() * 3) | 0);
-    for (let k = 0; k < nCases; k++) {
-      const r = rand();
-      if (r < 0.25) {
-        parts.push(`case ${k}:`); // empty: falls through
-      } else if (r < 0.5) {
-        // Brace-wrapped body with its own declarations.
-        const mark = env.vars.length;
-        const decls = blockDecls(env);
-        const s1 = line(env);
-        env.vars.length = mark;
-        parts.push(`case ${k}: { ${[...decls, s1].join(" ")} break; }`);
-      } else if (r < 0.56 && env.labels.length) {
-        // A labeled jump out of the switch to an enclosing loop.
-        parts.push(
-          `case ${k}: if (${cmp(1, env)}) { ${pick(["break", "continue"])} ${pick(env.labels)}; } ${line(env)} break;`,
-        );
-      } else if (r < 0.64 && env.loopDepth > 0) {
-        parts.push(`case ${k}: ${line(env)} continue;`); // continue ends the case
-      } else if (r < 0.75) {
-        // A break from inside an `if`: exits the switch.
-        parts.push(`case ${k}: if (${cmp(1, env)}) { break; } ${line(env)} break;`);
-      } else if (r < 0.85 && (env.fn || r < 0.78)) {
-        parts.push(`case ${k}: ${line(env)} ${returnStmt(env)}`);
-      } else {
-        parts.push(`case ${k}: ${line(env)} break;`);
-      }
+  // How a clause that must not run on ends: every path through it leaves. In a
+  // switch nested in the clause a plain `break` only ends that switch, so there
+  // (`far`) the way out has to be one that crosses it.
+  const leave = (env, far = false) => {
+    const r = rand();
+    if (r < 0.12 && env.loopDepth > 0) return "continue;";
+    if (r < 0.2 && env.labels.length) return `${pick(["break", "continue"])} ${pick(env.labels)};`;
+    if (far || r < 0.24 || (r < 0.36 && env.fn)) {
+      if (far && env.loopDepth > 0 && chance(0.5)) return "continue;";
+      return returnStmt(env);
     }
-    parts.push(`default: ${line(env)}`);
+    if (r < 0.44) {
+      return `if (${cmp(1, env)}) { ${line(env)} ${leave(env)} } else { ${leave(env)} }`;
+    }
+    if (r < 0.48) {
+      const sv = pick(runtimeNames(env));
+      return `switch (${sv}) { case 0: ${line(env)} ${leave(env, true)} default: ${leave(env, true)} }`;
+    }
+    if (r < 0.52) return `break; ${line(env)}`; // code that is never reached
+    return "break;";
+  };
+
+  // The label of clause `k`: usually its number, in one of the ways a constant
+  // can be written; sometimes one another clause already has.
+  const caseLabel = (k) => {
+    const r = rand();
+    if (r < 0.07) return String((rand() * (k + 1)) | 0);
+    if (r < 0.14) return `(${k} - 1 + 1)`;
+    if (r < 0.2) return pick(["KH", "Dir.Up", "Dir.Down", "-1", "'A'"]);
+    return String(k);
+  };
+
+  const switchStmt = (depth, env) => {
+    const inner = { ...env, inSwitch: true };
+    // Statements of a clause. A name declared without braces belongs to the whole
+    // switch, where reading it from another clause is an error, so none of them
+    // stays visible after the clause.
+    const clause = (end) => {
+      const mark = env.vars.length;
+      const braced = chance(0.3);
+      const parts = braced ? blockDecls(inner) : [];
+      // A switch right here, with no block around it: its break is its own.
+      if (depth > 1 && chance(0.2)) parts.push(switchStmt(depth - 1, inner));
+      const n = 1 + ((rand() * 2) | 0);
+      for (let k = 0; k < n; k++) parts.push(stmt(depth - 1, inner));
+      parts.push(end());
+      env.vars.length = mark;
+      const body = parts.filter((p) => p !== "").join(" ");
+      return braced ? `{ ${body} }` : body;
+    };
+
+    const n = 1 + ((rand() * 4) | 0);
+    // No default, one at the end (the usual place), or one anywhere.
+    const defaultAt = chance(0.15) ? -1 : chance(0.4) ? n : (rand() * (n + 1)) | 0;
+    const parts = [];
+    for (let k = 0; k <= n; k++) {
+      if (k === defaultAt) {
+        // Unlike a case, a default may run on into the clause below.
+        const runsOn = chance(0.5);
+        parts.push(
+          chance(0.1) ? "default:" : `default: ${clause(() => (runsOn ? "" : leave(inner)))}`,
+        );
+      }
+      if (k === n) break;
+      const label = caseLabel(k);
+      parts.push(chance(0.2) ? `case ${label}:` : `case ${label}: ${clause(() => leave(inner))}`);
+    }
+    // Mostly a value small enough to reach the cases.
+    const sv = chance(0.5) ? pick(runtimeNames(env)) : `(${expr(1, env)} & 3)`;
     return `switch (${sv}) { ${parts.join(" ")} }`;
   };
 
@@ -474,6 +544,7 @@ export function generate(seed) {
       env.vars.push({ name: x, ro: isConst });
       return `${isConst ? "const" : "let"} ${x}: i32 = ${init};`;
     }
+    if (env.inSwitch && r < 0.49) return `if (${cmp(1, env)}) { break; }`;
     if (env.loopDepth > 0 && r < 0.51) {
       const lbl = env.labels.length && chance(0.4) ? " " + pick(env.labels) : "";
       return `if (${cmp(1, env)}) { ${pick(["break", "continue"])}${lbl}; }`;
@@ -507,6 +578,7 @@ export function generate(seed) {
   header.push(`const LUT: i32[] = [3, -5, 11, KW, 0, 42];`);
   header.push(`enum Dir { Up, Down = 10, Left, Right }`);
   for (const s of scalars) header.push(`let ${s}: i32;`);
+  header.push(`let buf: i32[16];`);
   for (const a of arrays) header.push(`let ${a.name}: i32${a.dims.map((d) => `[${d}]`).join("")};`);
   header.push(`let out: i32;`);
 
@@ -527,6 +599,7 @@ export function generate(seed) {
       fn: info,
       loopDepth: 0,
       labels: [],
+      inSwitch: false,
       risky: programRisky,
     };
     // Body top level shares the params' block: its decls must not redeclare a param.
@@ -548,6 +621,7 @@ export function generate(seed) {
     fn: null,
     loopDepth: 0,
     labels: [],
+    inSwitch: false,
     risky: programRisky,
   };
   const tickDecls = blockDecls(tickEnv);
