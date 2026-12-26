@@ -36,7 +36,7 @@ import { normalize, noStats, VaultController } from "./binding-shared.js";
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
- *   getStats: () => { ticks: number, traps: number, lastTrap: object|null, fps: number },
+ *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  */
 export function useVault(logic, extra) {

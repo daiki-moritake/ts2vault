@@ -50,7 +50,7 @@ import { normalize, noStats, VaultController } from "./binding-shared.js";
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
- *   getStats: () => { ticks: number, traps: number, lastTrap: object|null, fps: number },
+ *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  *   `trap` is null while the VM is healthy and the trap name (e.g.
  *   "step-limit", "div-by-zero") once a tick trapped — the VM does not advance
@@ -207,7 +207,7 @@ const NO_VIEW = { ready: false, error: null, trap: null, backendName: null };
  *   `onTrap`/`onError` mirror useVault's. `onBackendFallback` (M23) fires when
  *   the "auto" renderer path falls back (e.g. WebGPU unavailable -> WebGL).
  * @returns {{ ready, error, trap, canvasRef, tick, set, recover, backendName, module,
- *             getStats: () => { ticks, traps, lastTrap, fps } }}
+ *             getStats: () => import("./binding-shared.js").VaultStats }}
  */
 export function useVaultCanvas(logic, extra) {
   const {

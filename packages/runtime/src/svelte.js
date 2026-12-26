@@ -68,7 +68,7 @@ function makeStore(initial) {
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
- *   getStats: () => object,
+ *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  */
 export function createVault(logic, extra) {
