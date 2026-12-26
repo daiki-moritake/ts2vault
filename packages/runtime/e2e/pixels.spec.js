@@ -7,6 +7,9 @@ import { skipWithoutGpu, test } from "../test-support/page.js";
 const [CLEAR, RECT, NUMBER] = [1, 2, 3]; // the tags of the draw commands
 const W = 136;
 const H = 40;
+// Device pixels per logical one. Windows offers 125 % and 150 %, and every browser zoom
+// changes it as well. An edge that falls between two pixels goes to the nearer one.
+const SCALES = [1, 1.25, 1.5, 2];
 
 const DIGITS = {
   0: "111 101 101 101 111",
@@ -121,34 +124,85 @@ const PICTURES = {
   },
 };
 
+// What rounding can do to thin lines, in device pixels.
+const LINES = [
+  {
+    title: "a frame reaches all four edges of a canvas of 168.75 by 51.25 pixels",
+    size: [135, 41, 1.25],
+    ticks: [
+      [
+        ...[CLEAR, 0x000000ff],
+        ...[RECT, 0, 0, 135, 1, 0xffffffff, RECT, 0, 40, 135, 1, 0xffffffff],
+        ...[RECT, 0, 0, 1, 41, 0xffffffff, RECT, 134, 0, 1, 41, 0xffffffff],
+      ],
+    ],
+    canvas: [168, 51],
+    areas: [
+      [0, 0, 168, 51, [255, 255, 255]],
+      [1, 1, 166, 49, [0, 0, 0]],
+    ],
+  },
+  {
+    title: "a thin line does not vanish on a page zoomed out to half",
+    size: [40, 10, 0.5],
+    ticks: [
+      [
+        ...[CLEAR, 0x000000ff],
+        ...[RECT, 4, 0, 1, 10, 0xffffffff, RECT, 9, 0, 1, 10, 0xffffffff],
+        ...[RECT, 14, 0, -1, 10, 0xffffffff], // to the left of x, as fillRect does it
+        ...[RECT, 20, 0, 0, 10, 0xffffffff], // has no width at any scale
+      ],
+    ],
+    canvas: [20, 5],
+    areas: [
+      [0, 0, 20, 5, [0, 0, 0]],
+      [2, 0, 1, 5, [255, 255, 255]],
+      [5, 0, 1, 5, [255, 255, 255]],
+      [6, 0, 1, 5, [255, 255, 255]],
+    ],
+  },
+];
+
 /** In the page: paint the ticks, and read the canvas as it looks on each page color. */
-async function paint({ backend, ticks, W, H }) {
+async function paint({ backend, ticks, size }) {
   const { createBackend } = await import("/src/backends/index.js");
   const canvas = document.body.appendChild(document.createElement("canvas"));
   const renderer = await createBackend(canvas, { prefer: backend });
-  renderer.resize(W, H, 1);
+  renderer.resize(...size);
   for (const commands of ticks) renderer.render(new Int32Array(commands));
+  const { width, height } = canvas;
   const read = (page) => {
-    const copy = new OffscreenCanvas(W, H).getContext("2d");
+    const copy = new OffscreenCanvas(width, height).getContext("2d");
     copy.fillStyle = page;
-    copy.fillRect(0, 0, W, H);
+    copy.fillRect(0, 0, width, height);
     copy.drawImage(canvas, 0, 0);
-    return [...copy.getImageData(0, 0, W, H).data];
+    return [...copy.getImageData(0, 0, width, height).data];
   };
   // In the same task as the drawing: a WebGPU canvas is empty after the next frame.
-  return { name: renderer.name, onWhite: read("#fff"), onBlack: read("#000") };
+  const seen = { onWhite: read("#fff"), onBlack: read("#000") };
+  const { name } = renderer;
+  renderer.destroy();
+  return { name, canvas: [width, height], ...seen };
 }
 
+/** The areas in device pixels. */
+const scaled = (areas, scale) =>
+  areas.map(([x, y, w, h, color]) => {
+    const [left, top, right, bottom] = [x, y, x + w, y + h].map((v) => Math.round(v * scale));
+    return [left, top, right - left, bottom - top, color];
+  });
+
 /** The pixels that are not as they should be, as text. Two shades are rounding. */
-function differences(pixels, areas) {
-  const want = new Array(W * H);
+function differences(pixels, [width, height], areas) {
+  const want = new Array(width * height);
   for (const [x, y, w, h, color] of areas)
-    for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) want[j * W + i] = color;
-  return want.flatMap((color, i) => {
+    for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) want[j * width + i] = color;
+  const wrong = want.flatMap((color, i) => {
     const got = pixels.slice(i * 4, i * 4 + 3);
     if (color.every((v, c) => Math.abs(v - got[c]) <= 2)) return [];
-    return `(${i % W}, ${Math.floor(i / W)}) is ${got}, not ${color}`;
+    return `(${i % width}, ${Math.floor(i / width)}) is ${got}, not ${color}`;
   });
+  return wrong.length ? [`${wrong.length} pixels`, ...wrong.slice(0, 5)] : [];
 }
 
 for (const backend of ["2d", "webgl", "webgpu"]) {
@@ -157,10 +211,42 @@ for (const backend of ["2d", "webgl", "webgpu"]) {
   )) {
     test(`${backend}: ${title}`, async ({ page }) => {
       if (backend === "webgpu") await skipWithoutGpu(page);
-      const seen = await page.evaluate(paint, { backend, ticks, W, H });
+      for (const scale of SCALES) {
+        const seen = await page.evaluate(paint, { backend, ticks, size: [W, H, scale] });
+        expect(seen.name).toBe(backend);
+        expect(seen.canvas).toEqual([W * scale, H * scale]);
+        const wrong = (pixels, areas) => differences(pixels, seen.canvas, scaled(areas, scale));
+        expect.soft(wrong(seen.onWhite, onWhite), `on a white page, times ${scale}`).toEqual([]);
+        expect.soft(wrong(seen.onBlack, onBlack), `on a black page, times ${scale}`).toEqual([]);
+      }
+    });
+  }
+  for (const { title, size, ticks, canvas, areas } of LINES) {
+    test(`${backend}: ${title}`, async ({ page }) => {
+      if (backend === "webgpu") await skipWithoutGpu(page);
+      const seen = await page.evaluate(paint, { backend, ticks, size });
       expect(seen.name).toBe(backend);
-      expect(differences(seen.onWhite, onWhite).slice(0, 5), "on a white page").toEqual([]);
-      expect(differences(seen.onBlack, onBlack).slice(0, 5), "on a black page").toEqual([]);
+      expect(seen.canvas).toEqual(canvas);
+      expect(differences(seen.onBlack, canvas, areas)).toEqual([]);
     });
   }
 }
+
+test("renderDrawBuffer() keeps to the transform of the context it is given", async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const { renderDrawBuffer } = await import("/src/canvas.js");
+    const canvas = new OffscreenCanvas(60, 30);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1.25, 0, 0, 1.25, 10, 5);
+    renderDrawBuffer(ctx, new Int32Array([1, 0x000000ff, 2, 1, 1, 9, 9, 0xffffffff]));
+    ctx.fillStyle = "#f00";
+    ctx.fillRect(20, 0, 4, 4); // by the app, afterwards
+    return [...ctx.getImageData(0, 0, 60, 30).data];
+  });
+  const areas = [
+    [10, 5, 50, 25, [0, 0, 0]],
+    [11, 6, 12, 12, [255, 255, 255]], // 1.25 to 12.5 and, half up, 13
+    [35, 5, 5, 5, [255, 0, 0]],
+  ];
+  expect(differences(seen, [60, 30], areas)).toEqual([]);
+});

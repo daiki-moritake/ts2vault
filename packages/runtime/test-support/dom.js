@@ -159,6 +159,9 @@ export async function withBrowser(fn) {
 function context2d({ log }) {
   return {
     setTransform() {},
+    save() {},
+    scale() {},
+    restore() {},
     clearRect() {},
     fillRect() {
       log.push("paint");

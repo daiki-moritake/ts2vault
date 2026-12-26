@@ -12,16 +12,16 @@
 //
 // Same interface as Canvas2DBackend: resize / render / destroy / name. A unit
 // quad in [0,1]^2 is scaled+translated per instance; a projection uniform maps
-// logical pixels to clip space (y-down to match 2D).
+// device pixels to clip space (y-down to match 2D).
 
 import { buildRects, unpackColor } from "./geometry.js";
 
 const VERT = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aCorner;   // unit quad corner in [0,1]
-layout(location = 1) in vec4 aRect;      // per-instance x,y,w,h (logical px)
+layout(location = 1) in vec4 aRect;      // per-instance x,y,w,h (device px)
 layout(location = 2) in vec4 aColor;     // per-instance rgba in [0,1]
-uniform vec2 uViewport;                  // logical width,height
+uniform vec2 uViewport;                  // canvas width,height
 out vec4 vColor;
 void main() {
   vec2 px = aRect.xy + aCorner * aRect.zw;      // pixel position
@@ -167,7 +167,8 @@ export class WebGLBackend {
 
   render(cmds) {
     const gl = this.gl;
-    const { clear, rects } = buildRects(cmds);
+    const { width, height } = this.canvas;
+    const { clear, rects } = buildRects(cmds, width / this.w, height / this.h);
 
     if (clear !== null) {
       const c = unpackColor(clear);
@@ -200,7 +201,7 @@ export class WebGLBackend {
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, s.subarray(0, n * 8));
-    gl.uniform2f(this.uViewport, this.w, this.h);
+    gl.uniform2f(this.uViewport, width, height);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
     gl.bindVertexArray(null);
   }

@@ -452,6 +452,9 @@ The runtime's renderers (Canvas 2D, WebGL and WebGPU) paint the same picture fro
   color counts. With a translucent color, the page behind the canvas shows through.
 - **`rect` and `number` paint in the order of the calls.** A translucent color is blended with what is
   below it, by the usual rule (source-over, as `fillRect` does).
+- **Edges are sharp.** With a display scale of 125 %, or on a zoomed page, an edge can fall between two
+  pixels of the screen. It then goes to the nearest one. A thin line never gets thinner than one pixel,
+  so it does not vanish.
 
 To leave a trail or to keep something on screen, draw it again in every tick.
 

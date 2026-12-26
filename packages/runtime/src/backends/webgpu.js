@@ -22,7 +22,7 @@ struct VSOut {
 @vertex
 fn vs(
   @location(0) corner: vec2f,   // unit quad corner in [0,1]
-  @location(1) rect: vec4f,     // per-instance x,y,w,h (logical px)
+  @location(1) rect: vec4f,     // per-instance x,y,w,h (device px)
   @location(2) color: vec4f,    // per-instance rgba in [0,1]
 ) -> VSOut {
   let px = rect.xy + corner * rect.zw;          // pixel position
@@ -162,7 +162,8 @@ export class WebGPUBackend {
       format: this.format,
       alphaMode: "premultiplied",
     });
-    this.device.queue.writeBuffer(this.uniform, 0, new Float32Array([this.w, this.h]));
+    const viewport = new Float32Array([this.canvas.width, this.canvas.height]);
+    this.device.queue.writeBuffer(this.uniform, 0, viewport);
   }
 
   _ensureCapacity(count) {
@@ -179,7 +180,8 @@ export class WebGPUBackend {
   }
 
   render(cmds) {
-    const { clear, rects } = buildRects(cmds);
+    const { canvas } = this;
+    const { clear, rects } = buildRects(cmds, canvas.width / this.w, canvas.height / this.h);
     const device = this.device;
 
     const bg = clear !== null ? unpackColor(clear) : { r: 0, g: 0, b: 0, a: 0 };
