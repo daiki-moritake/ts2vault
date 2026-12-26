@@ -124,9 +124,29 @@ pub fn xor_in_place(seed: u32, buf: &mut [u8]) {
     }
 }
 
+/// Zero `buf`, for memory that held plaintext and is about to be freed or left
+/// idle. Ordinary stores to memory nobody reads again are ones the optimizer may
+/// drop; volatile ones it must keep.
+pub fn wipe<T: Copy + Default>(buf: &mut [T]) {
+    for slot in buf.iter_mut() {
+        // SAFETY: `slot` is a valid, aligned, exclusive reference.
+        unsafe { core::ptr::write_volatile(slot, T::default()) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wipe_zeroes_every_element() {
+        let mut bytes = [0xA5u8; 37];
+        wipe(&mut bytes);
+        assert_eq!(bytes, [0u8; 37]);
+        let mut words = [-7i32; 5];
+        wipe(&mut words);
+        assert_eq!(words, [0i32; 5]);
+    }
 
     #[test]
     fn roundtrip() {

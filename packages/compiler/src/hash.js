@@ -1,4 +1,4 @@
-// Shared i32 string/byte hash (FNV-1a + triple32 finalizer).
+// Shared i32 string hash (FNV-1a + triple32 finalizer).
 //
 // Purpose (design: docs/design/hash-reduction.md): reduce a secret string to a
 // single i32 so an equality test `hash(input) === constant` keeps no plaintext
@@ -20,7 +20,15 @@
 //   3. Constants are the same bit pattern including the sign bit (0xed5ad4bb is
 //      negative as i32); never `>>> 0` into a positive decimal mid-stream.
 //
-// The body is FNV-1a/32 (the one natural structure that consumes a byte stream),
+// WHAT IS HASHED. The sequence is the string's UTF-16 code units, exactly what
+// `charCodeAt(i)` gives, one per element. That is what a host writes into the
+// `buf: i32[N]` a runtime `hash(buf, N)` reads, so the two forms agree for every
+// string, not only ASCII. FNV-1a is defined over bytes; here a unit is XORed in
+// whole. For units below 256 that is byte-wise FNV-1a, value for value; above
+// it, two different units still give two different states (XOR and an odd
+// multiply are both bijections), which truncating to 8 bits would not.
+//
+// The body is FNV-1a/32 (the one natural structure that consumes such a stream),
 // and the MANDATORY finalizer is Hash Prospector's triple32 — FNV-1a alone has
 // catastrophic low-bit avalanche (its lowest bit is just an XOR of input low
 // bits), so a strong bit mixer must always follow. triple32 is multiply-3 +
@@ -106,64 +114,30 @@ export function triple32(x, key) {
   return x;
 }
 
-// Hash a byte sequence (each element is coerced to 0..255) to an i32.
+// Hash a sequence of i32 elements (bytes, or UTF-16 code units) to an i32. Each
+// element is mixed as a whole i32, as the lowered `hash(buf, N)` does.
 // Returns a SIGNED i32 (the VM's native representation), so an equality compare
 // against a folded constant uses the VM's signed EQ directly. Callers that want
 // the unsigned form for display use `>>> 0`.
 //
 // `key` (optional) keys the finalizer per build (see finalizerKey/triple32);
-// omit it for the unkeyed hash (identical to every prior build).
-export function hashBytes(bytes, key) {
+// omit it for the unkeyed hash.
+export function hashBytes(elements, key) {
   let h = FNV_OFFSET_BASIS;
-  for (let i = 0; i < bytes.length; i++) {
-    h = (h ^ (bytes[i] & 0xff)) | 0;
-    h = Math.imul(h, FNV_PRIME);
+  for (let i = 0; i < elements.length; i++) {
+    h = Math.imul(h ^ elements[i], FNV_PRIME);
   }
   return triple32(h, key);
 }
 
-// Encode a JS string to the byte sequence the hash consumes. The encoding is
-// part of the contract: the compiler, the reference interpreter, and the lowered
-// VM sequence must all use THIS encoding or their hashes diverge.
-//
-// UTF-8 is the canonical encoding. For the common case (ASCII identifiers and
-// answer keys) it coincides with "one byte per char = code & 0xff", but it is
-// defined for the whole BMP + surrogate pairs so a non-ASCII secret still hashes
-// consistently. `.ts2` char codes come from JS `charCodeAt` (UTF-16 code units),
-// so we decode surrogate pairs here to encode the astral code point as 4 bytes,
-// matching how a runtime input of the same code units would be encoded.
-export function utf8Bytes(str) {
-  const out = [];
-  for (let i = 0; i < str.length; i++) {
-    let c = str.charCodeAt(i);
-    // Combine a high+low surrogate pair into a single code point.
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
-      const lo = str.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) {
-        c = 0x10000 + ((c - 0xd800) << 10) + (lo - 0xdc00);
-        i++;
-      }
-    }
-    if (c < 0x80) {
-      out.push(c);
-    } else if (c < 0x800) {
-      out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
-    } else if (c < 0x10000) {
-      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
-    } else {
-      out.push(
-        0xf0 | (c >> 18),
-        0x80 | ((c >> 12) & 0x3f),
-        0x80 | ((c >> 6) & 0x3f),
-        0x80 | (c & 0x3f),
-      );
-    }
-  }
-  return out;
+// The sequence a string literal stands for: its UTF-16 code units. A character
+// outside the BMP is two units (a surrogate pair), as `str.length` counts it.
+export function codeUnits(str) {
+  return Array.from({ length: str.length }, (_, i) => str.charCodeAt(i));
 }
 
-// Convenience: hash a JS string literal (compile-time folding path).
+// Hash a JS string literal (the compile-time folding path).
 // `key` (optional) keys the finalizer per build (see finalizerKey).
 export function hashString(str, key) {
-  return hashBytes(utf8Bytes(str), key);
+  return hashBytes(codeUnits(str), key);
 }

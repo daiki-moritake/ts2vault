@@ -45,7 +45,7 @@ mismatch of even one byte traps with `bad-digest`.
   digest and re-encrypt** (a "one-byte flip" escalates to "reconstruct the integrity layer").
   `layout_seed` is also covered, so a substitution to a simpler instruction layout is likewise
   ruled out.
-- The compiler (`opcodes.js: digest`) and VM (`opcodes.rs: digest`) mirror each other byte for
+- The compiler (`opcodes.js: digest`) and VM (`opcodes.rs: Digest`) mirror each other byte for
   byte.
 - It is also **re-verified periodically during execution**. The VM re-hashes and compares the
   header integrity bytes + constants + code body every `INTEGRITY_CHECK_INTERVAL = 240` ticks (and
@@ -203,7 +203,7 @@ At most 10,922 `rect`s fit in one tick within `DRAW_CAP` (65,536 words).
   slots).
   - JS writes i32s directly into the state region of linear memory, then calls tick.
   - After the tick, JS reads the state region and applies it.
-- The stack is internal to the VM (invisible in linear memory).
+- The stack is internal to the VM. It is not part of the boundary, and it is wiped when the tick ends.
 - Exceeding a per-tick cap traps that tick and no state is written back (the host recovers via
   `recover()`).
 
@@ -225,9 +225,10 @@ field names.
 
 ## Always-encrypted memory and data obfuscation
 
-So that plaintext instructions and plaintext constants never reside in linear memory, the code body
-and the constant pool are masked even in memory and transiently decrypted only just before
-execution. For the details of each obfuscation layer — instruction substitution (MBA), arithmetic
+So that plaintext instructions and plaintext constants do not stay in linear memory between ticks,
+the code body and the constant pool are masked even in memory. A tick unmasks the whole code body into
+a scratch buffer and each constant as `PUSHC` pushes it, and wipes the scratch and the operand stack
+when it ends, whether it succeeds or traps. For the details of each obfuscation layer — instruction substitution (MBA), arithmetic
 splitting of constants, woven-in dummy operations, decoy arms, and so on — see
 [security.en.md](security.en.md). All of these are exactly i32-equivalent and stack-neutral, and
 change neither the on-wire byte layout nor the VERSION (the compiler and VM ship together and are

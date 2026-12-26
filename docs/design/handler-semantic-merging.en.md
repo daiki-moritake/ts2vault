@@ -283,6 +283,12 @@ implementation are noted inline.
     there is no "no FUSE here" tell. Hot-loop inflation drops to ~1.04–1.12x while
     straight-line code keeps the 1/2 density. The fixed `r() & 1` coin became a
     `uniform() < rate` draw.
+  - **Size cap (added later):** in flattened code the dispatcher itself is a loop, so nearly all
+    code gets the divided rate. The exception is an arm that ends the tick or the function and is
+    laid out last, which chance decides. At the full rate such an arm takes about 3.5 times the
+    bytes, so a 600-element table read fitted in most builds and failed in one of five. Weaving and
+    fusion therefore use the full rate for at most `FLATTENED_DENSE_OPS` (256) instructions of
+    flattened code.
   - **Default on:** `Assembler` and `compile` default `fuse` to true; `fuse: false` opts
     out (byte-identical); `fuseRate` is exposed as an option.
   - **Test follow-ups:** M32 (MUL-substitution isolation) gains `fuse: false`; the M45-C

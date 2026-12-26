@@ -1,6 +1,8 @@
 // Differential fuzzer (M17, M18, M31): generate random in-subset programs, run
 // each on both the reference interpreter and the real wasm VM (both codegens),
-// and assert they agree tick-by-tick on state, trap and draw commands.
+// and assert they agree tick-by-tick on state, trap and draw commands. Each
+// program is then broken in a few places, and the compiler must refuse every
+// broken copy with an error that points at the break (corrupt.js).
 //
 //   node fuzz/run.mjs [count] [startSeed]
 //
@@ -13,12 +15,16 @@
 //                (a shrink guard: catches a generator that silently stops
 //                 producing runnable programs). As a ratio when < 1.
 //
+// It also fails when many programs do not fit in a module. They are small, so
+// that would mean some construct's code grows faster than its source.
+//
 // On agreement it prints a summary with a per-trap-name breakdown, so a run
 // shows which error paths (div-by-zero, bad-global, step-limit, draw-overflow,
 // call-overflow, stack-*) the generator actually exercised.
 //
 // A mismatch prints the seed, the codegen, the tick, and the diff, then exits
-// non-zero. Re-run with that seed as startSeed and count 1 to reproduce:
+// non-zero. Every random choice of the build follows from the seed, so running
+// that seed alone gives the same module and the same mismatch:
 //   node fuzz/run.mjs 1 <seed>
 
 import { readFile } from "node:fs/promises";
@@ -27,6 +33,7 @@ import { dirname, resolve } from "node:path";
 import { compile, CompileError } from "../src/index.js";
 import { Reference } from "./reference.js";
 import { generate, tsParseRejects } from "./generate.js";
+import { corrupt, checkRefused } from "./corrupt.js";
 import { differential } from "./differential.js";
 import { VaultModule } from "../../runtime/src/index.js";
 
@@ -57,8 +64,16 @@ const MIN_OK = process.env.FUZZ_MIN_OK != null ? Number(process.env.FUZZ_MIN_OK)
 
 const wasmModule = await WebAssembly.compile(await readFile(WASM));
 
+// Broken copies checked per program.
+const CORRUPT_PER_SEED = 4;
+// The most seeds that may be skipped because the code does not fit: this share
+// of them, and always a few, so that a short run cannot fail by bad luck.
+const MAX_TOO_LARGE = 0.01;
+const MIN_TOO_LARGE = 5;
+
 let ran = 0;
-let skipped = 0;
+let refused = 0;
+const skips = { parse: 0, model: 0, tooLarge: 0 };
 let ticks = 0;
 let traps = 0;
 /** @type {Record<string, number>} */
@@ -74,7 +89,7 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
   // of TS's grammar, not a miscompile, and the reference would not model it
   // either. Only compare programs TS accepts.
   if (tsParseRejects(src)) {
-    skipped++;
+    skips.parse++;
     continue;
   }
 
@@ -83,7 +98,7 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
   try {
     new Reference(src);
   } catch {
-    skipped++;
+    skips.model++;
     continue;
   }
 
@@ -104,6 +119,8 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
       compiled = compile(src, {
         seed: 0x1234 + s,
         hashSeed: 0x51ed + s,
+        layoutSeed: Math.imul(s, 0x2c1b3c6d),
+        flattenSeed: Math.imul(s, 0x297a2d39),
         flatten,
         flattenChunk: 1 + (s % 6),
         fuse,
@@ -114,10 +131,10 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
       // constraint (assembler.js Pass 1), not a miscompile — a real game's logic
       // is nowhere near it, and the obfuscation passes only add to an already
       // over-limit baseline. Treat it like the tsParseRejects / Reference skips
-      // above: skip this seed rather than crash the whole run. (The rotating
-      // seed window means which seeds hit this varies run to run.)
+      // above: skip this seed rather than crash the whole run. They are counted
+      // apart, and too many of them fail the run (see the end).
       if (/code too large for u16 jump targets/.test(e.message)) {
-        skipped++;
+        skips.tooLarge++;
         continue seedLoop;
       }
       if (e instanceof CompileError) {
@@ -154,6 +171,19 @@ seedLoop: for (let s = START; s < START + COUNT; s++) {
       trapTotals[name] = (trapTotals[name] || 0) + n;
     }
   }
+
+  for (let k = 0; k < CORRUPT_PER_SEED; k++) {
+    const bad = corrupt(src, s * CORRUPT_PER_SEED + k);
+    // Refusing is the frontend's work: the plain lowering is enough here.
+    const wrong = checkRefused((text) => compile(text, { flatten: false }), CompileError, bad);
+    if (wrong) {
+      console.error(
+        `\nNOT REFUSED seed=${s}: an invalid fragment ${wrong}\n  fragment: ${bad.what}\n--- source ---\n${bad.src}\n`,
+      );
+      process.exit(1);
+    }
+    refused++;
+  }
 }
 
 const okTicks = ticks - traps;
@@ -166,9 +196,20 @@ const trapBreakdown = Object.keys(trapTotals).length
 
 console.log(
   `fuzz: ${ran} runs across ${COUNT} seeds agreed (ref == VM, both codegens); ` +
-    `${ticks} ticks compared (${okTicks} ok, ${traps} trapped); ${skipped} seeds skipped.`,
+    `${ticks} ticks compared (${okTicks} ok, ${traps} trapped); ` +
+    `${skips.parse + skips.model + skips.tooLarge} seeds skipped ` +
+    `(${skips.parse} unparsable, ${skips.model} not modelled, ${skips.tooLarge} too large).`,
 );
+console.log(`fuzz: ${refused} broken copies refused, each at the break`);
 console.log(`fuzz: traps exercised — ${trapBreakdown}`);
+
+if (skips.tooLarge > Math.max(MIN_TOO_LARGE, COUNT * MAX_TOO_LARGE)) {
+  console.error(
+    `\nfuzz: ${skips.tooLarge} of ${COUNT} programs do not fit in a module; ` +
+      `some construct's code may grow faster than its source.`,
+  );
+  process.exit(3);
+}
 
 // Optional shrink guard: a generator that quietly stops producing runnable
 // programs (so almost every tick traps on entry, or nothing compiles) would

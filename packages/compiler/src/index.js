@@ -7,10 +7,23 @@
 // state slot names so the runtime/app can map names <-> indices (names never
 // cross the wasm boundary; they stay on the JS build/app side only).
 
-import { compileSource } from "./frontend-ts.js";
+import {
+  compileSource,
+  CompileError,
+  framePosition,
+  isStackOverflow,
+  TOO_DEEP,
+} from "./frontend-ts.js";
 import { generate } from "./codegen.js";
 import { flatten } from "./flatten.js";
-import { Assembler } from "./assembler.js";
+import {
+  Assembler,
+  CodeTooLarge,
+  DEFAULT_SPLIT_DEPTH,
+  FLATTENED_DENSE_OPS,
+  MAX_CODE_BYTES,
+} from "./assembler.js";
+import { stackNeed, codeByFunction, STACK_CAP, STACK_RESERVE } from "./limits.js";
 import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 import { VERSION } from "./opcodes.js";
 
@@ -19,7 +32,8 @@ import { VERSION } from "./opcodes.js";
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
  *           hashSeed?: number, keyB?: number, nonce?: number, flatten?: boolean,
  *           flattenChunk?: number, weave?: boolean, weaveRate?: number,
- *           splitDepth?: number, fuse?: boolean, fuseRate?: number }} [opts]
+ *           splitDepth?: number, fuse?: boolean, fuseRate?: number,
+ *           srcMap?: boolean }} [opts]
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening; `hashSeed` (M43-B) keys the hash() finalizer
@@ -54,11 +68,17 @@ import { VERSION } from "./opcodes.js";
  *   `fuse: false` to disable. `fuseRate` (in (0,1), default DEFAULT_FUSE_RATE) is
  *   the per-op fuse probability outside loops; inside a loop body it is divided by
  *   FUSE_LOOP_DIVISOR, because each FUSE adds an opaque-key run that costs once per
- *   iteration (the same hot-loop limiting weave does).
+ *   iteration (the same hot-loop limiting weave does). With `flatten` the
+ *   dispatcher is a loop, so nearly all code gets the divided rates; what lies
+ *   outside it gets the full ones for at most FLATTENED_DENSE_OPS instructions.
+ *   `srcMap: false` (M36)
+ *   leaves the returned `srcMap` table empty; the module bytes do not change.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
  *            globals: string[], globalIndex: Map<string,number>,
- *            plaintextSize: number }}
+ *            plaintextSize: number, srcMap: object[], report: object }}
+ * @throws {CompileError} for source outside the subset, or over a fixed limit
+ *   (code size, operand stack; see limits.js)
  */
 export function compile(source, opts = {}) {
   const rand = () => (Math.random() * 0xffffffff) >>> 0;
@@ -82,25 +102,32 @@ export function compile(source, opts = {}) {
   const keyB = opts.keyB !== undefined ? opts.keyB >>> 0 : DEFAULT_KEY_B;
   const nonce = opts.nonce !== undefined ? opts.nonce >>> 0 : 0;
 
-  // Control-flow flattening on by default: scrambles the program into a
-  // dispatcher loop so the bytecode's structure isn't readable linearly.
-  const instrs =
-    opts.flatten === false
-      ? generate(program)
-      : flatten(
-          program,
-          flattenSeed,
-          opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {},
-        );
-
-  const asmOpts = {};
+  const asmOpts = opts.flatten === false ? {} : { denseOps: FLATTENED_DENSE_OPS };
   if (opts.weave !== undefined) asmOpts.weave = opts.weave;
   if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
   if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;
   if (opts.fuse !== undefined) asmOpts.fuse = opts.fuse;
   if (opts.fuseRate !== undefined) asmOpts.fuseRate = opts.fuseRate;
   const asm = new Assembler(program.globals.length, layoutSeed, asmOpts);
-  const plaintext = asm.assemble(instrs);
+  let plaintext;
+  try {
+    const linear = generate(program);
+    checkStack(program, linear, asm.splitDepth);
+    // Control-flow flattening on by default: scrambles the program into a
+    // dispatcher loop so the bytecode's structure isn't readable linearly.
+    const instrs =
+      opts.flatten === false
+        ? linear
+        : flatten(
+            program,
+            flattenSeed,
+            opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {},
+          );
+    plaintext = asm.assemble(instrs);
+  } catch (e) {
+    if (e instanceof CodeTooLarge || isStackOverflow(e)) throw oversize(e, source);
+    throw e;
+  }
   const plaintextSize = plaintext.length;
 
   // M54: protection report. The assembler counted what each obfuscation pass did
@@ -141,7 +168,45 @@ export function compile(source, opts = {}) {
   };
 }
 
-export { CompileError } from "./frontend-ts.js";
+// Refuse a program that cannot fit the VM's operand stack: it would build, load,
+// and then trap with stack-overflow on the tick that takes its deepest path.
+function checkStack(program, linear, splitDepth) {
+  const { slots, path } = stackNeed(linear);
+  // A deeper constant split pushes one more value per level.
+  const reserve = STACK_RESERVE + Math.max(0, splitDepth - DEFAULT_SPLIT_DEPTH);
+  if (slots + reserve <= STACK_CAP) return;
+  const calls = path.length > 1 ? ` along ${path.map((f) => `${f}()`).join(" -> ")}` : "";
+  throw new CompileError(
+    `\`tick()\` needs ${slots} operand-stack slots at its deepest point${calls} (locals, arguments and intermediate values); at most ${STACK_CAP - reserve} are available — use fewer locals, or keep the values in a state array`,
+    program.positionOf(path[path.length - 1]),
+  );
+}
+
+// Turn "the code does not fit" into an error that says where the code comes
+// from. Only reached on failure, so it may compile the source once more to get
+// the source positions a build with `srcMap: false` left out.
+function oversize(e, source) {
+  const program = compileSource(source);
+  const functions = codeByFunction(program);
+  const [largest] = functions;
+  const { src } = largest.statement;
+  const at = src && framePosition(source, src.line, src.col);
+  if (isStackOverflow(e)) return new CompileError(TOO_DEEP, at);
+  const total = functions.reduce((sum, f) => sum + f.bytes, 0);
+  const share = (bytes) => `${Math.round((100 * bytes) / total)}% of the code`;
+  // One dominant statement (a big table, a switch, a hash) is the thing to
+  // change; otherwise it is the function as a whole.
+  const one = at && largest.statement.bytes * 4 >= total;
+  const where = one
+    ? `the statement at line ${src.line}, in ${largest.name}() (${share(largest.statement.bytes)})`
+    : `${largest.name}() (${share(largest.bytes)})`;
+  return new CompileError(
+    `code too large for u16 jump targets: ${e.bytes} bytes, and a module holds at most ${MAX_CODE_BYTES}. The largest part is ${where}. Every case of a switch, element of a const array that is iterated or read with a runtime index, and element of a hash() costs code; the total also moves by up to about 10% with the random seeds of each build`,
+    one ? at : program.positionOf(largest.name),
+  );
+}
+
+export { CompileError };
 
 // Portable-artifact (de)serialization — the bundler-agnostic bridge used by the
 // `ts2vault compile` CLI and by any consumer that carries compiled logic as a

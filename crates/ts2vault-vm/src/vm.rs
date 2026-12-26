@@ -111,10 +111,10 @@ impl Module {
         // [18..]) keyed by layout_seed, and compare. A patched byte — in the
         // code, the consts, or the layout seed — fails here. Digest is over the
         // plaintext module, so an attacker must re-encrypt after recomputing it.
-        let mut integrity: Vec<u8> = Vec::with_capacity(8 + buf.len().saturating_sub(HEADER));
-        integrity.extend_from_slice(&buf[6..14]);
-        integrity.extend_from_slice(&buf[HEADER..]);
-        if op::digest(layout_seed, &integrity) != stored_digest {
+        let mut digest = op::Digest::new(layout_seed);
+        digest.update(&buf[6..14]);
+        digest.update(&buf[HEADER..]);
+        if digest.finish() != stored_digest {
             return Err(Trap::BadDigest);
         }
 
@@ -143,8 +143,9 @@ impl Module {
 
         // Mask the code in memory so the plaintext bytecode is not resident
         // between ticks. The mask seed is derived from layout_seed (its
-        // derivation is hidden inside the obfuscated wasm); the plaintext only
-        // ever materializes in the per-tick scratch buffer, which is wiped.
+        // derivation is hidden inside the obfuscated wasm). The copy is masked in
+        // place, so after loading the plaintext exists only in the caller's
+        // `buf`, which the caller wipes, and then only in the per-tick scratch.
         let code_mask_seed = code_mask_seed_from(layout_seed);
         let mut code_enc = buf[code_start..].to_vec();
         crypto::xor_in_place(code_mask_seed, &mut code_enc);
@@ -177,17 +178,17 @@ impl Module {
     /// if they differ — i.e. the code or consts were patched in memory after
     /// load. `code` must be the ALREADY-UNMASKED code bytes (the caller unmasks
     /// once into its scratch and passes it here, so this check adds no extra
-    /// unmask/allocation on a check tick). Mirrors exactly the input the
-    /// parse-time check hashed: the header integrity bytes [6..14] followed by
-    /// the consts-and-code body [18..].
+    /// unmask, allocation or copy of the code on a check tick). Mirrors exactly
+    /// the input the parse-time check hashed: the header integrity bytes [6..14]
+    /// followed by the consts-and-code body [18..].
     fn verify_integrity(&self, code: &[u8]) -> Result<(), Trap> {
-        let mut integrity: Vec<u8> = Vec::with_capacity(8 + self.consts.len() * 4 + code.len());
-        integrity.extend_from_slice(&self.header_integrity);
+        let mut digest = op::Digest::new(self.layout_seed);
+        digest.update(&self.header_integrity);
         for c in &self.consts {
-            integrity.extend_from_slice(&c.to_le_bytes());
+            digest.update(&c.to_le_bytes());
         }
-        integrity.extend_from_slice(code);
-        if op::digest(self.layout_seed, &integrity) != self.stored_digest {
+        digest.update(code);
+        if digest.finish() != self.stored_digest {
             return Err(Trap::BadDigest);
         }
         Ok(())
@@ -301,7 +302,9 @@ impl Vm {
         Vm {
             module,
             globals: vec![0; g],
-            stack: Vec::with_capacity(64),
+            // All of it at once: a stack that grew would leave its old, smaller
+            // self on the heap with the values in it.
+            stack: Vec::with_capacity(STACK_CAP),
             draw: Vec::new(),
             fp: 0,
             call_stack: Vec::with_capacity(16),
@@ -361,38 +364,50 @@ impl Vm {
     pub fn tick(&mut self) -> Result<(), Trap> {
         // Unmask the code into the scratch for just this tick; wipe it on exit.
         // The plaintext bytecode is only resident while a tick is running.
+        // (The first fill sizes the scratch exactly and later ones reuse it, so
+        // it never moves and leaves a copy behind.)
         self.code_scratch.clear();
         self.code_scratch.extend_from_slice(&self.module.code_enc);
         crypto::xor_in_place(self.module.code_mask_seed, &mut self.code_scratch);
 
+        let result = self.run_checked();
+
+        // However the tick ended: a trap must not leave the plaintext behind.
+        self.wipe_working_memory();
+        result
+    }
+
+    /// Clear what a tick worked with: the unmasked code, and the operand stack,
+    /// which held unmasked constants and every intermediate value.
+    fn wipe_working_memory(&mut self) {
+        crypto::wipe(&mut self.code_scratch);
+        // Popped values are still there, past the end of the Vec.
+        self.stack.clear();
+        for slot in self.stack.spare_capacity_mut() {
+            // SAFETY: `slot` is a valid, aligned, exclusive reference; writing
+            // an i32 initializes it. Volatile for the reason given in `wipe`.
+            unsafe { core::ptr::write_volatile(slot.as_mut_ptr(), 0) };
+        }
+    }
+
+    /// One tick over the code in `self.code_scratch`, already unmasked by `tick`,
+    /// which also wipes it afterwards. Separate so that no way out can skip that.
+    fn run_checked(&mut self) -> Result<(), Trap> {
         // Runtime anti-tamper: re-verify the decrypted module's digest on the
         // first tick and every INTEGRITY_CHECK_INTERVAL ticks thereafter. A
         // patch to the in-memory code between ticks (e.g. via a debugger) is
         // caught here and traps, not silently executed. We verify against the
         // scratch we just unmasked, so the check costs no extra unmask/alloc.
         if self.ticks_since_check == 0 {
-            if let Err(e) = self.module.verify_integrity(&self.code_scratch) {
-                // Wipe before bailing so the plaintext never outlives the tick.
-                for b in self.code_scratch.iter_mut() {
-                    *b = 0;
-                }
-                return Err(e);
-            }
+            self.module.verify_integrity(&self.code_scratch)?;
             self.ticks_since_check = INTEGRITY_CHECK_INTERVAL;
         }
         self.ticks_since_check -= 1;
 
-        let result = self.run_unmasked();
-
-        // Wipe the plaintext scratch regardless of how the tick ended.
-        for b in self.code_scratch.iter_mut() {
-            *b = 0;
-        }
-        result
+        self.run_unmasked()
     }
 
-    /// The interpreter loop, reading from `self.code_scratch` (already unmasked
-    /// by `tick`). Separated so `tick` can always wipe the scratch afterward.
+    /// The interpreter loop, reading from `self.code_scratch`.
     fn run_unmasked(&mut self) -> Result<(), Trap> {
         let mut pc: usize = 0;
         let mut steps: u32 = 0;
@@ -1382,6 +1397,58 @@ mod tests {
         let mut unmasked = Vec::new();
         m.unmask_code_into(&mut unmasked);
         assert_eq!(unmasked, plain, "unmasking restores the plaintext code");
+    }
+
+    #[test]
+    fn a_tick_leaves_no_code_and_no_operands_behind() {
+        // Every slot of both working buffers, the ones past the end included,
+        // after a tick that ends normally, one that traps, and one refused by the
+        // integrity check. The whole-memory search is a wasm-level test
+        // (packages/compiler/test/memory.test.js).
+        fn assert_wiped(vm: &mut Vm, when: &str) {
+            assert!(!vm.code_scratch.is_empty(), "{when}: the tick unmasked");
+            assert!(vm.code_scratch.iter().all(|&b| b == 0), "{when}: code");
+            assert!(vm.stack.is_empty(), "{when}: stack");
+            assert!(vm.stack.capacity() >= STACK_CAP, "{when}: never regrown");
+            for slot in vm.stack.spare_capacity_mut() {
+                // SAFETY: wipe_working_memory wrote every one of them.
+                assert_eq!(unsafe { slot.assume_init() }, 0, "{when}: operand");
+            }
+        }
+        let l = OpLayout::derive(TEST_SEED);
+        // global[0] = 77 / global[1]
+        let mut code = vec![b(&l, Op::PushI)];
+        code.extend_from_slice(&77i32.to_le_bytes());
+        code.push(b(&l, Op::LoadG));
+        code.extend_from_slice(&1u16.to_le_bytes());
+        code.push(b(&l, Op::Div));
+        code.push(b(&l, Op::StoreG));
+        code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::Halt));
+
+        let mut vm = Vm::new(Module::parse(&module_bytes(2, code)).unwrap());
+        vm.set_global(1, 7);
+        assert_eq!(vm.tick(), Ok(()));
+        assert_eq!(vm.get_global(0), 11);
+        assert_wiped(&mut vm, "ok");
+        vm.set_global(1, 0);
+        assert_eq!(vm.tick(), Err(Trap::DivByZero));
+        assert_wiped(&mut vm, "trap");
+        vm.module.code_enc[0] ^= 1;
+        vm.ticks_since_check = 0;
+        assert_eq!(vm.tick(), Err(Trap::BadDigest));
+        assert_wiped(&mut vm, "refused");
+    }
+
+    #[test]
+    fn the_digest_does_not_depend_on_how_its_input_is_split() {
+        let bytes: Vec<u8> = (0..64).map(|i| (i * 37 + 5) as u8).collect();
+        for cut in 0..=bytes.len() {
+            let mut d = op::Digest::new(TEST_SEED);
+            d.update(&bytes[..cut]);
+            d.update(&bytes[cut..]);
+            assert_eq!(d.finish(), op::digest(TEST_SEED, &bytes));
+        }
     }
 
     // --- M6: function support (CALL/RET + frame-relative locals) ---
