@@ -95,6 +95,7 @@ runtime-only).
 | M77 | Problems of real apps fixed: loading in Vitest, in web workers and on pages from another server, differences between the three renderers, recovery from a lost GPU context, instruction counts in `getStats()`, [integration.en.md](integration.en.md) |
 | M78 | `x >>> 0`, which gives other results than TypeScript, is a build error, and [language.en.md](language.en.md) shows how to write unsigned and random numbers. A read of a const array no longer costs more the longer the array is |
 | M79 | Causes of CI failures unrelated to the change removed: the fuzzer no longer puts a fragment where TypeScript itself misreads it, and the check in `memory.test.js` is corrected |
+| M80 | The weekly check of the obfuscated VM also searches its memory for decrypted code |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 

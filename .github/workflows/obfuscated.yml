@@ -2,9 +2,10 @@ name: Obfuscated build
 
 # Full validation of the self-built LLVM obfuscation toolchain: build the pass
 # plugin against LLVM 23, compile the VM to wasm32 with the plugin loaded into
-# rustc, and run the runtime suite against the OBFUSCATED wasm. A green run is
-# evidence that the plugin still builds against the pinned LLVM and that the
-# obfuscated VM still behaves as the suite expects; it is a test, not a proof.
+# rustc, and run the runtime suite against the OBFUSCATED wasm, plus the test that
+# searches the VM's memory for decrypted code. A green run is evidence that the
+# plugin still builds against the pinned LLVM and that the obfuscated VM still
+# behaves as the tests expect; it is a test, not a proof.
 # It is heavy (a ~1.7GB LLVM download plus a toolchain image), so it does NOT
 # run per PR: it runs weekly and on demand. This is the only automated check of
 # the obfuscated VM.
@@ -54,15 +55,15 @@ jobs:
             -t ts2vault-obf:ci -f tools/docker/Dockerfile .
           df -h /
 
-      # Runs the suite on a plain VM first, then on the obfuscated one, so a
+      # Runs the tests on a plain VM first, then on the obfuscated one, so a
       # failure says which of the two it belongs to.
-      - name: Build obfuscated VM + run the runtime suite
+      - name: Build obfuscated VM + run the tests
         run: |
           docker run --rm -v "$PWD":/work ts2vault-obf:ci \
             /work/tools/docker/build-obfuscated.sh
 
       # A different seed must yield a materially different obfuscated binary and
-      # still pass the suite — the per-build variance. The plain VM was already
+      # still pass the tests — the per-build variance. The plain VM was already
       # checked in the previous step.
       - name: Verify per-build variance (second seed)
         run: |

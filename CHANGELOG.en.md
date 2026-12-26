@@ -32,7 +32,7 @@ compiles `.ts2` (a strict TypeScript subset) to custom bytecode and runs it on a
 Rust→wasm32 custom VM. It protects client-side logic with obfuscation
 (encryption, polymorphism, control-flow flattening, tamper detection, key
 rotation), and the repository includes tools that measure and check that
-protection. This consolidates milestones M1–M79; the full implementation history
+protection. This consolidates milestones M1–M80; the full implementation history
 is in [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 Bytecode VERSION: **9** (7 with M40's `MULFP`/`DIVFP`, 8 with M45's `FUSE`, 9 with
@@ -247,7 +247,7 @@ M47's `ISQRT`).
 - **CI runs the code in the documentation** (`npm run test:install`). It takes the
   commands and the code from the quickstart and the CLI page, in Japanese and English,
   installs into fresh apps, and checks them in a real browser. (M75)
-- The LLVM-obfuscated VM is checked weekly and on demand. (M71)
+- The LLVM-obfuscated VM is checked weekly and on demand. (M71, M80)
 - **Release artifacts workflow**. On a `v*` tag or by hand, it packs the three
   packages, checks that the VM wasm is included, and stores the tarballs. It does not
   publish to npm. (M70)

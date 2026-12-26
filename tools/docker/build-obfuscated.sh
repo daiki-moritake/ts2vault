@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build ts2vault's obfuscation plugin, compile the VM to wasm32 with the plugin
-# loaded into rustc's LLVM, and run the runtime suite against the result. Run
-# INSIDE the ts2vault-obf container, after `npm ci` at the repo root on the host:
+# loaded into rustc's LLVM, and run the runtime suite and the compiler's memory
+# test against the result. Run INSIDE the ts2vault-obf container, after `npm ci` at
+# the repo root on the host:
 #
 #   docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 #
@@ -34,7 +35,7 @@ if [ "$NODE_MAJOR" -lt 20 ]; then
   echo "FATAL: this image has no Node 20 or later. Rebuild it from tools/docker/Dockerfile."
   exit 1
 fi
-# The packages the runtime suite and the compiler it imports declare.
+# The packages the runtime and the compiler declare; the tests need both.
 MISSING="$(cd "$REPO" && node -e '
   const { existsSync, readFileSync } = require("node:fs");
   const missing = new Set();
@@ -52,9 +53,14 @@ if [ -n "$MISSING" ]; then
   exit 1
 fi
 
-# The suite loads exactly $WASM and drives real ticks through it (branches, loops,
-# traps, draw buffer, crypto/layout parity).
-run_suite() { ( cd "$REPO/packages/runtime" && node --test ); }
+# The runtime suite loads exactly $WASM and drives real ticks through it (branches,
+# loops, traps, draw buffer, crypto/layout parity). The memory test then searches the
+# VM's memory for decrypted code: the plugin rewrites the code that wipes it, and may
+# spill values where the plain VM does not.
+run_suite() {
+  ( cd "$REPO/packages/runtime" && node --test ) &&
+    ( cd "$REPO/packages/compiler" && node --test test/memory.test.js )
+}
 
 # Both builds use the same compiler and turn LTO off, so the plugin is the only
 # difference between them. (Why no LTO: our passes are appended to each codegen
@@ -76,7 +82,7 @@ else
   echo "== 1/4  Baseline: the plain VM, same compiler, no plugin ($TOOLCHAIN) =="
   build_vm ""
   run_suite || {
-    echo "FATAL: the runtime suite fails on the PLAIN VM built in this container."
+    echo "FATAL: the tests fail on the PLAIN VM built in this container."
     echo "The obfuscation was not involved. Fix this first."
     exit 1
   }
@@ -121,16 +127,16 @@ build_vm "\
 --cfg ts2vault_obf_seed=\"${TS2VAULT_OBF_SEED}\" \
 -A unexpected_cfgs"
 
-echo "== 4/4  Run the runtime suite against the obfuscated VM =="
+echo "== 4/4  Run the tests against the obfuscated VM =="
 if run_suite; then
-  echo "   PASS: the runtime suite passes on the obfuscated VM"
+  echo "   PASS: the tests pass on the obfuscated VM"
 elif [ "$TS2VAULT_OBF_SKIP_BASELINE" = 1 ]; then
-  echo "FATAL: the runtime suite fails on the obfuscated VM (seed $TS2VAULT_OBF_SEED)."
+  echo "FATAL: the tests fail on the obfuscated VM (seed $TS2VAULT_OBF_SEED)."
   echo "The cause is not known from this run, because the baseline was skipped. Run again"
   echo "without TS2VAULT_OBF_SKIP_BASELINE to see whether the plain VM fails too."
   exit 1
 else
-  echo "FATAL: the runtime suite fails on the obfuscated VM (seed $TS2VAULT_OBF_SEED)"
+  echo "FATAL: the tests fail on the obfuscated VM (seed $TS2VAULT_OBF_SEED)"
   echo "but passed on the plain VM from the same compiler (step 1). The plugin is the only"
   echo "difference between the two builds, so look there first."
   exit 1
