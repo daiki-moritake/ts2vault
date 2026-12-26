@@ -52,7 +52,9 @@ test("memory: the search finds a planted copy, and nothing in a fresh VM", () =>
   assert.deepEqual(findCode(vm, code), []);
   const at = vm.exports.c(100) + 3; // at an odd address, and only a part
   new Uint8Array(vm.memory.buffer).set(code.subarray(37, 37 + 31), at);
-  assert.equal(findCode(vm, code).length, 1);
+  // The one whole window in it. About 1 build in 100 has the same 16 bytes elsewhere in
+  // its code as well, and then finds that window too.
+  assert.ok(findCode(vm, code).includes(48));
 });
 
 test("memory: no decrypted code after loading, between ticks or after a trap", () => {
