@@ -42,7 +42,7 @@ jobs:
 
       # This also builds the VM wasm. The vite plugin ships it: its `prepack` copies
       # it from the crate build into packages/vite-plugin/wasm/, and fails if there is
-      # none or if it cannot open a default build.
+      # none, if it cannot open a default build, or if the sources give another one.
       - uses: ./.github/actions/setup
 
       # The tarballs are made from the tree that passed these.

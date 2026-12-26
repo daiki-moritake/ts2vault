@@ -9,24 +9,43 @@
 //
 // `prepack` runs it with --strict. A package without a VM, or with one that cannot
 // open a default build (it was built with a private TS2VAULT_KEY_B), is broken for
-// everyone who installs it, and npm never lets a version be replaced. So packing
-// fails instead.
+// everyone who installs it. One with a VM from older Rust sources works, but lacks the
+// fixes made since, and nothing else would show it: the bytecode version only moves
+// when the format does. npm never lets a version be replaced, so packing fails instead.
 
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { execSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const strict = process.argv.includes("--strict");
 const here = dirname(fileURLToPath(import.meta.url));
-const src = resolve(
-  here,
-  "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
-);
+const repo = resolve(here, "../../..");
+const WASM = "wasm32-unknown-unknown/release/ts2vault_vm.wasm";
+const src = join(repo, "crates/ts2vault-vm/target", WASM);
 const dest = resolve(here, "../wasm/ts2vault_vm.wasm");
 
 function refuse(problem, fix) {
   console.error(`[ts2vault] not packing @ts2vault/vite: ${problem}\n    ${src}\n  ${fix}`);
   process.exit(1);
+}
+
+// What the Rust sources give right now, with the default key. The build is reproducible
+// and takes a second or two, so comparing bytes is exact where file dates are not: a
+// VM copied here from elsewhere is as new as any. It goes to a folder of its own, to
+// leave the VM of this checkout as it is.
+async function buildFromSource() {
+  const { scripts } = JSON.parse(await readFile(join(repo, "package.json"), "utf8"));
+  const target = await mkdtemp(join(tmpdir(), "ts2vault-pack-"));
+  const env = { ...process.env, CARGO_TARGET_DIR: target };
+  delete env.TS2VAULT_KEY_B;
+  try {
+    execSync(scripts["build:vm"], { cwd: repo, env, stdio: "pipe" });
+    return await readFile(join(target, WASM));
+  } finally {
+    await rm(target, { recursive: true, force: true });
+  }
 }
 
 let bytes;
@@ -61,6 +80,23 @@ if (strict) {
       "It was built with a private TS2VAULT_KEY_B, or by another version. Unset the variable and\n" +
         "  run `npm run build:vm` again. (For your own app, keep the private VM out of the package and\n" +
         "  point the plugin's { wasmPath } at it: docs/quickstart.md, section 5.)",
+    );
+  }
+
+  let current;
+  try {
+    current = await buildFromSource();
+  } catch (e) {
+    refuse(
+      "could not build the Rust sources, to check that this VM wasm is up to date:",
+      `The build said:\n${e.stderr ?? e.message}`,
+    );
+  }
+  if (!current.equals(bytes)) {
+    refuse(
+      "this VM wasm is not what the Rust sources in this checkout give:",
+      "It is out of date, or was built by another toolchain. Run `npm run build:vm`, then the\n" +
+        "  tests, because they ran with this VM, and pack again.",
     );
   }
 }
