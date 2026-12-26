@@ -188,7 +188,8 @@ The Vite plugin emits the table as the `srcMap` export of a `?vault` module:
   a caret to `console.error`.
 - **In a production build** the table is empty, because it tells code that came from the source apart
   from decoys and filler ([security.en.md](security.en.md) §7). A trap then has its name and `pc` but
-  no line. `ts2vault({ srcMap: true })` puts the positions in, never the source text.
+  no line, and `frame` is one line with the name. `ts2vault({ srcMap: true })` puts the positions in,
+  never the source text.
 
 ## Performance: steps per tick (M38)
 

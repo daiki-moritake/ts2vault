@@ -56,8 +56,10 @@ export interface Ts2VaultOptions {
    * The table lists only code that came from the source, never the decoys and
    * filler the obfuscation adds, so whoever has decoded the bytecode can use it to
    * tell the two apart. Without it a trap still reports its name and VM offset
-   * (`pc`), with `line` `-1`. `true` puts the positions into production builds
-   * too. The source text itself is only ever attached in dev.
+   * (`pc`), but the object passed to `onTrap` has no `line`, `col` or `src`, its
+   * `frame` is just the header with the name, and `VaultModule.lastTrapLine` is
+   * `-1`. `true` puts the positions into production builds too. The source text
+   * itself is only ever attached in dev.
    */
   srcMap?: boolean;
   /**

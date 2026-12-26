@@ -85,6 +85,29 @@ test("VaultController ticks, reads state, and recovers from a trap in the real V
   assert.equal(ctl.get("score"), 0, "3 !== 4");
 });
 
+// A production build has no position table by default. Whatever an app does with
+// `frame` in dev has to go on working there.
+test("a trap has a printable frame, and a position only if the module has the table", async () => {
+  const { srcMap } = compile(SRC, { seed: 1 });
+  const { srcMap: none, ...logic } = await buildLogic();
+  assert.deepEqual(none, []);
+  const trapWith = async (table) => {
+    let info;
+    const cbs = { onTrap: (i) => (info = i) };
+    new VaultController(await loadVm(WASM_BYTES), { ...logic, srcMap: table }, cbs).tick();
+    return info;
+  };
+
+  const bare = await trapWith([]);
+  assert.equal(bare.frame, "[ts2vault] runtime trap: div-by-zero");
+  assert.ok(bare.pc >= 0);
+  for (const key of ["line", "col", "src", "srcText"]) assert.ok(!(key in bare), key);
+
+  const located = await trapWith(srcMap);
+  assert.equal(located.line, 9);
+  assert.match(located.frame, /^\[ts2vault\] runtime trap: div-by-zero\n {2}at <ts2>:9:\d+$/);
+});
+
 test("VaultController seeds from `initial` and recover(init) overrides it", async () => {
   const logic = await buildLogic();
   const vm = await loadVm(WASM_BYTES);

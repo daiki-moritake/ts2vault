@@ -6,8 +6,8 @@ import type { TrapClassification, SrcMapEntry, VaultModule, VmSource } from "./i
 
 /**
  * A trap classification enriched with M36 source diagnostics and an M37
- * printable `frame`. `line`/`col`/`src`/`frame`/`srcText` are absent (never
- * `null`) when nothing mapped.
+ * printable `frame`. `line`/`col`/`src`/`srcText` are absent (never `null`) when
+ * nothing mapped, which is the default in a production build.
  */
 export interface TrapEvent extends TrapClassification {
   /** Faulting VM code offset, or `-1`. */
@@ -15,8 +15,11 @@ export interface TrapEvent extends TrapClassification {
   line?: number;
   col?: number;
   src?: { line: number; col: number };
-  /** A ready-to-print diagnostic (header + `at file:line:col` + code frame). */
-  frame?: string;
+  /**
+   * A ready-to-print diagnostic: a header with the trap's name, then
+   * `at file:line:col` if a position mapped, then a code frame in dev.
+   */
+  frame: string;
   /** The raw source line of the faulting position (DEV builds only). */
   srcText?: string;
 }
