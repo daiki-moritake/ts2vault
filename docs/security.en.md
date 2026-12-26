@@ -92,6 +92,12 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
   next check, **within at most 240 ticks**. It is not caught at once: up to 239
   ticks can run the altered code and return `ok` before that. Logic that ticks
   only a few times, such as a license check, may be finished by then.
+- A refused load gives its reason, as far as the VM can tell. Bytes altered or cut
+  off after the build give `bad-digest`; damage to the header can also show as
+  `truncated`, `bad-version` or `bad-magic`. A wrong `seedA`, a `keyB` that is not
+  the one in the wasm, a wrong `nonce` and bytes that are not a module all give
+  `bad-magic`: each of them decrypts to noise, so the VM cannot tell them apart, and
+  the error `VaultModule.create()` throws names all four.
 - **The decrypted instructions are in linear memory only while a module loads and
   while a tick runs.** Between ticks the code is masked. Loading decrypts it into
   one temporary buffer and each tick unmasks it into one scratch buffer. Both are
@@ -131,9 +137,7 @@ npm run build   # the plugin picks up process.env.TS2VAULT_KEY_B automatically
 
 If unset, both sides use a shared default (development and tests just work). A
 module encrypted with a `keyB` that does not match the wasm side fails to load
-with `bad-magic`. The VM cannot tell this from a wrong `seedA`, a wrong `nonce` or
-bytes that are not a module, because all of them decrypt to noise. The error
-`VaultModule.create()` throws names all four.
+with `bad-digest`.
 
 > ⚠️ **The default `seedB` (`keyB`) is not a secret.** The default value lives in
 > the source tree in the clear (`DEFAULT_KEY_B`), so **in a public repository
