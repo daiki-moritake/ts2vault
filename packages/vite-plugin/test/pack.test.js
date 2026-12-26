@@ -69,7 +69,8 @@ async function checkout(t, { crate, bundled } = {}) {
 async function copyWasm(repo, ...flags) {
   const script = join(repo, "packages/vite-plugin/scripts/copy-wasm.mjs");
   // A key left in the shell after a production build must not decide what is packed.
-  const env = { ...process.env, TS2VAULT_KEY_B: "0x1234" };
+  // Plain text to match, also where the environment asks for colors, as CI does.
+  const env = { ...process.env, TS2VAULT_KEY_B: "0x1234", CARGO_TERM_COLOR: "never" };
   const r = spawnSync(process.execPath, [script, ...flags], { env, encoding: "utf8" });
   const dest = join(repo, BUNDLED_REL);
   return { ...r, copied: existsSync(dest) ? await readFile(dest) : null };
