@@ -145,3 +145,62 @@ export class CompileError extends Error {
  * goes stale when a new opcode bumps it.
  */
 export const VERSION: number;
+
+/**
+ * The on-disk format version of a {@link PortableArtifact}. Independent of the
+ * bytecode wire {@link VERSION} (which lives inside the module bytes).
+ */
+export const ARTIFACT_FORMAT: number;
+
+/**
+ * A JSON-safe, bundler-agnostic representation of a {@link CompileResult} — the
+ * shape written by the `ts2vault compile` CLI and read by {@link deserializeArtifact}.
+ * The `module` bytes are base64 and `globalIndex` is an entries array so the whole
+ * thing survives `JSON.stringify`. The secret split-key half (`keyB`) is NOT included.
+ */
+export interface PortableArtifact {
+  format: number;
+  module: string;
+  seed: number;
+  nonce: number;
+  globals: string[];
+  globalIndex: Array<[string, number]>;
+  srcMap: Array<{ pc: number; line: number; col: number }>;
+  wasm: string;
+  bytecodeVersion?: number;
+  plaintextSize?: number;
+  build?: { layoutSeed: number; flattenSeed: number; hashSeed: number };
+  report?: ProtectionReport;
+}
+
+/**
+ * The runtime "logic object" {@link deserializeArtifact} returns — drop-in for
+ * `VaultModule.create(vm, o.module, o.seed, o.globalIndex, o.nonce, o.srcMap)` and
+ * for the 2nd argument of the runtime's VaultController / framework bindings.
+ */
+export interface ArtifactLogic {
+  module: Uint8Array;
+  seed: number;
+  nonce: number;
+  globals: string[];
+  globalIndex: Map<string, number>;
+  srcMap: Array<{ pc: number; line: number; col: number }>;
+  wasm: string;
+}
+
+/**
+ * Serialize a {@link compile} result to a JSON-safe {@link PortableArtifact}.
+ * Pure data-shuffling — never re-compiles or changes an emitted byte.
+ * @param wasmPath relative path/filename a consumer should fetch the VM wasm from.
+ */
+export function serializeArtifact(
+  result: CompileResult,
+  opts?: { wasmPath?: string },
+): PortableArtifact;
+
+/**
+ * Reconstruct the runtime {@link ArtifactLogic} from a {@link PortableArtifact}
+ * (or its JSON string): `module` back to a Uint8Array, `globalIndex` back to a Map.
+ * @throws if the object is not a valid artifact or its `format` is unsupported.
+ */
+export function deserializeArtifact(json: PortableArtifact | string): ArtifactLogic;

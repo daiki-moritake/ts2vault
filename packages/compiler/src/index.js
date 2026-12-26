@@ -143,6 +143,12 @@ export function compile(source, opts = {}) {
 
 export { CompileError } from "./frontend-ts.js";
 
+// Portable-artifact (de)serialization — the bundler-agnostic bridge used by the
+// `ts2vault compile` CLI and by any consumer that carries compiled logic as a
+// `.vault.json` instead of going through the Vite plugin. Pure data-shuffling;
+// never re-compiles or changes an emitted byte.
+export { serializeArtifact, deserializeArtifact, ARTIFACT_FORMAT } from "./artifact.js";
+
 // The current bytecode wire-format VERSION, re-exported so a consumer (e.g. the
 // playground's Bytecode pane) can display it without hardcoding a number that
 // goes stale when a new opcode bumps it. See src/opcodes.js. (Imported at the top

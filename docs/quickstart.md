@@ -18,7 +18,7 @@ ts2vault の `@ts2vault/vite` は **Vite プラグイン**です。したがっ�
 | **Svelte / SvelteKit**           | ✅ 公式  | `@ts2vault/runtime/svelte` の `vaultCanvas` / `createVault` を同梱（SvelteKit は VM を**クライアントのみ**で） |
 | バニラ JS + Vite                 | ✅       | `loadVm` + `VaultModule.create` を直接使う最小構成                    |
 | Astro（Vite ベース）             | ✅       | アイランドをクライアントで水和し、その中で VM を動かす               |
-| **Next.js（既定）/ webpack 等**  | ❌       | Vite を使わないため非対応。Vite ベースへ寄せるか別経路が必要         |
+| **Next.js（既定）/ webpack 等**  | ⚠️ CLI 経由 | プラグインは Vite 専用。CLI（`ts2vault compile`）で成果物を書き出せばどのバンドラでも読めます → [cli.md](cli.md) |
 
 > このクイックスタートは **React + Vite** を軸に、最小の手順を示します。
 > Vue・Svelte には公式バインディングがあり（[Vue](#vue-の公式バインディング) /
