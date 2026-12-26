@@ -192,6 +192,21 @@ test("preparing a release changes the versions and turns [Unreleased] into its s
   );
 });
 
+// It puts "Nothing yet." back after every release, and people add their entries below it.
+test("preparing a release drops the placeholder above the entries", async (t) => {
+  const dir = await project(t, { ja: `まだありません。\n\n${JA}`, en: `Nothing yet.\n\n${EN}` });
+  assert.equal(script(dir, "prepare-release.mjs", "0.2.0").status, 0);
+  for (const [path, nothing, text] of [
+    ["CHANGELOG.md", "まだありません。", JA],
+    ["CHANGELOG.en.md", "Nothing yet.", EN],
+  ]) {
+    const log = await readFile(join(dir, path), "utf8");
+    assert.equal(log.split(nothing).length, 2, path);
+    assert.match(log, /^# Log\n\n## \[Unreleased\]\n\n.+\n\n## \[0\.2\.0\]/);
+    assert.ok(log.includes(`\n\n${text}\n\n## [0.1.0]`), log);
+  }
+});
+
 test("a release that cannot be prepared changes nothing", async (t) => {
   const dir = await project(t, { ja: JA }); // the English changelog says nothing
   for (const [args, why] of [
@@ -334,7 +349,7 @@ esac
   await chmod(join(dir, "gh"), 0o755);
   const release = async (env) => {
     await rm(join(dir, "calls"), { force: true });
-    const { status, stdout } = bash(code, dir, {
+    const { status, stdout, stderr } = bash(code, dir, {
       PATH: `${dir}:${process.env.PATH}`,
       GH_REPO: "me/repo",
       GITHUB_SHA: "abc",
@@ -343,6 +358,8 @@ esac
       GITHUB_STEP_SUMMARY: join(dir, "summary"),
       ...env,
     });
+    // Nothing but gh: any other program would complain about these files.
+    assert.equal(stderr, "");
     return { status, stdout, calls: await readFile(join(dir, "calls"), "utf8") };
   };
   const asked = "api repos/me/repo/commits/main --jq .sha\n";
@@ -368,12 +385,37 @@ esac
 // What the release job is allowed to do is checked in ci-workflows.test.js.
 test("a release waits for every other job, and for the checks of its tarballs", async () => {
   const { yml, text } = await workflow("ci.yml", "release");
-  assert.match(text, /^ {6}needs\.package\.outputs\.release == 'true'$/m);
+  // The whole condition: always() or !cancelled() in it would no longer wait for success.
+  assert.equal(
+    text
+      .match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)[1]
+      .replace(/\s+/g, " ")
+      .trim(),
+    "github.repository == 'daiki-moritake/ts2vault' && " +
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && " +
+      "needs.package.outputs.release == 'true'",
+  );
+  assert.deepEqual(text.match(/^ {6}- .*$/gm), [
+    "      - name: Download the tarballs and the notes",
+    "      - name: Create the tag and the GitHub Release",
+  ]);
   const jobs = [...yml.split(/^jobs:\n/m)[1].matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]);
   const needs = text.match(/^ {4}needs: \[(.+)\]$/m)[1].split(", ");
   assert.deepEqual([...needs, "release"], jobs);
 
   const artifacts = await workflow("release-artifacts.yml", "pack");
+  // A job that may fail counts as passed.
+  for (const file of [yml, artifacts.yml]) assert.doesNotMatch(file, /continue-on-error/);
+
+  // The files that `pack` checked, by id. Without an id the action would take all artifacts.
+  for (const [where, line] of [
+    [artifacts.text, "        id: upload\n        uses: actions/upload-artifact@"],
+    [artifacts.text, "      artifact: ${{ steps.upload.outputs.artifact-id }}\n"],
+    [artifacts.yml, "      artifact:\n"],
+    [artifacts.yml, "        value: ${{ jobs.pack.outputs.artifact }}\n"],
+    [text, "          artifact-ids: ${{ needs.package.outputs.artifact }}\n"],
+  ])
+    assert.ok(where.includes(line), line);
   assert.match(artifacts.text, /run: node scripts\/check-release\.mjs --tarballs dist-release$/m);
   assert.match(
     (await workflow("release-artifacts.yml", "plan")).text,

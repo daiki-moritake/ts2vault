@@ -50,6 +50,7 @@ Then open the PR:
 
 ```bash
 git switch -c release/v0.2.0
+git add docs/releases      # takes in a text of your own, if you wrote one
 git commit -am "chore(release): v0.2.0"
 git push -u origin release/v0.2.0
 gh pr create --fill
@@ -89,13 +90,14 @@ People without Rust install from the "Assets" of this Release
 
 | What happened | What to do |
 | --- | --- |
-| CI failed on `main` | Nothing was published. Merge a PR that fixes it, and its CI run publishes |
-| Only the `release` job failed | It leaves no tag and no Release. Choose **Re-run failed jobs** on the page of the run |
+| CI failed on `main` | Nothing was published. If the cause is outside the code, such as a failed download, choose **Re-run failed jobs** on the page of the run. Otherwise merge a PR that fixes it, and its CI run publishes |
+| Only the `release` job failed | Normally it leaves no tag and no Release. Choose **Re-run failed jobs** on the page of the run |
+| There is a tag, but no Release | An error at GitHub in the middle of publishing can cause this. First run the job again, as in the row above. If `main` has moved on and nothing is published, delete the tag with `git push origin :refs/tags/v0.2.0`, and choose **Re-run all jobs** on the newest CI run of `main` |
 | The `release` job ended with "main has moved on" | The CI run of the next commit publishes |
 | Something in the published files is wrong | Fix it and release the **next version** |
 | Only the text needs a correction | Edit it on the page of the Release on GitHub |
 
-- **Do not delete or move the tag of a release.** Without its tag, the version counts as not
+- **Do not delete or move a tag that has a Release.** Without its tag, the version counts as not
   released, and the next time CI passes on `main`, other contents are published under the same number.
 - Do not create a tag by hand. CI then takes the version for released, and creates no Release.
 
@@ -106,7 +108,8 @@ gh workflow run release-artifacts.yml     # on GitHub; the artifact disappears a
 ```
 
 ```bash
-npm run build:vm                          # on your machine; needs Rust
+npm ci                                    # on your machine
+npm run build:vm                          # needs Rust
 mkdir -p ../ts2vault-pkgs
 npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
   --pack-destination ../ts2vault-pkgs

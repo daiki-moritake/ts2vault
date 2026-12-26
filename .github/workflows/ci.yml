@@ -187,15 +187,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-    concurrency:
-      group: release
-      cancel-in-progress: false
     steps:
+      # By id: `pack` made and checked these files. An artifact that another job uploads
+      # under the same name has another id, and then this step fails.
       - name: Download the tarballs and the notes
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ts2vault-release
+          artifact-ids: ${{ needs.package.outputs.artifact }}
           path: dist-release
+          merge-multiple: true # without it, an artifact given by id gets a folder of its own
 
       # Only the newest commit of main is released. GitHub does not let this token tag an
       # older one if a workflow file has changed since, and the run of the newer commit has

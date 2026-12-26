@@ -123,7 +123,8 @@ English: **[README.en.md](README.en.md)**
   見張り（①）、適用内容を可視化し（②）、ロジックを壊していないかを確かめます（③。算術の
   層は証明、モジュール全体はテスト）。上記の **🔬 測定三部作** を参照。
 - **配線はプラグイン 1 つ** — `@ts2vault/vite` が、コンパイルから独自 VM の wasm の配信までを
-  受け持ちます。パッケージはまだ npm にないので、リポジトリから作った tarball で導入します
+  受け持ちます。パッケージはまだ npm にないので、[Release](https://github.com/daiki-moritake/ts2vault/releases)
+  に添付した tarball か、リポジトリから作った tarball で導入します
   （[quickstart.md](docs/quickstart.md)。そのコマンドとコードは、変更のたびに CI が実行して
   確かめています）。
 - **Rust が必要なのは VM をビルドするとき** — リポジトリから導入するときと、本番用に自分の鍵を

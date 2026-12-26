@@ -51,6 +51,7 @@ npm に公開するリリースなら、ここで 3 パッケージの `private`
 
 ```bash
 git switch -c release/v0.2.0
+git add docs/releases      # 自分で書いた本文があれば、ここで入る
 git commit -am "chore(release): v0.2.0"
 git push -u origin release/v0.2.0
 gh pr create --fill
@@ -90,13 +91,14 @@ Rust のない人は、この Release の「Assets」から導入します
 
 | 起きたこと | すること |
 | --- | --- |
-| `main` の CI が失敗した | 何も公開されていません。直す PR をマージすると、その CI が公開します |
-| `release` ジョブだけが失敗した | タグも Release も残りません。実行のページで **Re-run failed jobs** を選びます |
+| `main` の CI が失敗した | 何も公開されていません。ダウンロードの失敗など、コードと関係のない原因なら、実行のページで **Re-run failed jobs** を選びます。コードが原因なら、直す PR をマージすると、その CI が公開します |
+| `release` ジョブだけが失敗した | ふつうは、タグも Release も残りません。実行のページで **Re-run failed jobs** を選びます |
+| タグはあるのに、Release がない | 公開の途中で GitHub 側のエラーが起きると、こうなることがあります。まず上の行のとおりに再実行します。`main` が先に進んでいて公開されないときは、`git push origin :refs/tags/v0.2.0` でタグを消し、`main` の最新の CI で **Re-run all jobs** を選びます |
 | `release` ジョブが「main has moved on」と表示して終わった | 次のコミットの CI が公開します |
 | 公開した中身に間違いがあった | 直して、**次のバージョン**を出します |
 | 本文だけを直したい | GitHub の Release のページで編集します |
 
-- **公開済みのタグを消したり、付け替えたりしないでください。** 消すと「まだ公開していない
+- **Release のあるタグを消したり、付け替えたりしないでください。** 消すと「まだ公開していない
   バージョン」に戻るので、次に `main` の CI が成功したときに、同じ番号で別の中身が公開されます。
 - 手でタグを付けないでください。CI はそのバージョンを公開済みとみなし、Release を作りません。
 
@@ -107,7 +109,8 @@ gh workflow run release-artifacts.yml     # GitHub で作る。成果物は 30 �
 ```
 
 ```bash
-npm run build:vm                          # 手元で作る。Rust が必要
+npm ci                                    # 手元で作る
+npm run build:vm                          # Rust が必要
 mkdir -p ../ts2vault-pkgs
 npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
   --pack-destination ../ts2vault-pkgs

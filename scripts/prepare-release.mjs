@@ -39,12 +39,13 @@ const now = new Date();
 const two = (n) => String(n).padStart(2, "0");
 const date = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 for (const [path, nothing] of Object.entries(NOTHING)) {
-  const text = read(path);
+  // The placeholder may still be there, above the entries that were added since.
+  const text = read(path).replace(`## [Unreleased]\n\n${nothing}\n`, "## [Unreleased]\n");
   const section = sectionOf(text, "Unreleased");
   const link = /^\[Unreleased\]: (\S+)\/compare\/v\S+\.\.\.HEAD$/m;
   if (!section || !link.test(text))
     refuse(`${path} has no [Unreleased] section, or no link for it`);
-  if (!section.body || section.body === nothing)
+  if (!section.body)
     refuse(`${path} says nothing under [Unreleased]. Describe the release there first.`);
   files[path] = text
     .replace("## [Unreleased]\n", `## [Unreleased]\n\n${nothing}\n\n## [${version}] - ${date}\n`)
@@ -75,6 +76,7 @@ Changed for ${version}:
 Read the changelogs once more, then open the release PR:
 
   git switch -c release/v${version}
+  git add docs/releases
   git commit -am "chore(release): v${version}"
   git push -u origin release/v${version}
   gh pr create --fill

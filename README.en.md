@@ -133,7 +133,8 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
   **🔬 measurement trilogy** above.
 - **One plugin does the wiring** — `@ts2vault/vite` takes care of everything from
   compiling to serving the VM's wasm. The packages are not on npm yet, so you install them
-  from tarballs you make from the repository ([quickstart.en.md](docs/quickstart.en.md), whose
+  from the tarballs of a [Release](https://github.com/daiki-moritake/ts2vault/releases), or from
+  tarballs you make from the repository ([quickstart.en.md](docs/quickstart.en.md), whose
   commands and code CI runs on every change).
 - **Rust is for building the VM** — you need it to install from the repository, and to put
   a key of your own into the VM for production. Once you have a built VM, developing and

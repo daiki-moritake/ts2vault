@@ -38,8 +38,8 @@ if (range !== version)
 
 if (values.tag !== undefined && values.tag !== `v${version}`)
   problems.push(
-    `the tag is ${values.tag}, but the packages are ${version}. Put the tag on a commit whose ` +
-      "packages already have its version (docs/releasing.md).",
+    `the tag is ${values.tag}, but the packages are ${version} in this checkout. Check out the ` +
+      "commit of the tag and run this again. Do not move the tag (docs/releasing.md).",
   );
 
 if (values.tarballs !== undefined) {

@@ -15,8 +15,9 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 >   上がり、古いモジュールは新 VM に `bad-version` で拒否されます（モジュールは毎
 >   ビルドの生成物なので運用影響はありません）。現在 **9**。
 >
-> パッケージはまだ npm 未公開（`private: true`）です。導入は、リポジトリから作る tarball か、
-> リポジトリの npm workspace で行います（[docs/quickstart.md](docs/quickstart.md)）。
+> パッケージはまだ npm 未公開（`private: true`）です。導入には、
+> [Release](https://github.com/daiki-moritake/ts2vault/releases) に添付した tarball、リポジトリから作る
+> tarball、リポジトリの npm workspace のどれかを使います（[docs/quickstart.md](docs/quickstart.md)）。
 
 ## [Unreleased]
 

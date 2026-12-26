@@ -23,6 +23,9 @@ on:
       version:
         description: The version of the packages
         value: ${{ jobs.plan.outputs.version }}
+      artifact:
+        description: The id of the artifact with the tarballs and the notes, if there is one
+        value: ${{ jobs.pack.outputs.artifact }}
   workflow_dispatch: {}
 
 permissions:
@@ -64,6 +67,8 @@ jobs:
     if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -93,6 +98,7 @@ jobs:
         run: node scripts/check-release.mjs --tarballs dist-release
 
       - name: Upload the tarballs and the notes
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ts2vault-release

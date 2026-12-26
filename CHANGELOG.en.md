@@ -17,8 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 >   rejected by a new VM with `bad-version` (a module is a per-build artifact, so
 >   there is no operational impact). Currently **9**.
 >
-> The packages are not on npm yet (`private: true`). Install them from tarballs that
-> you pack from the repository, or use the repository's npm workspace (see
+> The packages are not on npm yet (`private: true`). Install them from the
+> tarballs of a [Release](https://github.com/daiki-moritake/ts2vault/releases), from tarballs
+> that you pack from the repository, or use the repository's npm workspace (see
 > [docs/quickstart.en.md](docs/quickstart.en.md)).
 
 ## [Unreleased]
