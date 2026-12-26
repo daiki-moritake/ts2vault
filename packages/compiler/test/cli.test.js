@@ -224,6 +224,32 @@ test("--no-flatten turns control-flow flattening off", async () => {
   });
 });
 
+test("--fuse-rate and --weave-rate make a lighter module, and a bad rate is refused", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    const lines = Array.from({ length: 30 }, (_, i) => `x = x * ${i + 3} + 1;`).join("\n");
+    await writeFile(input, `let x: i32;\nexport function tick(): void {\n${lines}\n}\n`);
+    const out = join(dir, "x.json");
+    const run = (...rates) =>
+      runBin(["compile", input, "-o", out, "--diagnostics", "--key-b", "0x1", ...rates]);
+    const report = async (...rates) => {
+      const r = run(...rates);
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(await readFile(out, "utf8")).report;
+    };
+    const usual = await report();
+    const light = await report("--fuse-rate", "0.01", "--weave-rate", "0.001");
+    assert.ok(usual.fuseEmitted > 10 && usual.weaveSnippets > 5, JSON.stringify(usual));
+    assert.ok(light.fuseEmitted < 10 && light.weaveSnippets < 5, JSON.stringify(light));
+
+    for (const bad of ["1", "0", "often"]) {
+      const r = run("--fuse-rate", bad);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /fuseRate must be in \(0, 1\)/);
+    }
+  });
+});
+
 test("--require-key-b fails closed on the public default keyB", async () => {
   await withTmp(async (dir) => {
     const input = join(dir, "calc.ts2");

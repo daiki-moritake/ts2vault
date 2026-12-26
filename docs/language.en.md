@@ -137,9 +137,11 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
     range traps `bad-global` at runtime (recoverable).
 - So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
   subject to obfuscation.
-- **A read with a runtime index costs steps in proportion to the length**: about 25 instructions per
-  element, for every read. A loop that reads `KEY[i]` for each `i` therefore costs the square of the
-  length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
+- **A read with a runtime index costs steps in proportion to the length**, every time: about 25
+  instructions per element in a loop and about 80 outside one, where the code is
+  [obfuscated more densely](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs).
+  Beyond a few hundred elements the 80 falls, to about 25 at 1,000. A loop that reads `KEY[i]` for each
+  `i` costs the square of the length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
 - `for (const v of KEY) { ... }` visits the elements in order, without that cost: about 500 instructions
   per element plus the body, so about 1,000 elements with a short body fit in one tick.
 - It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
@@ -221,12 +223,29 @@ written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md)
 | Operand stack (`STACK_CAP`) | 1,024 elements (including args and locals) | `stack-overflow` |
 
 - The default control-flow flattening routes each statement through a dispatcher, so it uses more
-  instructions than straight-line code (`flatten: false`) — roughly a few times as many. Give
-  heavy loops headroom under `STEP_LIMIT`.
+  instructions than straight-line code (`flatten: false`): 4 to 6 times as many in the four programs of
+  `node packages/compiler/bench/steps.mjs --seeds 300`. Give heavy loops headroom under `STEP_LIMIT`.
 - The compiler post-optimizes the emitted bytecode: it folds constant subexpressions and strips
   redundant `0`/`1` normalization and identity ops like `x + 0` / `x * 1` from desugaring, cutting
   the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
   folded, so they still trap at runtime as before. Obfuscation is unaffected.
+
+**The instruction count differs between builds of the same source**, because the obfuscation passes are
+randomized. A loop that passes today can trap after the next build. For example, this is a loop with one
+`if`/`else` in its body, with the default options, in 600 builds each:
+
+| Iterations per tick | Builds that trapped with `step-limit` |
+| --- | --- |
+| 1,000 | none (the highest count was about 720,000) |
+| 1,500 | 2 |
+| 2,000 | 32 |
+| 3,000 | 285 |
+
+With 1,000 iterations, the build that needed the most took more than four times the instructions of the
+one that needed the least. `getStats()` therefore returns the count of the last tick (`lastSteps`), the
+highest so far (`peakSteps`) and the limit (`stepLimit`). In development, the browser console shows a
+warning, once per module, when a tick passes a quarter of the limit. Then do less in one tick, or spread
+the work over several.
 
 ### Build-time limits
 
@@ -254,10 +273,10 @@ that points at the construct responsible.
   - about 290 `case` clauses;
   - about 1,400 elements of `hash(buf, N)`.
 
-  With `flatten: false` the code outside loops is woven and fused much more densely, so a table read
-  or a `hash()` there holds only about 480 elements.
+  With `flatten: false` a table or a `hash()` holds about as many elements, and a `switch` about 1,800
+  clauses.
 - The obfuscation passes are randomized, so the size of the same source changes from build to build.
-  Near the limit it moved by up to about 10% either way in those measurements. A program just under
+  Near the limit the largest build was about 10% bigger than the smallest, so a program just under
   the limit can fit in one build and not in the next. Leave some room, or fix the seeds
   (`layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`; `--seed` on the CLI fixes them too, but
   [not for a public build](cli.en.md#rebuilding-a-public-artifact)).
@@ -446,6 +465,20 @@ point of the language. They merely append commands to an output buffer the host 
 VM's `EMIT` instruction), typically used for `<canvas>` rendering. The VM itself does not interpret
 the contents (see [bytecode.md](bytecode.md)). Bit-pattern values such as colors are passed as
 `0xRRGGBBAA` i32s. Logic that needs no output never calls them.
+
+The runtime's renderers (Canvas 2D, WebGL and WebGPU) paint the same picture from these commands:
+
+- **Every tick describes the whole picture.** It starts from an empty, transparent canvas. Nothing of
+  the previous tick stays, even if the tick does not call `clear()`.
+- **`clear(c)` is the background**, wherever in the tick it is called. If it is called twice, the last
+  color counts. With a translucent color, the page behind the canvas shows through.
+- **`rect` and `number` paint in the order of the calls.** A translucent color is blended with what is
+  below it, by the usual rule (source-over, as `fillRect` does).
+- **Edges are sharp.** With a display scale of 125 %, or on a zoomed page, an edge can fall between two
+  pixels of the screen. It then goes to the nearest one. A thin line never gets thinner than one pixel,
+  so it does not vanish.
+
+To leave a trail or to keep something on screen, draw it again in every tick.
 
 ## Unsupported (= build error)
 

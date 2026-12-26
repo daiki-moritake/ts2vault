@@ -98,6 +98,7 @@ All options can be left out.
 | `reportFile` | `ts2vault-protection-report.json` | where the protection report goes |
 | `srcMap` | `true` in dev, `false` in a production build | whether to emit the table that turns a trap into a `.ts2` line. Read [security.en.md, section 7](security.en.md#7-limits-stated-honestly) before you set it to `true` for production: the table helps an analyst |
 | `flatten` | `true` | `false` turns control-flow flattening off (for debugging; the protection gets weaker) |
+| `weaveRate`, `fuseRate` | `1/16`, `1/2` | the shares of dummy ops and of fused arithmetic. Lower ones give a smaller module and a faster `tick()`, with less obfuscation ([measurements](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs)) |
 | `wasm` | `"plain"` | `"obfuscated"` uses the VM from the obfuscated build (needs Docker, see [tools/README.md](../tools/README.md)) |
 
 In a TypeScript app, add this one file, which gives `?vault` imports their types.
@@ -153,8 +154,10 @@ affected.
   code (`pc`). On the dev server it also has the line and column in the `.ts2` file; in a production
   build only with `srcMap: true`. If `recoverable` is `false`, the module is damaged or does not match
   the VM, and `recover()` will not help.
-- **Count it**: `getStats()` returns `{ ticks, traps, lastTrap, fps }`. Calling it does not cause a
-  re-render.
+- **Count it**: `getStats()` returns
+  `{ ticks, traps, lastTrap, fps, lastSteps, peakSteps, stepLimit }`. Calling it does not cause a
+  re-render. `lastSteps` and `peakSteps` are the instructions of the last and of the heaviest tick;
+  a tick that goes past `stepLimit` stops with `"step-limit"`.
 
 ## Read next
 

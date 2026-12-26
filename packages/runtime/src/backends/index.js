@@ -5,7 +5,7 @@
 // painted differs. `createBackend` is async (WebGPU init is async) and picks
 // the best available for `prefer`:
 //
-//   "auto"   (default): WebGPU, else WebGL2, else Canvas 2D.
+//   "auto"   (default): WebGPU on a real GPU, else WebGL2, else Canvas 2D.
 //   "webgpu":           WebGPU, or throw if unavailable.
 //   "webgl":            WebGL2, or throw if unavailable.
 //   "2d":               Canvas 2D (the universal fallback).
@@ -42,13 +42,15 @@ export async function createBackend(canvas, { prefer = "auto", onFallback } = {}
     }
   };
   try {
-    return await WebGPUBackend.create(canvas);
+    return await WebGPUBackend.create(canvas, { software: false });
   } catch (e1) {
     report("webgpu", "webgl", e1);
   }
   try {
     return new WebGLBackend(canvas);
   } catch (e2) {
+    // The canvas has a WebGL context, only a lost one, so it cannot get a 2d context.
+    if (e2.restored) throw e2;
     report("webgl", "2d", e2);
     return new Canvas2DBackend(canvas);
   }

@@ -41,6 +41,7 @@ function composables() {
   const ready: Ref<boolean> = v.ready;
   const state = v.state.value;
   const stats: VaultStats = v.getStats();
+  const load: number = Math.max(stats.lastSteps, stats.peakSteps) / stats.stepLimit;
   const t: string = v.tick();
   v.set("guess", 7);
   const r: string = v.recover({ answer: 1 });

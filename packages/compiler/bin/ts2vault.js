@@ -50,6 +50,11 @@ OPTIONS
       --wasm <file>      The VM wasm to use. Default: the copy in an installed
                          @ts2vault/vite, else the build output of this checkout.
       --no-flatten       Disable control-flow flattening (smaller, less obfuscated).
+      --weave-rate <r>   How densely dummy ops are woven in, between 0 and 1
+                         (default 0.0625).
+      --fuse-rate <r>    Share of arithmetic operations fused, between 0 and 1
+                         (default 0.5). Lower rates give a smaller, faster and less
+                         obfuscated module.
       --seed <n>         Fix the build (decimal or 0x-hex): derives ALL obfuscation
                          seeds (at-rest, layout, flatten, hash) deterministically,
                          so the artifact is byte-reproducible. For tests, not for
@@ -140,6 +145,8 @@ function parseArgs(argv) {
     wasm: null,
     copyWasm: false,
     flatten: true,
+    weaveRate: undefined,
+    fuseRate: undefined,
     seed: undefined,
     keyB: undefined,
     requireKeyB: false,
@@ -172,6 +179,12 @@ function parseArgs(argv) {
         break;
       case "--no-flatten":
         opts.flatten = false;
+        break;
+      case "--weave-rate":
+        opts.weaveRate = Number(next());
+        break;
+      case "--fuse-rate":
+        opts.fuseRate = Number(next());
         break;
       case "--seed":
         opts.seed = parseOption(next(), a) ?? die("invalid --seed: it is empty");
@@ -225,7 +238,8 @@ function cmdCompile(argv) {
 
   const source = attempt(`cannot read ${inPath}`, () => readFileSync(inPath, "utf8"));
 
-  const compileOpts = { srcMap: opts.srcMap, flatten: opts.flatten };
+  const { flatten, weaveRate, fuseRate } = opts;
+  const compileOpts = { srcMap: opts.srcMap, flatten, weaveRate, fuseRate };
   if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
   // A fixed --seed must make the WHOLE build reproducible, so derive all of
   // compile()'s independent seeds (at-rest, layout, flatten, hash) from it. With

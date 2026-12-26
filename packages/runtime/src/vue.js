@@ -14,9 +14,7 @@
 import { ref, shallowRef, unref, watch, onMounted, onUnmounted } from "vue";
 import { loadVm } from "./index.js";
 import { createCanvasDriver } from "./canvas-driver.js";
-import { normalize, VaultController } from "./binding-shared.js";
-
-const NO_STATS = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
+import { normalize, noStats, VaultController } from "./binding-shared.js";
 
 /**
  * Load a logic module and expose its state as a reactive ref plus a `tick`.
@@ -38,7 +36,7 @@ const NO_STATS = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
- *   getStats: () => { ticks: number, traps: number, lastTrap: object|null, fps: number },
+ *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  */
 export function useVault(logic, extra) {
@@ -96,7 +94,7 @@ export function useVault(logic, extra) {
     sync();
     return r;
   };
-  const getStats = () => (ctl ? ctl.getStats() : { ...NO_STATS });
+  const getStats = () => (ctl ? ctl.getStats() : noStats());
 
   return { ready, error, trap, state, tick, set, recover, getStats };
 }
@@ -175,7 +173,7 @@ export function useVaultCanvas(logic, extra) {
   const set = (name, v) => driver?.set(name, v);
   const recover = (init) => (driver ? driver.recover(init) : "no-module");
   const resize = (width, height) => driver?.resize(width, height);
-  const getStats = () => (driver ? driver.getStats() : { ...NO_STATS });
+  const getStats = () => (driver ? driver.getStats() : noStats());
 
   return { ready, error, trap, backendName, canvasRef, tick, set, recover, resize, getStats };
 }

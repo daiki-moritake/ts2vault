@@ -870,6 +870,80 @@ test("M38: a woven loop body is far sparser than straight-line code, yet still w
   );
 });
 
+// How many of a program's 120 fusable operations are fused, as a share, over 60
+// builds. The flattener's opaque predicates have a few more, so it can pass 1/2.
+function fusedShare(source, opts) {
+  let fused = 0;
+  for (let s = 1; s <= 60; s++) {
+    const seeds = { seed: 1, hashSeed: 0, layoutSeed: s * 7919, flattenSeed: s * 104729 };
+    fused += compile(source, { ...seeds, ...opts }).report.fuseEmitted;
+  }
+  return fused / 60 / 120;
+}
+
+test("code is obfuscated by how often its source runs, not as one big loop", () => {
+  // Flattening turns the whole program into a dispatcher loop. Taking that for a loop
+  // of the program gave every operation the low rate meant for loop bodies: 1 in 16
+  // was fused, whatever the source looked like. Without flattening the loops were found,
+  // but not the functions they call: those got the full rate in the hottest code.
+  // Few statements with many operations, so that the program outweighs the predicates.
+  const terms = Array.from({ length: 6 }, (_, i) => `(x ^ ${i + 1})`).join(" * ");
+  const body = `x = ${terms} + y;`.repeat(10);
+  const program = (functions, tick) =>
+    `let x: i32; let y: i32; ${functions} export function tick(): void { ${tick} }`;
+  const calls = (n) => "f(); ".repeat(n);
+  const f = `function f(): void { ${body} }`;
+
+  const often = {
+    "in a while": program("", `while (x < 9) { ${body} }`),
+    "in a for": program("", `for (let i = 0; i < 9; i++) { ${body} }`),
+    "in a do-while": program("", `do { ${body} } while (x < 9);`),
+    "in an if in a loop": program("", `while (x < 9) { if (y > 1) { ${body} } y++; }`),
+    "called from a loop": program(f, `while (x < 9) { f(); }`),
+    "called through another function": program(
+      `${f} function g(): void { f(); }`,
+      `while (x < 9) { g(); }`,
+    ),
+    "in a recursion": program(`function f(): void { ${body} if (x > 9) { f(); } }`, "f();"),
+    "called 9 times": program(`${f} function g(): void { ${calls(3)} }`, "g(); g(); g();"),
+  };
+  const once = {
+    "in tick()": program("", body),
+    "in an if": program("", `if (x > 1) { ${body} }`),
+    "after a loop": program("", `while (x < 9) { x++; } ${body}`),
+    "between two loops": program("", `while (x < 9) { x++; } ${body} while (y < 9) { y++; }`),
+    "in a switch": program("", `switch (x) { case 1: ${body} break; default: y = 1; }`),
+    "in a function": program(f, calls(1)),
+  };
+  const thrice = program(f, calls(3));
+
+  for (const flatten of [true, false]) {
+    const check = (where, source, low, high) => {
+      const share = fusedShare(source, { flatten });
+      assert.ok(share > low && share < high, `${where}, flatten ${flatten}: ${share}`);
+    };
+    for (const [where, source] of Object.entries(often)) check(where, source, 0.03, 0.15);
+    for (const [where, source] of Object.entries(once)) check(where, source, 0.45, 0.65);
+    check("called from 3 places", thrice, 0.14, 0.3);
+  }
+});
+
+test("a decoy arm gets the filler of a real one", () => {
+  // It never runs, so filler there would be free. But arms that are denser, or
+  // sparser, than every real one would point at the decoys.
+  const arms = (source, seed) => {
+    const instrs = flatten(compileSource(source), seed);
+    return instrs.filter((ins) => ins.op === "EQ").map((ins) => ins.runs);
+  };
+  const state = "let x: i32; let y: i32;";
+  const straight = `${state} export function tick(): void { x = x + 1; y = y ^ x; x = x - y; }`;
+  const mixed = `${state} export function tick(): void { x = x + 1; while (y < 9) { y++; } }`;
+  for (let seed = 1; seed <= 30; seed++) {
+    assert.deepEqual([...new Set(arms(straight, seed))], [1]);
+    assert.deepEqual([...new Set(arms(mixed, seed))].sort(), [1, Infinity]);
+  }
+});
+
 test("M30: a seed-chosen constant is split into two addends + a combining op", () => {
   // M30's assembler Pass -2 rewrites a seed-chosen `PUSHI k` into
   //   PUSHI k1 ; PUSHI k2 ; (BXOR | ADD | SUB)

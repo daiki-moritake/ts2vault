@@ -280,15 +280,17 @@ implementation are noted inline.
   - **Loop rate limiting:** adopt weave's `loopBodyMask` + `LOOP_WEAVE_DIVISOR` pattern.
     `#fusePass` fuses a straight-line op at `fuseRate` (default 1/2) and a LOOP-BODY op at
     `fuseRate / FUSE_LOOP_DIVISOR` (default 8); a loop body is still fused (sparsely), so
-    there is no "no FUSE here" tell. Hot-loop inflation drops to ~1.04–1.12x. Straight-line
-    code keeps the 1/2 density only in a `flatten: false` build (see the size cap below). The fixed `r() & 1` coin became a
-    `uniform() < rate` draw.
-  - **Size cap (added later):** in flattened code the dispatcher itself is a loop, so nearly all
-    code gets the divided rate. The exception is an arm that ends the tick or the function and is
-    laid out last, which chance decides. At the full rate such an arm takes about 3.5 times the
-    bytes, so a 600-element table read fitted in most builds and failed in one of five. Weaving and
-    fusion therefore use the full rate for at most `FLATTENED_DENSE_OPS` (256) instructions of
-    flattened code.
+    there is no "no FUSE here" tell. Hot-loop inflation drops to ~1.04–1.12x. The fixed
+    `r() & 1` coin became a `uniform() < rate` draw.
+  - **Loops of the source only (changed later):** in flattened code the dispatcher itself is a
+    loop, so `loopBodyMask` gave nearly every op the divided rate, whether or not the source had a
+    loop. The flattener now passes on how often each instruction can run, and only real loops, the
+    functions they call and the dispatcher get the lowest rate. The reasons and the measurements are
+    in [deobf-cost-metric.en.md](deobf-cost-metric.en.md) §2.
+  - **Size (changed later):** at the full rate code takes two to three times the bytes it takes at the
+    loop rate. A module that would have more than half the 64 KB limit of code gets a lower rate
+    outside loops, down to the loop rate. So the higher rate outside loops does not decide whether a
+    large table read fits.
   - **Default on:** `Assembler` and `compile` default `fuse` to true; `fuse: false` opts
     out (byte-identical); `fuseRate` is exposed as an option.
   - **Test follow-ups:** M32 (MUL-substitution isolation) gains `fuse: false`; the M45-C

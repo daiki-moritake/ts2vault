@@ -50,6 +50,17 @@ export interface Ts2VaultOptions {
    */
   flatten?: boolean;
   /**
+   * How densely dummy ops are woven into the code, in `(0, 1)`; passed through to
+   * the compiler (default `1/16`). Lower this and {@link fuseRate} for a smaller and
+   * faster module with less obfuscation in it, for example `1/64` and `1/8`.
+   */
+  weaveRate?: number;
+  /**
+   * The share of arithmetic operations that handler fusion rewrites, in `(0, 1)`;
+   * passed through to the compiler (default `1/2`). See {@link weaveRate}.
+   */
+  fuseRate?: number;
+  /**
    * Emit the table that turns a runtime trap into a `.ts2` line and column.
    * Default: `true` in dev, `false` in a production build.
    *
@@ -155,6 +166,9 @@ export function formatReport(file: string, report: ProtectionReportModule): stri
  * bytecode, the build seed/nonce, the state-slot name map, and where to get the
  * VM wasm — everything {@link useVault}/{@link useVaultCanvas} needs. Importing
  * the module fetches nothing, so it is safe during server-side rendering.
+ *
+ * The plugin applies itself to the app's web workers too, so it does not have to be
+ * listed in `worker.plugins`.
  *
  * For the types of those imports, add `/// <reference types="@ts2vault/vite/client" />`
  * to any `.d.ts` or source file of the app.

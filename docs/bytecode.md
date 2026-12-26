@@ -204,6 +204,9 @@ color は `0xRRGGBBAA` を i32 ビットパターンとして格納（ドライ�
 | 呼び出しの深さ（`CALL_CAP`） | 256 フレーム | `call-overflow` |
 | オペランドスタック（`STACK_CAP`） | 1,024 要素 | `stack-overflow` |
 
+同じソースでも、必要な命令数はビルドごとに変わり、測定では 4 倍を超える差があった
+（[language.md](language.md#1-tick-あたりの上限)）。VM は直前の tick の命令数を `k()` でエクスポートする。
+
 ## 線形メモリレイアウト（JS 境界）
 
 ```

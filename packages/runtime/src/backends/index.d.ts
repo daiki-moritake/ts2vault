@@ -14,13 +14,20 @@ export interface Backend {
   destroy(): void;
   /** The backend's name: `"webgpu"`, `"webgl"`, or `"2d"`. */
   readonly name: string;
+  /**
+   * Resolves when the browser has taken the drawing context away, for example after a
+   * crash of the GPU driver. The backend paints nothing from then on. `destroy()` it
+   * and create another one for the same canvas; if the error has `restored`, wait for
+   * that first. The canvas hooks and `vaultCanvas` do this by themselves.
+   */
+  readonly lost?: Promise<Error & { restored?: Promise<unknown> }>;
 }
 
 export interface CreateBackendOptions {
   /**
-   * `"auto"` (default): WebGPU, else WebGL2, else Canvas 2D. `"webgpu"`,
-   * `"webgl"` or `"2d"` force one (and throw if unavailable, except `"2d"`,
-   * which is universal).
+   * `"auto"` (default): WebGPU, else WebGL2, else Canvas 2D. It leaves WebGPU out
+   * where only a software adapter provides it. `"webgpu"`, `"webgl"` or `"2d"` force
+   * one (and throw if unavailable, except `"2d"`, which is universal).
    */
   prefer?: "auto" | "webgpu" | "webgl" | "2d";
   /**

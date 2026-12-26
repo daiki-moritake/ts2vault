@@ -93,6 +93,7 @@ export default defineConfig({
 | `reportFile` | `ts2vault-protection-report.json` | 保護レポートの出力先 |
 | `srcMap` | 開発時は `true`、本番ビルドは `false` | trap が起きた `.ts2` の行を引く表を出力するかどうか。本番でも `true` にする前に、[security.md の 7](security.md#7-限界正直に) を読んでください（解析の手がかりになります） |
 | `flatten` | `true` | `false` なら制御フローの平坦化をやめる（デバッグ用。保護は弱くなる） |
+| `weaveRate`・`fuseRate` | `1/16`・`1/2` | ダミー命令の割合と、演算を融合する割合。下げるとモジュールが小さく、`tick()` が速くなるが、難読化は薄くなる（[実測](design/deobf-cost-metric.md#2-量は何で決まり何を代償にするか)） |
 | `wasm` | `"plain"` | `"obfuscated"` で、難読化ビルドした VM を使う（Docker が必要。→ [tools/README.md](../tools/README.md)） |
 
 TypeScript のアプリでは、`?vault` の import に型が付くように、次のファイルを 1 つ置いてください。
@@ -145,8 +146,9 @@ totalOf(15000).then((total) => console.log(total)); // 13800
   渡されます。開発サーバでは、起きた `.ts2` の行と桁も付きます。本番ビルドでは、`srcMap: true` を
   指定したときだけ付きます。`recoverable` が `false` なら、モジュールが壊れているか VM と合って
   いないので、`recover()` しても直りません。
-- **数える**: `getStats()` が `{ ticks, traps, lastTrap, fps }` を返します。呼んでも再描画は
-  起きません。
+- **数える**: `getStats()` が `{ ticks, traps, lastTrap, fps, lastSteps, peakSteps, stepLimit }` を
+  返します。呼んでも再描画は起きません。`lastSteps` と `peakSteps` は、直近の tick と最も重かった
+  tick の命令数で、`stepLimit` を超えると `"step-limit"` で止まります。
 
 ## 次に読むもの
 

@@ -139,7 +139,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   on a mismatch it prints a reproducing seed -> node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # Browser e2e (the CI browser job; needs Playwright)
-npm run test:e2e:all      # React + Vue + Svelte demos + the playground
+npm run test:e2e:all      # React + Vue + Svelte demos + the playground + the packages
+npm run test:e2e:packages # the packages only: loading, workers, pixels (packages/*/e2e)
 
 # Following the quickstart and the CLI page (the CI install job; needs Playwright and a network)
 npm run test:install                      # all steps in both languages; about 2 min on an 8-core Mac
