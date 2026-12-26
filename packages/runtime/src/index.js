@@ -328,6 +328,9 @@ export class VaultModule {
    * @param {Array<{pc:number,line:number,col:number}>} [srcMap]  M36 pc→source
    *   table from compile() (JS side only; never crosses into wasm). When given,
    *   a trap's `lastTrapPc` resolves to `lastTrapPos`/`lastTrapLine`.
+   * @throws {Error}  if the VM refuses the module. The message says why, and the
+   *   error's `trap` is the trap name, for classifyTrap() (undefined on a VM
+   *   built before it could report the reason).
    */
   static create(vm, encryptedModule, seed, globalIndex, nonce = 0, srcMap = null) {
     const { exports, memory } = vm;
@@ -340,10 +343,27 @@ export class VaultModule {
     // 2. decrypt + parse + build VM; get state window pointer. `nonce` is the
     // per-session key rotation (M12): 0 (default) reproduces the plain
     // split-key behavior; a nonzero value must match the nonce the module was
-    // encrypted with, else decryption yields garbage and the digest rejects it.
+    // encrypted with, else decryption yields garbage and the VM rejects it.
     const statePtr = exports.d(inPtr, len, seed >>> 0, nonce >>> 0);
     if (statePtr === 0) {
-      throw new Error("ts2vault: module failed to load (bad bytes or seed?)");
+      // `l()` says why. Like `j()` it is an additive export: a VM without it (or
+      // without a reason to give) gets the general message.
+      const trap = typeof exports.l === "function" ? TRAP[exports.l()] : undefined;
+      if (!trap || trap === "ok") {
+        throw new Error("ts2vault: module failed to load (bad bytes or seed?)");
+      }
+      // Decrypting with a wrong key gives noise, and the VM sees only that the
+      // noise is not a module. So these causes cannot be told apart, and naming
+      // one of them would send the reader the wrong way.
+      const causes =
+        trap === "bad-magic"
+          ? ". A wrong seed, a keyB that is not the one built into the VM wasm, a wrong nonce, and bytes that are not a module all look like this"
+          : "";
+      const e = new Error(
+        `ts2vault: module failed to load: ${trap}: ${TRAP_META[trap].message}${causes}`,
+      );
+      e.trap = trap;
+      throw e;
     }
     const numGlobals = exports.e();
     return new VaultModule(exports, memory, statePtr, numGlobals, globalIndex, srcMap);

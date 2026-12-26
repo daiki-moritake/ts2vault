@@ -87,13 +87,25 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
 - Each module embeds a **self-verifying digest**, so a patch attack that decrypts
   and rewrites instructions is rejected with `bad-digest` (the attacker is forced
   to recompute the digest and re-encrypt).
-- The digest is re-verified **not only at load but periodically during execution
-  (every 240 ticks)**, so rewriting the code in linear memory after execution
-  has started trips `bad-digest` on the spot.
-- **Decrypted plaintext instructions are never resident in linear memory.** Code
-  is kept masked even in memory and decrypted per tick into dedicated scratch to
-  run, then zeroed immediately afterward. Dumping memory between ticks therefore
-  shows no plaintext instructions.
+- The digest is verified again **on the first tick and on every 240th tick after
+  it**, so code rewritten in linear memory while the program runs is caught at the
+  next check, **within at most 240 ticks**. It is not caught at once: up to 239
+  ticks can run the altered code and return `ok` before that. Logic that ticks
+  only a few times, such as a license check, may be finished by then.
+- **The decrypted instructions are in linear memory only while a module loads and
+  while a tick runs.** Between ticks the code is masked. Loading decrypts it into
+  one temporary buffer and each tick unmasks it into one scratch buffer. Both are
+  zeroed before control returns to JS, also when the load is refused or the tick
+  traps. So is the operand stack, which held unmasked constants and intermediate
+  values. The tests search the whole linear memory for the plaintext at each of
+  these points.
+- What this does **not** hide:
+  - **During a tick all of the code is unmasked at once.** A breakpoint inside the
+    wasm shows every instruction.
+  - The seed the mask is derived from sits in the same memory. Someone who has
+    worked out the derivation from the wasm can unmask a dump taken at any time.
+  - State slots and draw commands are plain values. They are how the host talks to
+    the logic.
 
 ## 5. Key rotation
 
@@ -119,7 +131,9 @@ npm run build   # the plugin picks up process.env.TS2VAULT_KEY_B automatically
 
 If unset, both sides use a shared default (development and tests just work). A
 module encrypted with a `keyB` that does not match the wasm side fails to load
-with `bad-digest`.
+with `bad-magic`. The VM cannot tell this from a wrong `seedA`, a wrong `nonce` or
+bytes that are not a module, because all of them decrypt to noise. The error
+`VaultModule.create()` throws names all four.
 
 > ⚠️ **The default `seedB` (`keyB`) is not a secret.** The default value lives in
 > the source tree in the clear (`DEFAULT_KEY_B`), so **in a public repository
