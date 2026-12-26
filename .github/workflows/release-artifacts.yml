@@ -1,0 +1,105 @@
+name: Release artifacts
+
+# Produce the publishable package tarballs as downloadable CI artifacts — a
+# reproducible "stable build" that anyone can grab WITHOUT a local Rust
+# toolchain, and that a maintainer can inspect before an eventual `npm publish`.
+#
+# This builds the VM to wasm32 on a GitHub-hosted runner, packs the three
+# publishable workspaces (@ts2vault/compiler, @ts2vault/runtime, @ts2vault/vite)
+# with `npm pack`, verifies that the VM wasm is actually bundled into the vite
+# plugin tarball (the plugin's `prepack` copies it in; a tarball missing it would
+# be broken for consumers), and uploads all three .tgz files as a single
+# artifact.
+#
+# It does NOT publish to npm. Publishing is a separate, owner-only step (it needs
+# an npm token and a version bump off `private: true`); see docs/releasing.md.
+#
+# Trigger: manual (workflow_dispatch) and on a version tag (v*). On a tag it only
+# builds artifacts — it still does not publish.
+#
+# SAFETY: runs only this repo's own code (no fork trigger). `contents: read` is
+# enough — it reads the tree and writes only workflow artifacts (no token use).
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: build VM + pack tarballs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      # The vite plugin ships this wasm (its `prepack` copies it from the crate
+      # build into packages/vite-plugin/wasm/). Build it before packing.
+      - name: Build VM to wasm32
+        run: npm run build:vm
+
+      # Sanity: the artifact we're about to ship must match what the suite tests.
+      - name: Quick verification (Rust + JS suites)
+        run: |
+          npm run test:vm
+          npm run test:js
+
+      # Pack the three publishable packages. `npm pack` runs each package's
+      # `prepack` first, so @ts2vault/vite's bundled wasm is copied in here.
+      - name: Pack tarballs
+        run: |
+          mkdir -p dist-tarballs
+          npm pack -w @ts2vault/compiler \
+                   -w @ts2vault/runtime \
+                   -w @ts2vault/vite \
+                   --pack-destination dist-tarballs
+          echo "---- packed ----"
+          ls -la dist-tarballs
+
+      # Guard: a @ts2vault/vite tarball without the VM wasm would install broken.
+      # Fail loudly here rather than let a consumer discover it at runtime.
+      - name: Verify the VM wasm is bundled in the vite tarball
+        run: |
+          set -euo pipefail
+          tgz=$(ls dist-tarballs/ts2vault-vite-*.tgz)
+          echo "inspecting $tgz"
+          if tar tzf "$tgz" | grep -q 'package/wasm/ts2vault_vm.wasm'; then
+            echo "OK: package/wasm/ts2vault_vm.wasm is present in $tgz"
+          else
+            echo "FAIL: VM wasm missing from $tgz — prepack did not bundle it." >&2
+            echo "tarball contents:" >&2
+            tar tzf "$tgz" >&2
+            exit 1
+          fi
+
+      - name: Upload tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ts2vault-tarballs
+          path: dist-tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 30
