@@ -1,72 +1,108 @@
 name: Release artifacts
 
-# Build the three package tarballs (@ts2vault/compiler, @ts2vault/runtime,
-# @ts2vault/vite) so that they can be tried, and attached to a GitHub Release,
-# WITHOUT a local Rust toolchain.
+# What a GitHub Release consists of, short of creating it: the three package tarballs
+# (@ts2vault/compiler, @ts2vault/runtime, @ts2vault/vite), so that they can be used
+# WITHOUT a Rust toolchain, and the text of the Release.
 #
-# It checks that the packages belong to the tag, runs the test suites, packs, and
-# checks the tarballs (scripts/check-release.mjs). The result is one downloadable
-# workflow artifact.
+# ci.yml calls this for every push and pull request. While the version of the packages
+# has no tag yet, it packs that version. On a pull request that is the rehearsal of the
+# release; on main, the `release` job of ci.yml publishes the result. If the version is
+# released already, only `plan` runs, which takes a few seconds.
 #
-# It does NOT publish to npm and does NOT create a release: a maintainer does both
-# by hand, see docs/releasing.md.
+# Started by hand it always packs, for a trial. See docs/releasing.md.
 #
-# Trigger: a version tag (v*), or manually for a trial run.
-#
-# SAFETY: runs only this repo's own code (no fork trigger). `contents: read` is
-# enough, because it writes nothing but a workflow artifact.
+# SAFETY: nothing here can write to the repository or to npm. It runs this repository's
+# own code and its dependencies, and that is why the job that may publish is another one.
 
 on:
+  workflow_call:
+    outputs:
+      release:
+        description: '"true" if the version of the packages has no tag yet'
+        value: ${{ jobs.plan.outputs.release }}
+      version:
+        description: The version of the packages
+        value: ${{ jobs.plan.outputs.version }}
+      artifact:
+        description: The id of the artifact with the tarballs and the notes, if there is one
+        value: ${{ jobs.pack.outputs.artifact }}
   workflow_dispatch: {}
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
 
 jobs:
-  pack:
-    name: build VM + pack tarballs
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      # First, because it takes no time: a v0.2.0 tag on a commit whose packages still
-      # say 0.1.0 must not produce anything that looks like a release.
-      - name: Check that the tag is the packages' version
-        if: github.ref_type == 'tag'
-        run: node scripts/check-release.mjs --tag "$GITHUB_REF_NAME"
+      - name: Check that the versions belong together
+        run: node scripts/check-release.mjs
+
+      # A failing `git ls-remote` ends the step. It must not look like a missing tag.
+      - name: Is this version released?
+        id: plan
+        run: |
+          version=$(node -p 'require("./packages/compiler/package.json").version')
+          tag=$(git ls-remote origin "refs/tags/v$version")
+          if [ -n "$tag" ]; then
+            release=false
+            echo "v$version has a tag already. There is nothing to release." >> "$GITHUB_STEP_SUMMARY"
+          else
+            release=true
+            echo "**v$version has no tag yet.** It is released when this is on main and CI has passed there." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  pack:
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # First, because it takes no time.
+      - name: Write the release notes
+        run: |
+          mkdir dist-release
+          node scripts/release-notes.mjs > dist-release/notes.md
+          cat dist-release/notes.md >> "$GITHUB_STEP_SUMMARY"
 
       # This also builds the VM wasm. The vite plugin ships it: its `prepack` copies
       # it from the crate build into packages/vite-plugin/wasm/, and fails if there is
       # none, if it cannot open a default build, or if the sources give another one.
       - uses: ./.github/actions/setup
 
-      # The tarballs are made from the tree that passed these.
-      - name: Quick verification (Rust + JS suites)
-        run: |
-          npm run test:vm
-          npm run test:js
-
       - name: Pack tarballs
         run: |
-          mkdir -p dist-tarballs
           npm pack -w @ts2vault/compiler \
                    -w @ts2vault/runtime \
                    -w @ts2vault/vite \
-                   --pack-destination dist-tarballs
+                   --pack-destination dist-release
 
       # One version, nothing missing: licence, README, and the VM in the plugin.
       - name: Check the tarballs
-        run: node scripts/check-release.mjs --tarballs dist-tarballs
+        run: node scripts/check-release.mjs --tarballs dist-release
 
-      - name: Upload tarballs
+      - name: Upload the tarballs and the notes
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ts2vault-tarballs
-          path: dist-tarballs/*.tgz
+          name: ts2vault-release
+          path: dist-release
           if-no-files-found: error
           retention-days: 30
+          overwrite: true # when the job is run again
