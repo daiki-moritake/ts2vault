@@ -1,39 +1,71 @@
 // Copy the crate's freshly-built plain VM wasm into this package's `wasm/`
 // directory so it SHIPS with @ts2vault/vite. An installed consumer then gets a
-// working VM out of the box — the plugin resolves this bundled copy relative to
-// its own file (cwd-independent), with the crate path only as a monorepo-dev
-// fallback. Run from `pretest` and `prepack`.
+// working VM out of the box: the plugin resolves this bundled copy relative to
+// its own file, with the crate path only as a monorepo-dev fallback. The copy is a
+// build artifact (gitignored).
 //
-// The copy is a build artifact (gitignored). If the crate wasm hasn't been
-// built yet this is a no-op with a clear note rather than a hard failure, so a
-// fresh checkout can still run unrelated tests; the pack-content test asserts
-// the file is present (CI builds the wasm first).
+// `pretest` runs this as it is: without a built VM it says so and goes on, so a
+// fresh checkout can still run the tests that need none.
+//
+// `prepack` runs it with --strict. A package without a VM, or with one that cannot
+// open a default build (it was built with a private TS2VAULT_KEY_B), is broken for
+// everyone who installs it, and npm never lets a version be replaced. So packing
+// fails instead.
 
-import { copyFile, mkdir, access } from "node:fs/promises";
-import { constants } from "node:fs";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
+const strict = process.argv.includes("--strict");
 const here = dirname(fileURLToPath(import.meta.url));
 const src = resolve(
   here,
   "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
 );
-const destDir = resolve(here, "../wasm");
-const dest = resolve(destDir, "ts2vault_vm.wasm");
+const dest = resolve(here, "../wasm/ts2vault_vm.wasm");
 
+function refuse(problem, fix) {
+  console.error(`[ts2vault] not packing @ts2vault/vite: ${problem}\n    ${src}\n  ${fix}`);
+  process.exit(1);
+}
+
+let bytes;
 try {
-  await access(src, constants.R_OK);
-} catch {
+  bytes = await readFile(src);
+} catch (e) {
+  if (e.code !== "ENOENT") throw e;
+  const fix = "Build it first, from the repo root: npm run build:vm";
+  if (strict) refuse("the VM wasm has not been built. Expected it at", fix);
   console.warn(
-    `[ts2vault] copy-wasm: crate wasm not found at\n    ${src}\n` +
-      "  Build it first: (cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown).\n" +
+    `[ts2vault] copy-wasm: crate wasm not found at\n    ${src}\n  ${fix}\n` +
       "  Skipping (the bundled copy will be absent).",
   );
   process.exit(0);
 }
 
-await mkdir(destDir, { recursive: true });
+if (strict) {
+  const { compile, DEFAULT_KEY_B } = await import("../src/compiler.js");
+  const { opens } = await import("../src/vm.js");
+  const probe = compile("let a: i32;\nexport function tick(): void { a = a + 1; }", {
+    keyB: DEFAULT_KEY_B,
+  });
+  let ok = false;
+  try {
+    ok = opens(new WebAssembly.Module(bytes), probe);
+  } catch {
+    // not our VM, or not wasm at all
+  }
+  if (!ok) {
+    refuse(
+      "this VM wasm cannot open a module compiled with the default key:",
+      "It was built with a private TS2VAULT_KEY_B, or by another version. Unset the variable and\n" +
+        "  run `npm run build:vm` again. (For your own app, keep the private VM out of the package and\n" +
+        "  point the plugin's { wasmPath } at it: docs/quickstart.md, section 5.)",
+    );
+  }
+}
+
+await mkdir(dirname(dest), { recursive: true });
 await copyFile(src, dest);
 // Log to stderr so stdout stays clean for callers that parse it (e.g. a
 // `npm pack --json` whose prepack runs this script).

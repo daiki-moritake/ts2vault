@@ -45,7 +45,7 @@
   "scripts": {
     "copy:wasm": "node scripts/copy-wasm.mjs",
     "pretest": "node scripts/copy-wasm.mjs",
-    "prepack": "node scripts/copy-wasm.mjs",
+    "prepack": "node scripts/copy-wasm.mjs --strict",
     "test": "node --test"
   },
   "peerDependencies": {
