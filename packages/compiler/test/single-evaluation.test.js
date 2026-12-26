@@ -168,9 +168,12 @@ test("hash(buf, N) costs a fixed number of instructions per element", () => {
 test("two 64-character hash checks fit in a module with room to spare, whatever the seed", () => {
   const src = `let b: i32[64]; let c: i32[64]; let ok: i32;
     export function tick(): void { ok = hash(b, 64) == hash("k") && hash(c, 64) == hash("j"); }`;
-  for (let i = 0; i < 20; i++) {
-    const { report } = compile(src);
-    assert.ok(report.codeBytes < 20000, `${report.codeBytes} bytes`);
+  // It took 125 KB while hash() emitted its operand more than once. The filler of a
+  // default build varies the size a lot, so the bound is half of what a module can hold.
+  for (let s = 1; s <= 20; s++) {
+    const seeds = { seed: s, layoutSeed: s * 7919, flattenSeed: s * 104729, hashSeed: s };
+    const { codeBytes } = compile(src, seeds).report;
+    assert.ok(codeBytes < 0xffff / 2, `seed ${s}: ${codeBytes} bytes`);
   }
 });
 
