@@ -100,6 +100,7 @@ Main options:
 | `rotateSeed` | rotate all seeds per build |
 | `manifest` | where to emit the seed ledger (JSON) |
 | `flatten` | `false` for straight-line bytecode (debugging; flattening is on by default) |
+| `srcMap` | emit the table that turns a runtime trap into a `.ts2` line (default: in dev only; see [security.en.md](security.en.md#7-limits-stated-honestly) before using `true`) |
 | `keyB` | the split-key secret (see [security.en.md](security.en.md)) |
 | `nonce` | per-session/per-build key rotation (default `0` = off; see [security.en.md](security.en.md)) |
 

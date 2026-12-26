@@ -39,12 +39,22 @@ function base64ToBytes(b64) {
  *
  * The secret split-key half (`keyB`) is deliberately NOT serialized: it lives in
  * the VM wasm, not in the shippable bundle, and writing it to a plaintext JSON
- * next to the module would undo the split-key design. `layoutSeed`/`flattenSeed`/
- * `hashSeed` are build-reproducibility seeds, not load inputs; they are recorded
- * under `build` for diagnostics only and are not needed to run the module.
+ * next to the module would undo the split-key design.
+ *
+ * An artifact is made to be served to visitors, so two more things stay out of it
+ * unless asked for. Neither is needed to run the module, and both help whoever
+ * takes it apart:
+ *   `srcMap: true`       the table from code offsets to `.ts2` lines. It lists only
+ *                        code that came from the source, never the decoys.
+ *   `diagnostics: true`  the other build seeds and the protection report. From
+ *                        `flattenSeed` one can compute which dispatcher arms are
+ *                        decoys and the order of the real ones.
  */
-export function serializeArtifact(result, { wasmPath = "ts2vault_vm.wasm" } = {}) {
-  return {
+export function serializeArtifact(
+  result,
+  { wasmPath = "ts2vault_vm.wasm", srcMap = false, diagnostics = false } = {},
+) {
+  const artifact = {
     format: ARTIFACT_FORMAT,
     // --- everything the runtime needs to LOAD and RUN the module ---
     module: bytesToBase64(result.module),
@@ -52,18 +62,21 @@ export function serializeArtifact(result, { wasmPath = "ts2vault_vm.wasm" } = {}
     nonce: (result.nonce || 0) >>> 0,
     globals: result.globals,
     globalIndex: [...result.globalIndex.entries()],
-    srcMap: result.srcMap || [],
+    srcMap: (srcMap && result.srcMap) || [],
     wasm: wasmPath,
-    // --- diagnostics / reproducibility (NOT load inputs) ---
+    // --- information only (NOT load inputs) ---
     bytecodeVersion: result.report ? result.report.bytecodeVersion : undefined,
     plaintextSize: result.plaintextSize,
-    build: {
+  };
+  if (diagnostics) {
+    artifact.build = {
       layoutSeed: (result.layoutSeed || 0) >>> 0,
       flattenSeed: (result.flattenSeed || 0) >>> 0,
       hashSeed: (result.hashSeed || 0) >>> 0,
-    },
-    report: result.report,
-  };
+    };
+    artifact.report = result.report;
+  }
+  return artifact;
 }
 
 /**

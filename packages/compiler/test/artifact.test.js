@@ -48,6 +48,26 @@ test("the secret keyB is never serialized", () => {
   assert.equal(JSON.stringify(art).includes(String(0xdeadbeef)), false);
 });
 
+test("what only helps to take the module apart is left out unless asked for", () => {
+  const r = compile(SRC, { seed: 1, layoutSeed: 0x5a5a1111, flattenSeed: 0x5a5a2222 });
+  assert.ok(r.srcMap.length > 0, "compile() itself returns the table");
+
+  const art = serializeArtifact(r);
+  assert.deepEqual(art.srcMap, []);
+  assert.equal(art.build, undefined);
+  assert.equal(art.report, undefined);
+  const json = JSON.stringify(art);
+  for (const seed of [r.layoutSeed, r.flattenSeed, r.hashSeed]) {
+    assert.ok(!json.includes(String(seed)), `a build seed (${seed}) is in the artifact`);
+  }
+
+  assert.deepEqual(serializeArtifact(r, { srcMap: true }).srcMap, r.srcMap);
+  const { build, report } = serializeArtifact(r, { diagnostics: true });
+  const { layoutSeed, flattenSeed, hashSeed } = r;
+  assert.deepEqual(build, { layoutSeed, flattenSeed, hashSeed });
+  assert.equal(report, r.report);
+});
+
 test("deserialize rejects an unknown artifact format", () => {
   const r = compile(SRC, { seed: 1 });
   const art = serializeArtifact(r);

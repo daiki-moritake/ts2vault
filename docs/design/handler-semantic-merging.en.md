@@ -280,8 +280,8 @@ implementation are noted inline.
   - **Loop rate limiting:** adopt weave's `loopBodyMask` + `LOOP_WEAVE_DIVISOR` pattern.
     `#fusePass` fuses a straight-line op at `fuseRate` (default 1/2) and a LOOP-BODY op at
     `fuseRate / FUSE_LOOP_DIVISOR` (default 8); a loop body is still fused (sparsely), so
-    there is no "no FUSE here" tell. Hot-loop inflation drops to ~1.04–1.12x while
-    straight-line code keeps the 1/2 density. The fixed `r() & 1` coin became a
+    there is no "no FUSE here" tell. Hot-loop inflation drops to ~1.04–1.12x. Straight-line
+    code keeps the 1/2 density only in a `flatten: false` build (see the size cap below). The fixed `r() & 1` coin became a
     `uniform() < rate` draw.
   - **Size cap (added later):** in flattened code the dispatcher itself is a loop, so nearly all
     code gets the divided rate. The exception is an arm that ends the tick or the function and is

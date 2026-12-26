@@ -45,7 +45,7 @@ are stronger, it says so.
 | How the logic runs | **custom-opcode data** interpreted by a custom VM | transformed **JS, still JS** | transformed JS, still JS | **V8 bytecode** (a documented format) run by Node |
 | Per-build polymorphism | ✅ seed shuffles opcodes, keys, layout | partial (seed-dependent) | ✅ | ❌ (deterministic) |
 | Tamper detection | ✅ self-verifying digest (load + runtime) | limited (self-defending) | ✅ (RASP) | ❌ |
-| **Strength measured** | ✅ Z3-regressed symbolic node count (CI fails on degradation) | ❌ (argued in prose) | ❌ (no published figure) | ❌ |
+| **Obfuscation measured** | ✅ instructions added to default builds, checked in CI ([what the number means](design/deobf-cost-metric.en.md)) | ❌ (argued in prose) | ❌ (no published figure) | ❌ |
 | **Equivalence proven** | ✅ independent-oracle differential + SMT | ❌ | ❌ | n/a |
 | Published threat model | ✅ [security.en.md](security.en.md) | partial | documented (paid) | ❌ |
 | Runtime target | browser (wasm client) | browser / Node | browser / Node / mobile | **Node only** (no browser) |
@@ -100,7 +100,7 @@ keep secret**.
 
 | Term | Meaning |
 | --- | --- |
-| Custom bytecode | the undisclosed instruction format `.ts2` compiles to |
+| Custom bytecode | the instruction format `.ts2` compiles to; its byte values are reshuffled in every build |
 | Custom VM (wasm) | the Rust interpreter (WebAssembly) that executes those instructions |
 | Polymorphism | obfuscation that shuffles the opcode order per build by a seed |
 | Control-flow flattening | obfuscation turning branch structure into a dispatcher loop + state variable |

@@ -64,7 +64,7 @@ async function backend(cmds: Int32Array) {
 
 declare const logic: VaultLogic;
 function hooks() {
-  const vm: UseVaultResult = useVault(logic, { initial: { hp: 3 }, onTrap: (i) => console.log(i.message) });
+  const vm: UseVaultResult = useVault(logic, { initial: { hp: 3 }, onTrap: (i) => console.log(i.message, i.frame.length) });
   const stats: VaultStats = vm.getStats();
   const cv: UseVaultCanvasResult = useVaultCanvas(logic, {
     width: 320, height: 240, backend: "auto",

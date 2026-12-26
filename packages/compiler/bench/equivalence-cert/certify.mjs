@@ -3,9 +3,9 @@
 //
 // This is the third pillar of ts2vault's "measured, not asserted" story, after
 // the de-obfuscation-cost metric (M53, ../deobf-cost) and the protection report
-// (M54). M53 asks "how hard is the output to simplify?"; M54 asks "what was
-// applied?"; M55 asks the correctness question an author actually loses sleep
-// over: "did all that obfuscation silently BREAK my logic?"
+// (M54). M53 asks "how much code did the arithmetic layers add?"; M54 asks
+// "what was applied?"; M55 asks the correctness question an author actually
+// loses sleep over: "did all that obfuscation silently BREAK my logic?"
 //
 // Dev-only, like fuzz/ and bench/deobf-cost/: every package's shipped `files`
 // list is ["src","types"], so this never enters the npm package, and z3-solver

@@ -28,16 +28,19 @@ export function readState(m, globalIndex) {
   return obj;
 }
 
-// Enrich a classified trap (classifyTrap result) with the `.ts2` source position
-// the module resolved for the faulting pc (M36), a ready-to-print `frame` (M37),
+// Enrich a classified trap (classifyTrap result) with a ready-to-print `frame`
+// (M37), the `.ts2` source position the module resolved for the faulting pc (M36),
 // and — when a dev build attached the source line — `srcText`, logging the frame
 // to console.error so a trap is visible without any app wiring. A production
 // build resolves no `text`, so nothing is logged and no source text is exposed.
+//
+// By default it resolves no position either. `frame` is there all the same, with
+// just the trap's name, so that an app which prints it needs no second case.
 export function enrichTrap(info, m) {
   const pos = m && m.lastTrapPos;
   const pc = m ? m.lastTrapPc : -1;
-  if (!pos) return { ...info, pc };
   const frame = formatTrapFrame(info.name, pos);
+  if (!pos) return { ...info, pc, frame };
   if (typeof pos.text === "string" && typeof console !== "undefined" && console.error) {
     console.error(frame);
   }

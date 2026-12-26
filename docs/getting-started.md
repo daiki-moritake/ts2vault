@@ -96,6 +96,7 @@ export default {
 | `rotateSeed` | ビルドごとに全 seed をローテーション |
 | `manifest` | seed 台帳（JSON）の出力先 |
 | `flatten` | `false` で直線バイトコード（デバッグ用。既定は平坦化有効） |
+| `srcMap` | 実行時トラップを `.ts2` の行に対応づける表を出力する（既定は開発時のみ。`true` にする前に [security.md](security.md#7-限界正直に) を参照） |
 | `keyB` | 分割鍵の秘密（→ [security.md](security.md)） |
 | `nonce` | セッション／ビルド単位の鍵ローテーション（既定 `0`＝無効。→ [security.md](security.md)） |
 

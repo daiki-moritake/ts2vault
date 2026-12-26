@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,18 +43,9 @@ export function tick(): void {
 }
 `;
 
-// Run the bin, capturing stdout; stderr is diagnostics. Returns { stdout, status }.
-function runBin(args, opts = {}) {
-  try {
-    const stdout = execFileSync(process.execPath, [BIN, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      ...opts,
-    });
-    return { stdout, status: 0 };
-  } catch (err) {
-    return { stdout: err.stdout || "", stderr: err.stderr || "", status: err.status ?? 1 };
-  }
+// Run the bin (or an installed copy of it). Returns { stdout, stderr, status }.
+function runBin(args, { bin = BIN, ...opts } = {}) {
+  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", ...opts });
 }
 
 async function withTmp(fn) {
@@ -92,6 +83,54 @@ test("compile emits a well-formed artifact with the expected state index", async
     assert.equal(typeof a.bytecodeVersion, "number");
     // The secret split-key half must NEVER be serialized into the artifact.
     assert.equal(a.keyB, undefined, "keyB must not be written to the artifact");
+  });
+});
+
+test("the artifact holds no source positions and no build seeds unless asked", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    await writeFile(input, SRC);
+    const artifact = async (...flags) => {
+      const out = join(dir, "calc.vault.json");
+      const r = runBin(["compile", input, "-o", out, "--key-b", "0x1", ...flags]);
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(await readFile(out, "utf8"));
+    };
+
+    const plain = await artifact();
+    assert.deepEqual(plain.srcMap, []);
+    assert.equal(plain.build, undefined);
+    assert.equal(plain.report, undefined);
+
+    assert.ok((await artifact("--src-map")).srcMap.some((e) => e.line === 6));
+    const { build } = await artifact("--diagnostics");
+    assert.deepEqual(Object.keys(build), ["layoutSeed", "flattenSeed", "hashSeed"]);
+  });
+});
+
+// --seed derives the other seeds from the one value the artifact must carry, so the
+// public file is enough to compute them. The user has to be told; docs/security.md
+// counts these seeds among what an analyst has to work out.
+test("--seed warns that the artifact gives the other seeds away; a random build does not", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    await writeFile(input, SRC);
+    const out = join(dir, "calc.vault.json");
+    const build = (...flags) => {
+      const r = runBin(["compile", input, "-o", out, "--key-b", "0x1", ...flags]);
+      assert.equal(r.status, 0, r.stderr);
+      return { stderr: r.stderr, artifact: JSON.parse(readFileSync(out, "utf8")) };
+    };
+    // What anyone can do with a published artifact: feed its seed back to the CLI.
+    const repeated = ({ seed }) => build("--seed", String(seed), "--diagnostics").artifact;
+
+    const seeded = build("--seed", "1234");
+    assert.equal(repeated(seeded.artifact).module, seeded.artifact.module);
+    assert.match(seeded.stderr, /warning: --seed .*can be computed from it/);
+
+    const random = build();
+    assert.notEqual(repeated(random.artifact).module, random.artifact.module);
+    assert.doesNotMatch(random.stderr, /warning/);
   });
 });
 
@@ -153,7 +192,16 @@ test("--no-flatten disables control-flow flattening in the report", async () => 
     const input = join(dir, "calc.ts2");
     await writeFile(input, SRC);
     const out = join(dir, "flat.json");
-    const r = runBin(["compile", input, "-o", out, "--no-flatten", "--key-b", "0x1"]);
+    const r = runBin([
+      "compile",
+      input,
+      "-o",
+      out,
+      "--no-flatten",
+      "--diagnostics",
+      "--key-b",
+      "0x1",
+    ]);
     assert.equal(r.status, 0, r.stderr);
     const a = JSON.parse(await readFile(out, "utf8"));
     assert.equal(a.report.flattenEnabled, false);
@@ -218,4 +266,18 @@ test("--version prints the bytecode wire VERSION", () => {
   const r = runBin(["--version"]);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /bytecode VERSION \d+/);
+});
+
+test("compile --help and -h print the help", () => {
+  for (const args of [
+    ["compile", "--help"],
+    ["compile", "-h"],
+    ["compile", "x.ts2", "--help"],
+  ]) {
+    const r = runBin(args);
+    assert.equal(r.status, 0, r.stderr);
+    for (const option of ["--seed", "--src-map", "--diagnostics"]) {
+      assert.ok(r.stdout.includes(option), option);
+    }
+  }
 });

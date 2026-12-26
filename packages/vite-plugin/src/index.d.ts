@@ -50,6 +50,19 @@ export interface Ts2VaultOptions {
    */
   flatten?: boolean;
   /**
+   * Emit the table that turns a runtime trap into a `.ts2` line and column.
+   * Default: `true` in dev, `false` in a production build.
+   *
+   * The table lists only code that came from the source, never the decoys and
+   * filler the obfuscation adds, so whoever has decoded the bytecode can use it to
+   * tell the two apart. Without it a trap still reports its name and VM offset
+   * (`pc`), but the object passed to `onTrap` has no `line`, `col` or `src`, its
+   * `frame` is just the header with the name, and `VaultModule.lastTrapLine` is
+   * `-1`. `true` puts the positions into production builds too. The source text
+   * itself is only ever attached in dev.
+   */
+  srcMap?: boolean;
+  /**
    * Split-key secret (M7-A) that must match the value baked into the VM wasm
    * (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option, else
    * `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
@@ -78,13 +91,13 @@ export interface Ts2VaultOptions {
   /**
    * Emit a protection report (M54). When `true`, every compiled `.ts2` module
    * logs a human-readable summary of the obfuscation actually applied to it
-   * (real ops protected, MBA substitutions, FUSE fusions, const splits, pool
+   * (VM ops, MBA substitutions, FUSE fusions, const splits, pool
    * size, surviving plaintext immediates) to stderr during the build, and a
    * machine-readable JSON file aggregating all modules is written at
    * {@link reportFile} in `buildEnd`. The report is a pure side channel:
-   * enabling it does NOT change the emitted module bytes. It reports STRUCTURAL
-   * obfuscation strength only — it is NOT a claim that the protected code is
-   * unbreakable, and it never asserts a de-obfuscation cost in time or money.
+   * enabling it does NOT change the emitted module bytes. It counts what was
+   * applied. That is NOT a measure of how hard the protected code is to break, and
+   * it never asserts a de-obfuscation cost in time or money.
    * Dynamic per-instruction tracing is not prevented. Default `false`.
    */
   report?: boolean;
@@ -99,7 +112,10 @@ export interface Ts2VaultOptions {
 export interface ProtectionReportModule {
   /** Absolute path of the `.ts2` source. */
   source: string;
-  /** Real (source-derived) VM ops the module compiled to, after obfuscation. */
+  /**
+   * VM ops before the assembler adds MBA, FUSE, constant splits and dummy ops. With
+   * flattening on this includes the dispatcher and its decoy arms.
+   */
   realOps: number;
   /** FUSE superoperators emitted. */
   fuseEmitted: number;

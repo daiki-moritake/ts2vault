@@ -42,19 +42,26 @@ OPTIONS
       --no-flatten       Disable control-flow flattening (smaller, less obfuscated).
       --seed <n>         Fix the build (decimal or 0x-hex): derives ALL obfuscation
                          seeds (at-rest, layout, flatten, hash) deterministically,
-                         so the artifact is byte-reproducible. Default: random
-                         (a unique polymorphic build each run).
+                         so the artifact is byte-reproducible. For tests, not for
+                         a release: the seed is in the artifact, and the others can
+                         be computed from it. Default: random (a unique polymorphic
+                         build each run).
       --key-b <n>        Split-key secret (must match the VM wasm's embedded keyB).
                          Default: TS2VAULT_KEY_B env, else the public DEFAULT_KEY_B.
       --require-key-b    Fail closed if keyB would be the public default (M39), the
                          same hardening the Vite plugin applies to a prod build.
+      --src-map          Include the table that turns a trap into a .ts2 line. It
+                         also tells real code from decoys: not for public builds.
+      --diagnostics      Include the layout/flatten/hash seeds and the protection
+                         report. The seeds undo much of the obfuscation: for your
+                         own records only, never deploy such an artifact.
       --pretty           Pretty-print the JSON artifact.
   -h, --help             Show this help.
   -v, --version          Print the bytecode wire VERSION and exit.
 
 OUTPUT
   A JSON artifact: { format, module(base64), seed, nonce, globals, globalIndex,
-  srcMap, wasm, ...diagnostics }. Load it with @ts2vault/compiler's
+  srcMap (empty without --src-map), wasm, bytecodeVersion, plaintextSize }. Load it with @ts2vault/compiler's
   deserializeArtifact() + @ts2vault/runtime's loadVm()/VaultController.
 
 Run ${PROG} compile with no input, or -h, for this help.
@@ -123,6 +130,8 @@ function parseArgs(argv) {
     seed: undefined,
     keyB: undefined,
     requireKeyB: false,
+    srcMap: false,
+    diagnostics: false,
     pretty: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -133,6 +142,11 @@ function parseArgs(argv) {
       return v;
     };
     switch (a) {
+      case "-h":
+      case "--help":
+        printHelp();
+        process.exit(0);
+        break;
       case "-o":
       case "--out":
         opts.out = next();
@@ -156,6 +170,12 @@ function parseArgs(argv) {
         break;
       case "--require-key-b":
         opts.requireKeyB = true;
+        break;
+      case "--src-map":
+        opts.srcMap = true;
+        break;
+      case "--diagnostics":
+        opts.diagnostics = true;
         break;
       case "--pretty":
         opts.pretty = true;
@@ -194,12 +214,19 @@ function cmdCompile(argv) {
 
   const source = readFileSync(inPath, "utf8");
 
-  const compileOpts = { srcMap: true, flatten: opts.flatten };
+  const compileOpts = { srcMap: opts.srcMap, flatten: opts.flatten };
   if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
   // A fixed --seed must make the WHOLE build reproducible, so derive all of
   // compile()'s independent seeds (at-rest, layout, flatten, hash) from it. With
   // no --seed, compile() picks each at random (a unique polymorphic build).
+  //
+  // The artifact has to carry the at-rest seed, so anyone who has it can repeat this
+  // derivation. Mixing the seed first would not help: 32 bits are searched in seconds.
   if (opts.seed !== undefined) {
+    process.stderr.write(
+      `${PROG}: warning: --seed is for tests. The seed is in the artifact, and the layout, ` +
+        "flatten and hash seeds can be computed from it. Leave --seed out of a public build.\n",
+    );
     const nextSeed = splitmix32(opts.seed);
     compileOpts.seed = opts.seed >>> 0;
     compileOpts.layoutSeed = nextSeed();
@@ -241,7 +268,8 @@ function cmdCompile(argv) {
     wasmPointer = relative(outDir, wasmSrc) || basename(wasmSrc);
   }
 
-  const artifact = serializeArtifact(result, { wasmPath: wasmPointer });
+  const { srcMap, diagnostics } = opts;
+  const artifact = serializeArtifact(result, { wasmPath: wasmPointer, srcMap, diagnostics });
   const json = opts.pretty ? JSON.stringify(artifact, null, 2) : JSON.stringify(artifact);
   writeFileSync(outPath, json + "\n");
 

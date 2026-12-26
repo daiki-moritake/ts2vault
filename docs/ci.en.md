@@ -138,7 +138,7 @@ npm run test:e2e:all      # React + Vue + Svelte demos + the playground
 
 # The measurement trilogy (verification reproducible in one command)
 npm run certify           # equivalence certificate (independent-oracle differential + Z3 SMT). Needs build:vm
-npm run deobf-cost        # de-obfuscation cost metric (expression node-count regression)
+npm run deobf-cost        # de-obfuscation cost metric (instructions the obfuscation adds to default builds)
 npm run protection-report # protection report (tally of applied obfuscation)
 ```
 

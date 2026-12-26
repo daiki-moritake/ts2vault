@@ -18,7 +18,8 @@ in a monorepo checkout.
 # Compile logic.ts2 -> logic.vault.json, and copy the VM wasm next to it.
 ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm
 
-# A reproducible (byte-identical) build: --seed fixes ALL obfuscation seeds.
+# A reproducible (byte-identical) build for tests: --seed fixes ALL obfuscation seeds.
+# Not for a public build: they can be computed from the artifact (see below).
 ts2vault compile src/logic.ts2 -o logic.vault.json --seed 0x2024
 
 # A real build with your own split-key secret (must match the VM wasm's keyB).
@@ -32,10 +33,12 @@ Run `ts2vault compile --help` for the full option list. Highlights:
 | `-o, --out <file>` | Output artifact path (default: `<input>.vault.json`). |
 | `--copy-wasm` | Copy the VM wasm next to the artifact so the pair is self-contained. |
 | `--wasm <file>` | Point at a specific VM wasm (else `@ts2vault/vite`'s bundled copy, else the monorepo crate build). |
-| `--seed <n>` | Fix the build for a byte-reproducible artifact (derives at-rest/layout/flatten/hash seeds). |
+| `--seed <n>` | Fix the build for a byte-reproducible artifact (derives at-rest/layout/flatten/hash seeds). For tests only: the number is in the artifact, so anyone can derive the same seeds, and they undo much of the obfuscation. The CLI warns about it. |
 | `--key-b <n>` | Split-key secret; must equal the value baked into the VM wasm. |
 | `--require-key-b` | Fail closed if `keyB` would be the public default (the same M39 hardening the plugin applies to a production build). |
 | `--no-flatten` | Disable control-flow flattening (smaller, less obfuscated). |
+| `--src-map` | Include the table that turns a runtime trap into a `.ts2` line. It also tells real code from decoys, so leave it out of public builds ([why](security.en.md#7-limits-stated-honestly)). |
+| `--diagnostics` | Include the layout, flatten and hash seeds and the protection report. The seeds undo much of the obfuscation: keep such an artifact private. |
 
 ## The artifact
 
@@ -47,15 +50,36 @@ Run `ts2vault compile --help` for the full option list. Highlights:
   "nonce": 0,
   "globals": ["a", "b", "sum"],
   "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
-  "srcMap": [ /* pc -> {line,col} for trap reporting */ ],
+  "srcMap": [], // with --src-map: pc -> {line,col} for trap reporting
   "wasm": "ts2vault_vm.wasm",
-  // diagnostics only (not needed to run):
-  "bytecodeVersion": 9, "plaintextSize": 123, "build": { ... }, "report": { ... }
+  // information only (not needed to run):
+  "bytecodeVersion": 9, "plaintextSize": 123
+  // with --diagnostics also: "build": { ... }, "report": { ... }
 }
 ```
 
 The secret split-key half (`keyB`) is **never** written to the artifact — it
 lives in the VM wasm, not the shippable bundle.
+
+## Rebuilding a public artifact
+
+Do not use `--seed` for this. The artifact has to contain the `seed` it is loaded with, and
+`--seed` derives the layout, flatten and hash seeds from that same number. Choose four
+independent random 32-bit numbers instead, keep them private, and build with a small script:
+
+```js
+import { readFileSync, writeFileSync } from "node:fs";
+import { compile, serializeArtifact } from "@ts2vault/compiler";
+
+// Your private record: { seed, layoutSeed, flattenSeed, hashSeed, keyB }
+const secrets = JSON.parse(readFileSync("build-seeds.json", "utf8"));
+const result = compile(readFileSync("src/logic.ts2", "utf8"), secrets);
+writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result)));
+```
+
+The same record, source and ts2vault version give the same bytes. Of the four seeds only
+`seed` ends up in the artifact. The Vite plugin keeps such a record for you, without the
+key, with `rotateSeed: true` ([security.en.md](security.en.md#5-key-rotation)).
 
 ## Consuming it in any bundler
 
