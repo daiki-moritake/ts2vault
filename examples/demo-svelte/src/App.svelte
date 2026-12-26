@@ -11,6 +11,7 @@
 
   let ready = false;
   let trap = null;
+  let error = null;
   let backendName = null;
   let handle = null; // { set, recover, getStats } from onReady
 
@@ -76,6 +77,10 @@
       trap = info.name;
       console.warn(`[ts2vault] trap: ${info.name} — ${info.message}`);
     },
+    // The module could not be loaded (or drawing failed); a trap is not an error.
+    onError: (e) => {
+      error = e.message;
+    },
     onBackendFallback: (info) => {
       (window.__ts2vaultFallbacks ||= []).push(info);
       console.info(`[ts2vault] renderer: ${info.from} -> ${info.to}`);
@@ -94,6 +99,9 @@
       {#if backendName}<span> renderer: {backendName}</span>{/if}
     </p>
 
+    {#if error}
+      <p class="trap">エラー: {error}</p>
+    {/if}
     {#if trap}
       <p class="trap">VM trap: <b>{trap}</b> — ループ停止。Reset で復帰します。</p>
     {/if}

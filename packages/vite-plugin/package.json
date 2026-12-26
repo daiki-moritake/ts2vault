@@ -23,12 +23,22 @@
   "types": "./src/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.d.ts",
-      "import": "./src/index.js"
+      "import": {
+        "types": "./src/index.d.ts",
+        "default": "./src/index.js"
+      },
+      "require": {
+        "types": "./src/index.d.cts",
+        "default": "./src/index.cjs"
+      }
+    },
+    "./client": {
+      "types": "./client.d.ts"
     }
   },
   "files": [
     "src",
+    "client.d.ts",
     "wasm"
   ],
   "scripts": {

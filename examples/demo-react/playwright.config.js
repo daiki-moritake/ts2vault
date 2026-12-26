@@ -16,13 +16,33 @@ export default defineConfig({
     baseURL: "http://localhost:4178",
     trace: "on-first-retry",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    {
+      name: "chromium",
+      testIgnore: /\.dev\.spec\.js$/,
+      use: { ...devices["Desktop Chrome"] },
+    },
+    // The dev server, for what differs there (React.StrictMode mounts twice).
+    {
+      name: "chromium-dev",
+      testMatch: /\.dev\.spec\.js$/,
+      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:4182" },
+    },
+  ],
   // Build once, then serve the production bundle. Reusing an existing server
   // locally keeps iteration fast; CI always starts fresh.
-  webServer: {
-    command: "npm run build && npm run preview -- --port 4178 --strictPort",
-    url: "http://localhost:4178",
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      command: "npm run build && npm run preview -- --port 4178 --strictPort",
+      url: "http://localhost:4178",
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    },
+    {
+      command: "npm run dev -- --port 4182 --strictPort",
+      url: "http://localhost:4182",
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    },
+  ],
 });

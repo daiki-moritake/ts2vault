@@ -1,8 +1,7 @@
 // Framework-agnostic helpers shared by the ts2vault framework bindings
 // (React/Vue/Svelte). None of this touches a framework — it is the plain logic
-// each binding wraps in that framework's reactivity. The React binding predates
-// this file and inlines its own copies; new bindings import from here so the
-// behavior stays identical in one place.
+// each binding wraps in that framework's reactivity, kept in one place so the
+// behavior stays identical. The canvas loop is in canvas-driver.js.
 
 import { VaultModule, classifyTrap, formatTrapFrame } from "./index.js";
 
@@ -34,7 +33,6 @@ export function readState(m, globalIndex) {
 // and — when a dev build attached the source line — `srcText`, logging the frame
 // to console.error so a trap is visible without any app wiring. A production
 // build resolves no `text`, so nothing is logged and no source text is exposed.
-// Identical behavior to the React binding's private withSrc.
 export function enrichTrap(info, m) {
   const pos = m && m.lastTrapPos;
   const pc = m ? m.lastTrapPc : -1;
@@ -60,9 +58,11 @@ export function enrichTrap(info, m) {
  * the shared core the Vue composables and the Svelte action/store build on: it
  * owns the loaded wasm + the current module, counts ticks/traps, and exposes
  * tick/set/recover — but it holds NO framework state, so each binding decides
- * how to surface changes (a Vue ref, a Svelte store, a React useState).
+ * how to surface changes (a Vue ref, a Svelte store, a React useState). It is
+ * exported from the package's main entry for hosts without a binding.
  *
- * The caller passes an already-loaded `vm` (from loadVm) plus the logic's
+ * The caller passes an already-loaded `vm` (from loadVm; one per controller,
+ * since a VM holds one module) plus the logic's
  * module/seed/globalIndex/nonce/srcMap. `onTick` (optional) is invoked after
  * every tick with the controller, so a binding can push the new state into its
  * own reactive container.
@@ -105,9 +105,10 @@ export class VaultController {
       this.#nonce,
       this.#srcMap,
     );
-    if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
+    // Before seeding: create() already replaced the previous module, so if a
+    // name in `init` is unknown the old one must not stay in use.
     this.#m = m;
-    return m;
+    if (init) for (const [k, v] of Object.entries(init)) m.set(k, v);
   }
 
   get module() {
