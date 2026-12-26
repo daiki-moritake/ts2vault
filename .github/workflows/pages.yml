@@ -4,16 +4,9 @@ name: Deploy playground to Pages
 # to main. The playground compiles user-typed `.ts2` in the browser and runs it
 # on the VM wasm, so this is a fully static, no-backend public demo.
 #
-# Runner: GitHub-HOSTED ubuntu. The self-hosted macOS runner (ci.yml's host)
-# lacks `gtar` (GNU tar), which actions/upload-pages-artifact@v3 invokes directly
-# — it exited 127 ("gtar: command not found") on every push. Pages build+deploy
-# is light and static, so there is no reason to spend the self-hosted runner's
-# serial queue on it; a hosted ubuntu runner has gtar out of the box and keeps
-# the macOS host free for the heavy VM/fuzz CI.
-#
 # SECURITY: push-only to our own repo's main; `workflow_dispatch` lets a
-# maintainer trigger a manual deploy from the Actions tab. A hosted runner is
-# ephemeral and never touches the maintainer's machine.
+# maintainer trigger a manual deploy from the Actions tab. Both jobs run on
+# GitHub-hosted runners.
 #
 # NOTE: GitHub Pages must be enabled for this repo with "Source: GitHub Actions"
 # (Settings → Pages). On a private repo, Pages requires a paid plan; once the
@@ -41,39 +34,17 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Only our own repo (defense in depth; push to main is already repo-local).
     if: github.repository == 'daiki-moritake/ts2vault'
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable) + wasm32 target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/ts2vault-vm/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      # The playground fetches this at runtime; the Vite build emits it as a
-      # static asset, so it must exist before the build.
-      - name: Build VM to wasm32
-        run: |
-          cargo build --release --target wasm32-unknown-unknown \
-            --manifest-path crates/ts2vault-vm/Cargo.toml
-
-      - name: Install workspaces
-        run: npm ci || npm install
+      # This also builds the VM wasm, which the Vite build emits as a static asset
+      # for the playground to fetch at runtime.
+      - uses: ./.github/actions/setup
 
       # A GitHub project site is served at https://<owner>.github.io/<repo>/, so
       # the app must be built with that sub-path as its base. Derive it from the
@@ -84,14 +55,17 @@ jobs:
           PLAYGROUND_BASE: "/${{ github.event.repository.name }}/"
         run: npm -w ts2vault-playground run build:pages
 
+      # This action calls actions/upload-artifact by tag internally, so the pin
+      # here does not cover that nested step.
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: examples/playground/dist
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: github.repository == 'daiki-moritake/ts2vault'
     environment:
       name: github-pages
@@ -99,4 +73,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

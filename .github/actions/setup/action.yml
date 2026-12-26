@@ -1,0 +1,37 @@
+# The set-up every job shares: Rust, Node, the npm workspaces and the VM wasm.
+# Use it after actions/checkout, which has to run first for this file to exist.
+name: Set up ts2vault
+description: Install Rust (wasm32), Node and the npm workspaces, then build the VM wasm
+
+inputs:
+  build-vm:
+    description: Build the VM to wasm32. The JS suites, the fuzzer and the demos load it from disk.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # The same toolchain, target and components as rust-toolchain.toml.
+    - name: Install Rust (stable) + wasm32 target
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+      with:
+        toolchain: stable
+        targets: wasm32-unknown-unknown
+        components: clippy, rustfmt
+
+    - name: Set up Node
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "22"
+
+    # Strictly `npm ci`: when the lockfile and a package.json disagree this must fail, not
+    # quietly install versions that no commit records.
+    - name: Install workspaces
+      shell: bash
+      run: npm ci
+
+    # No cargo cache: the crate has no dependencies and builds in about a second.
+    - name: Build VM to wasm32
+      if: inputs.build-vm == 'true'
+      shell: bash
+      run: npm run build:vm

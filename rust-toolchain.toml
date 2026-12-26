@@ -1,4 +1,4 @@
-# Pin the toolchain so local dev, the self-hosted CI runner, and anyone new all
+# Pin the toolchain so local dev, the CI runners, and anyone new all
 # build and lint the VM the same way. `stable` tracks the current stable Rust;
 # the components/target below are what the crate needs: clippy + rustfmt for the
 # lint gate, and the wasm32 target the VM actually ships to.
