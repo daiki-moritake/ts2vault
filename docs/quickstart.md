@@ -1,138 +1,142 @@
 # クイックスタート（技術スタック別）
 
-守りたいロジックを `.ts2` に書き、既存の Web アプリに組み込むまでの最短手順です。
-概念や全体像は [concepts.md](concepts.md) を、インストールの詳細は
-[getting-started.md](getting-started.md) を参照してください。
+守りたいロジックを `.ts2` に書き、Web アプリに組み込んで、本番用にビルドするまでの手順です。
+上から順に、そのまま実行すれば動きます。**このページのコマンドとコードは、変更のたびに CI が
+ここから取り出して実行し、ブラウザで動くことを確かめています。**
+
+概念や全体像は [concepts.md](concepts.md) を参照してください。
 
 English: **[quickstart.en.md](quickstart.en.md)**
 
 ## 対応スタック
 
-ts2vault の `@ts2vault/vite` は **Vite プラグイン**です。したがって、ビルドに
-**Vite を使うスタック**に組み込めます。
+`@ts2vault/vite` は **Vite プラグイン**です。ビルドに Vite を使うスタックに組み込めます。
 
-| スタック                         | 対応     | 備考                                                                 |
-| -------------------------------- | -------- | -------------------------------------------------------------------- |
-| **React + Vite**                 | ✅ 公式  | `@ts2vault/runtime/react` の `useVaultCanvas` / `useVault` を同梱     |
-| **Vue + Vite**                   | ✅ 公式  | `@ts2vault/runtime/vue` の `useVaultCanvas` / `useVault` を同梱       |
-| **Svelte / SvelteKit**           | ✅ 公式  | `@ts2vault/runtime/svelte` の `vaultCanvas` / `createVault` を同梱（SvelteKit は VM を**クライアントのみ**で） |
-| バニラ JS + Vite                 | ✅       | `loadVm` + `VaultModule.create` を直接使う最小構成                    |
-| Astro（Vite ベース）             | ✅       | アイランドをクライアントで水和し、その中で VM を動かす               |
-| **Next.js（既定）/ webpack 等**  | ⚠️ CLI 経由 | プラグインは Vite 専用。CLI（`ts2vault compile`）で成果物を書き出せばどのバンドラでも読めます → [cli.md](cli.md) |
-
-> このクイックスタートは **React + Vite** を軸に、最小の手順を示します。
-> Vue・Svelte には公式バインディングがあり（[Vue](#vue-の公式バインディング) /
-> [Svelte](#svelte-の公式バインディング)）、その他のスタックは同じ VM・同じ
-> runtime をフレームワーク非依存 API で使います（[下記](#フレームワーク非依存-apiバニラ-js-など)）。
+| スタック | 使うもの |
+| --- | --- |
+| **React + Vite** | `@ts2vault/runtime/react` の `useVault` / `useVaultCanvas`（このページの本文） |
+| **Vue + Vite** | `@ts2vault/runtime/vue` の `useVault` / `useVaultCanvas`（[下記](#vue)） |
+| **Svelte + Vite / SvelteKit** | `@ts2vault/runtime/svelte` の `createVault` / `vaultCanvas`（[下記](#svelte)） |
+| **フレームワークなし** / その他の Vite ベース | `@ts2vault/runtime` の `loadVm` + `VaultController`（[下記](#フレームワークなしtypescript)） |
+| **Next.js（既定）/ webpack など** | プラグインは使えません。CLI で成果物を書き出して読み込みます → [cli.md](cli.md) |
 
 ## 0. 前提
 
-- **Node.js ≥ 20**
-- **Vite ≥ 4**（`@ts2vault/vite` の peerDependency）
-- React バインディングを使う場合は **React ≥ 17**（`@ts2vault/runtime` の peerDependency）
-- Rust のビルドは **不要**。VM の wasm はプラグインが配信します。
+- **Node.js 20.19 以上、または 22.12 以上**（下で作るアプリの Vite 8 の要件です。ts2vault 自体は
+  Node.js 20 以上、Vite 4 以上で動きます）
+- **Git** と、bash か zsh の使えるターミナル（Windows では Git Bash か WSL）
+- **Rust** — 必要かどうかは、することによって違います。
+
+| すること | Rust |
+| --- | --- |
+| [プレイグラウンド](https://daiki-moritake.github.io/ts2vault/)で試す | 不要 |
+| 誰かが作った tarball から導入し、開発サーバで動かす（[下記](#rust-なしで試す)） | 不要 |
+| リポジトリを clone して導入する（下の手段 A・B） | **必要**（VM をビルドするため） |
+| 本番用に、自分の鍵で VM をビルドする（[5](#5-本番用にビルドする)） | **必要**（鍵は VM のビルド時に埋め込まれるため） |
+| その VM を使って、アプリをビルドし直す | 不要（VM のファイルと鍵があればよい） |
+
+Rust は [rustup](https://rustup.rs/) で入れてください。必要なターゲット
+（`wasm32-unknown-unknown`）は、リポジトリの `rust-toolchain.toml` に従って自動で入ります。
 
 ## 1. インストール
 
-> ⚠️ **現状、パッケージは npm に未公開です**（`private: true` / version `0.1.0`）。
-> そのため `npm install @ts2vault/vite` はまだ使えません。公開前の現時点で
-> 組み込むには、次の 3 手段のいずれかを使ってください。公開後は手段 A が
-> `npm i -D @ts2vault/vite` に置き換わります。
+> ⚠️ **パッケージはまだ npm に公開していません**。`npm install @ts2vault/vite` は使えないので、
+> 次のどちらかの方法で導入します。
 
-導入するパッケージは 2 つです。
+| パッケージ | 役割 |
+| --- | --- |
+| `@ts2vault/vite` | ビルド時に `.ts2` を暗号化バイトコードにする Vite プラグイン。VM の wasm も配信する |
+| `@ts2vault/compiler` | プラグインが使うコンパイラと、CLI |
+| `@ts2vault/runtime` | ブラウザで VM を動かす部分と、React / Vue / Svelte のバインディング |
 
-- `@ts2vault/vite` — ビルド時プラグイン（`.ts2` → 暗号化バイトコード、VM wasm の配信）
-- `@ts2vault/runtime` — 実行時ローダ／線形メモリ境界（React バインディングを含む）
+### 手段 A — tarball を作って入れる（推奨）
 
-### 手段 A — tarball を作って入れる（推奨 / 公開パッケージに最も近い）
+自分のアプリは、ts2vault のリポジトリの**外**に置きます。まず、リポジトリを取得して 3 つの
+パッケージを tarball にします。
 
-ts2vault リポジトリ側で tarball を作ります。`prepack` が VM wasm を
-パッケージに同梱するので、組み込み先では `wasm: "plain"`（既定）が
-**箱出しで**動きます。
-
-```bash
-# ts2vault リポジトリで（crate の wasm を一度ビルドしてから）
-npm install
-npm run build:vm
-npm pack -w @ts2vault/vite -w @ts2vault/runtime --pack-destination /tmp/ts2vault-pkgs
-```
-
-出力された 2 つの `.tgz` を、あなたのアプリ側で入れます。
-
-```bash
-# あなたの Vite アプリで
-npm i -D /tmp/ts2vault-pkgs/ts2vault-vite-0.1.0.tgz
-npm i    /tmp/ts2vault-pkgs/ts2vault-runtime-0.1.0.tgz
-```
-
-### 手段 B — リポジトリを clone して npm workspace に入れる
-
-あなたのアプリを ts2vault モノレポの `examples/` 配下に置くか、ルートの
-`workspaces` に自分のアプリのパスを足します。`npm install` 一発で
-`@ts2vault/vite` / `@ts2vault/runtime` がシンボリックリンクされ、
-`import ts2vault from "@ts2vault/vite"` がそのまま解決されます。
-
+<!-- smoke: pack -->
 ```bash
 git clone https://github.com/daiki-moritake/ts2vault.git
 cd ts2vault
-# あなたのアプリを examples/my-app などに置き、ルートで:
 npm install
-npm run build:vm   # VM wasm を一度ビルド
+npm run build:vm                # VM をビルドする（Rust が必要）
+mkdir -p ../ts2vault-pkgs
+npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite --pack-destination ../ts2vault-pkgs
+cd ..
 ```
 
-### 手段 C — Vite の `resolve.alias` でソースを直接参照
+次に、アプリに入れます。3 つとも必要です。（`create-vite` を入れてよいかと聞かれたら、`y` と答えて
+ください。）
 
-clone したソースへ alias を張る方法です（同梱デモ `examples/demo-react` と
-同じやり方）。npm install 不要ですが、VM wasm の場所を `wasmPath` で
-**明示**する必要があります（ソース直参照では同梱 wasm が無いため）。
-
-```js
-// vite.config.js
-import ts2vault from "../ts2vault/packages/vite-plugin/src/index.js";
-
-export default {
-  plugins: [
-    ts2vault({
-      // crate のビルド出力を明示（手段 A/B では不要）
-      wasmPath: "../ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
-    }),
-  ],
-  resolve: {
-    alias: [
-      // 具体的な "/react" を先に（順序が重要）
-      { find: "@ts2vault/runtime/react", replacement: "/abs/path/ts2vault/packages/runtime/src/react.js" },
-      { find: "@ts2vault/runtime",       replacement: "/abs/path/ts2vault/packages/runtime/src/index.js" },
-    ],
-  },
-};
+<!-- smoke: app-react -->
+```bash
+npm create vite@9 my-app -- --template react --no-interactive
+cd my-app
+npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-vite-*.tgz
+npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
 ```
+
+既にある Vite アプリに入れるときは、そのフォルダで最後の 2 行だけを実行します（tarball への
+パスは合わせてください）。
+
+### 手段 B — リポジトリの中にアプリを置く
+
+アプリを ts2vault の npm workspace に入れる方法です。ts2vault 自体も変更しながら試すときに
+向いています。
+
+<!-- smoke: app-workspace -->
+```bash
+git clone https://github.com/daiki-moritake/ts2vault.git
+cd ts2vault
+npm create vite@9 examples/my-app -- --template react --no-interactive
+npm install                     # ts2vault の 3 パッケージもアプリから使えるようになる
+npm run build:vm                # VM をビルドする（Rust が必要）
+cd examples/my-app
+```
+
+### Rust なしで試す
+
+- **[プレイグラウンド](https://daiki-moritake.github.io/ts2vault/)** なら、インストールも不要です。
+- [Releases](https://github.com/daiki-moritake/ts2vault/releases) に公開済みのリリースがあれば、
+  そのページに 3 つの tarball が添付されています。ダウンロードして `ts2vault-pkgs` フォルダに
+  置けば、手段 A の「アプリに入れます」から始められます。開発サーバで動かすところ（4 まで）には
+  Rust は要りません。
 
 ## 2. 守りたいロジックを `.ts2` で書く
 
-`.ts2` は TypeScript のサブセットです。モジュール直下の `let x: i32;` が
-**外から読み書きできる状態スロット**、`tick()` が **1 ステップの実行単位**です。
-許容構文の正確な定義は [language.md](language.md) を参照してください。
+`.ts2` は TypeScript のサブセットです。モジュール直下の `let x: i32;` が**外から読み書きできる
+状態スロット**、`tick()` が **1 回ぶんの実行**です。書ける構文は [language.md](language.md) に
+あります。
 
+<!-- smoke: score -->
 ```ts
-// src/score.ts2 — 採点ロジックの一例（中身をクライアントに晒さない）
-let answer: i32; // 状態スロット（外から set/get できる）
-let guess: i32;
-let score: i32;
+// src/logic/score.ts2
+const ANSWER: i32 = 3776; // 正解。このファイルの外には書かない
 
-function grade(a: i32, g: i32): i32 {
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+let guess: i32; // 入力: アプリが書き込む
+let score: i32; // 出力: アプリが読み取る
+
+function grade(g: i32): i32 {
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
 }
 ```
 
-サブセット外（浮動小数・文字列・未宣言変数など）はビルドエラーになり、
-行・桁・キャレット付きで報告されます。
+> **隠したい値は、`.ts2` の中の `const` に書いてください。** 状態スロットは秘密になりません。
+> アプリの JS が書き込む値（`initial` や `set()` に渡すもの）は、バンドルに平文で残るからです。
+> また、`tick()` は誰でも何度でも呼べるので、答えは試せば推測できます。正式な採点や回数の制限は
+> サーバーで行ってください。
 
-## 3. Vite プラグインを有効化する
+小数や文字列など、サブセットにないものを書くと、行と桁を示すビルドエラーになります。
+エディタで `.ts2` を補完するには、[language.md](language.md#エディタ補完のセットアップ) の設定が
+必要です。
 
+## 3. Vite プラグインを有効にする
+
+<!-- smoke: config-react -->
 ```js
 // vite.config.js
 import { defineConfig } from "vite";
@@ -142,253 +146,517 @@ import ts2vault from "@ts2vault/vite";
 export default defineConfig({
   plugins: [
     react(),
-    ts2vault(),
+    ts2vault({
+      // 本番用。鍵を渡したときだけ、その鍵でビルドした VM を使う（手順 5）
+      wasmPath: process.env.TS2VAULT_KEY_B && "vendor/ts2vault_vm.wasm",
+    }),
   ],
 });
 ```
 
-`.ts2` を `?vault` 付きで import すると、ビルド時に暗号化・多態化された
-バイトコードと VM wasm が 1 つの `logic` オブジェクトにまとまって渡されます。
-平文の `.ts2` はブラウザに一切届きません。
+**手段 B の場合**は、次の内容にします。プラグインがリポジトリの VM を自分で見つけるので、
+`wasmPath` は不要です。代わりに `dedupe` が必要です。リポジトリにはデモ用の別の React も入って
+いて、これがないと React が 2 つ読み込まれ、ビルドは成功するのに画面が真っ白になります
+（Vue なら `dedupe: ["vue"]`）。
 
-```ts
-import logic from "./score.ts2?vault";
-// logic = { module, seed, nonce, globals, globalIndex, srcMap, wasm }
+<!-- smoke: config-workspace -->
+```js
+// vite.config.js
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import ts2vault from "@ts2vault/vite";
+
+export default defineConfig({
+  plugins: [react(), ts2vault()],
+  resolve: { dedupe: ["react", "react-dom"] },
+});
 ```
 
-## 4. React + Vite に組み込む
+これで、`.ts2` に `?vault` を付けて import できます。得られる `logic` には、暗号化された
+バイトコード、復号に使う seed、スロット名の表、VM wasm の場所が入っています。`.ts2` の
+ソースコードはブラウザに届きません。
 
-用途に応じて 2 つのフックがあります（`@ts2vault/runtime/react`）。
+## 4. React に組み込む
 
-| フック            | 用途                                               | 実行                          |
-| ----------------- | -------------------------------------------------- | ----------------------------- |
-| `useVault`        | スカラー計算（採点・検証・料金計算など）           | **自分で `tick()` を呼ぶ**    |
-| `useVaultCanvas`  | リアルタイム描画（ゲーム・物理・アニメーション）   | 自動で ~60fps ループ + canvas |
+| フック | 用途 | `tick()` |
+| --- | --- | --- |
+| `useVault` | 採点・検証・料金計算など、結果を画面に出す計算 | 自分で呼ぶ |
+| `useVaultCanvas` | ゲームや物理など、`<canvas>` に描く処理 | 毎フレーム自動で呼ばれる |
 
 ### 4-a. `useVault` — 計算ロジックを隠す
 
-canvas を使わず、スロットを `set` して `tick()` を呼び、結果を `state` から
-読むパターンです。採点・ライセンス検証・料金計算などに向きます。
+スロットに `set` して `tick()` を呼び、結果を `state` から読みます。
 
+<!-- smoke: quiz-react -->
 ```jsx
+// src/App.jsx
+import { useState } from "react";
 import { useVault } from "@ts2vault/runtime/react";
-import logic from "./score.ts2?vault";
+import logic from "./logic/score.ts2?vault";
 
-export default function Grader() {
-  const { ready, error, trap, state, tick, set } = useVault(logic, {
-    initial: { answer: 42 },
+export default function App() {
+  const { ready, error, trap, state, set, tick } = useVault(logic, {
     onTrap: (info) => console.warn("[ts2vault] trap:", info.name, info.message),
   });
+  const [guess, setGuess] = useState("");
 
-  if (error) return <p>load error: {String(error.message)}</p>;
-  if (!ready) return <p>loading…</p>;
+  if (error) return <p>読み込みに失敗しました: {error.message}</p>;
+  if (!ready) return <p>読み込み中…</p>;
 
-  const check = (g) => {
-    set("guess", g); // スロットを書く
-    tick();          // VM を 1 ステップ進める
+  const grade = (event) => {
+    event.preventDefault();
+    set("guess", Number(guess)); // スロットに書き込む
+    tick(); // VM を 1 回実行する
   };
 
   return (
-    <div>
-      <button onClick={() => check(42)}>answer=42 を採点</button>
-      {/* 計算式も answer の値も DOM・バンドルには現れない */}
-      <p>score: {state.score ?? 0}</p>
+    <form onSubmit={grade}>
+      <label>
+        富士山の高さは何メートル？
+        <input type="number" value={guess} onChange={(e) => setGuess(e.target.value)} required />
+      </label>
+      <button>採点する</button>
+      <p role="status">得点: {state.score}</p>
       {trap && <p>VM trap: {trap}</p>}
-    </div>
+    </form>
   );
 }
 ```
 
-### 4-b. `useVaultCanvas` — リアルタイム描画
+開発サーバを起動し、表示された URL（`http://localhost:5173/` など）を開きます。`3776` と入力すると
+100 点、`3770` なら 84 点です。
 
-`canvasRef` を `<canvas>` に渡すだけで、VM が毎フレーム `tick()` して
-描画コマンドを canvas に反映します。バックエンドは既定で `"auto"`
-（WebGL2 が使えればそれ、無ければ Canvas 2D）。
+<!-- smoke: dev -->
+```bash
+npm run dev
+```
 
+「鍵が公開の既定値のまま」という警告が出ますが、開発中はそのままで構いません。
+
+### 4-b. `useVaultCanvas` — canvas に描く
+
+`canvasRef` を `<canvas>` に渡すと、毎フレーム `tick()` が呼ばれ、`.ts2` の中の `clear` / `rect` /
+`number` が描画されます。次の例は、マウスで動かす板でボールを跳ね返すゲームです。
+
+<!-- smoke: game -->
+```ts
+// src/logic/game.ts2
+const W: i32 = 320;
+const H: i32 = 180;
+const BALL: i32 = 8;
+const PADDLE: i32 = 48;
+
+let paddleX: i32; // 入力: 板の左端
+let lives: i32; // 残り。開始時にアプリが渡す
+let score: i32;
+let x: i32;
+let y: i32;
+let dx: i32;
+let dy: i32;
+
+export function tick(): void {
+  if (dx === 0) {
+    dx = 2;
+    dy = 2;
+  }
+  if (lives > 0) {
+    x += dx;
+    y += dy;
+    if (x <= 0 || x >= W - BALL) dx = -dx;
+    if (y <= 0) dy = 2;
+    if (dy > 0 && y >= H - 16 && x + BALL > paddleX && x < paddleX + PADDLE) {
+      dy = -2;
+      score++;
+    } else if (y > H) {
+      lives--;
+      y = 0;
+    }
+  }
+  clear(0x101820ff);
+  rect(x, y, BALL, BALL, 0xffffffff);
+  rect(paddleX, H - 8, PADDLE, 4, 0x66ccffff);
+  number(8, 8, score, 0xffffffff);
+}
+```
+
+<!-- smoke: game-react -->
 ```jsx
+// src/App.jsx
 import { useVaultCanvas } from "@ts2vault/runtime/react";
-import logic from "./game.ts2?vault";
+import logic from "./logic/game.ts2?vault";
 
 const W = 320;
 const H = 180;
 
-export default function Game() {
+export default function App() {
   const { ready, error, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
     width: W,
     height: H,
     initial: { lives: 3 },
-    backend: "auto", // "2d" | "webgl" | "webgpu" | "auto"
-    onTrap: (info) =>
-      console.warn(`[ts2vault] trap: ${info.name} — ${info.message}`),
-    onBackendFallback: (info) =>
-      console.info(`[ts2vault] renderer: ${info.from} -> ${info.to}`),
   });
 
-  if (error) return <p>load error: {String(error.message)}</p>;
+  if (error) return <p>読み込みに失敗しました: {error.message}</p>;
 
   return (
     <div>
-      <canvas ref={canvasRef} style={{ width: W, height: H, imageRendering: "pixelated" }} />
-      {trap && <p>VM trap: {trap} — Reset で復帰</p>}
+      <canvas
+        ref={canvasRef}
+        role="img"
+        aria-label="ボールを板で跳ね返すゲームの画面"
+        style={{ width: W, height: H }}
+        onPointerMove={(e) => set("paddleX", e.nativeEvent.offsetX - 24)}
+      />
+      <p role="status">{trap ? `停止しました（${trap}）` : ""}</p>
       <button onClick={() => recover({ lives: 3 })} disabled={!ready}>
-        Reset
+        最初から
       </button>
     </div>
   );
 }
 ```
 
-**入力の渡し方**：キー入力やポインタは `set("slotName", value)` でスロットに
-書き込み、VM が毎フレームそれを読みます。完全な実装例は同梱デモ
-[examples/demo-react/src/App.jsx](../examples/demo-react/src/App.jsx)
-（リアルタイム Breakout）を参照してください。
+描画には WebGPU・WebGL2・Canvas 2D のうち、使えるものをこの順に選びます（`backend: "2d"` のように
+指定もできます）。キー入力を使う例は、デモの
+[examples/demo-react/src/App.jsx](../examples/demo-react/src/App.jsx) にあります。
+
+> **canvas の中身は、スクリーンリーダーには伝わりません。** 描かれるのは画素だけで、DOM には何も
+> 残らないからです。上の例のように、`role="img"` と、何の画面かを説明する `aria-label` を必ず
+> 付けてください。得点や残りなど、遊ぶのに必要な値は、`module.current?.get("score")`（`module` は
+> `useVaultCanvas` の戻り値）で時々読み取り、`role="status"` の要素に文字でも出すことをお勧め
+> します。その値は DOM に現れますが、画面に描いた時点で見える値なので、隠していたものが新たに
+> 漏れるわけではありません。画面に出していない値は、文字にも出さないでください。
 
 ### フックの戻り値
 
 - `useVault` → `{ ready, error, trap, state, tick, set, recover, getStats }`
-- `useVaultCanvas` → `{ ready, error, trap, backendName, canvasRef, set, recover, getStats }`
+- `useVaultCanvas` → `{ ready, error, trap, backendName, canvasRef, module, tick, set, recover, getStats }`
 
-共通のオプション：`initial`（スロット初期値）、`onTrap`（トラップ通知）。
-`recover(initial?)` は VM を作り直してトラップから復帰します。
-`getStats()` は累積のティック数・トラップ数を返します（再レンダーを起こしません）。
+どちらも `initial`（スロットの初期値）、`onTrap`、`onError` を渡せます。trap は、ゼロ除算や無限
+ループなどで VM が安全に停止した状態です。`recover(initial?)` で VM を作り直すと再開できます。
 
-## 5. 本番リリース前の必須設定（鍵ハードニング）
+## 5. 本番用にビルドする
 
-> 🔑 **本番リリース前に `TS2VAULT_KEY_B` を独自の秘密値に設定してください。**
+このままでは `npm run build` は**失敗します**。同梱の VM は公開の既定鍵でビルドされていて、誰でも
+モジュールを復号できるからです。公開する前に、**自分だけの鍵で VM をビルド**します。
 
-既定の `keyB` はソースに平文で入っており、公開リポジトリでは誰でも読めます。
-既定のまま本番ビルドすると分割鍵の防御が無効になるため、**本番ビルドは
-既定値のままだと失敗します**（fail-closed, M39）。
-
-同じ値を **プラグインと VM wasm ビルドの両方**に設定します。
-
+<!-- smoke: release -->
 ```bash
-# VM wasm を独自 keyB でビルド
-TS2VAULT_KEY_B=0xＡＢＣＤ... npm run build:vm
+export TS2VAULT_KEY_B=$(node -p '"0x" + require("crypto").randomBytes(4).toString("hex")')
+echo "$TS2VAULT_KEY_B"          # この値を、パスワードと同じように保管する
 
-# プラグイン側にも同じ値を渡す（例: vite.config.js の keyB オプション、
-# または環境変数経由。詳細は security.md / plugin の index.d.ts）
+(cd ../ts2vault && npm run build:vm)
+mkdir -p vendor
+cp ../ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm vendor/
+
+npm run build
 ```
 
-意図的に既定値のまま検証用ビルドをしたい場合のみ、プラグインに
-`allowDefaultKeyB: true` を渡してエラーを回避できます（本番では使わないこと）。
-詳細とソース公開時の強度の整理は [security.md](security.md) を参照してください。
+`dist/` ができたら、手元で確認します。
 
-## Vue の公式バインディング
+<!-- smoke: preview -->
+```bash
+npm run preview
+```
 
-React と対になる composable を `@ts2vault/runtime/vue` に同梱しています
-（`useVault` / `useVaultCanvas`）。返り値の `ready`/`error`/`trap`/`state` は
-Vue の **ref** なので、テンプレートでそのまま使えます。動くデモは
-[examples/demo-vue](../examples/demo-vue)。
+**手段 B の場合**は、VM をビルドし直すだけです。
 
+<!-- smoke: release-workspace -->
+```bash
+export TS2VAULT_KEY_B=$(node -p '"0x" + require("crypto").randomBytes(4).toString("hex")')
+echo "$TS2VAULT_KEY_B"          # この値を、パスワードと同じように保管する
+
+(cd ../.. && npm run build:vm)
+npm run build
+```
+
+- **鍵は、VM のビルドとアプリのビルドで同じ値にします。** 違っていると、動かないアプリができる前に
+  `vite build` が止まります。VM を作り直さない限り、次からは同じ鍵を設定して `npm run build` する
+  だけです。
+- 鍵はシェルや CI の**環境変数**で渡します。`.env` に書いても、プラグインには読まれません。
+- `vendor/ts2vault_vm.wasm` はアプリのリポジトリにコミットできます。どのみちブラウザに配信される
+  ファイルだからです。こうしておけば、アプリの CI には Rust が要りません。鍵の値そのものは
+  コミットせず、CI のシークレットに置いてください。
+- tarball を作り直すときは、先に `unset TS2VAULT_KEY_B` して `npm run build:vm` を実行します。
+  自分の鍵の VM が入ったパッケージは、pack に失敗するようになっています。
+- 公開しないデモなどで既定の鍵のままビルドしたいときだけ、`ts2vault({ allowDefaultKeyB: true })`
+  を渡します。Rust は不要ですが、分割鍵による保護はなくなります。
+
+鍵で守れるものと守れないものは [security.md](security.md) にまとめています。
+
+## 他のスタック
+
+どのスタックでも、1（導入）・2（`.ts2`）・5（本番ビルド）は同じです。違うのは、アプリの作り方と、
+`vite.config.js`、画面のコードだけです。以下は手段 A で tarball を作った後の手順です。
+
+### Vue
+
+<!-- smoke: app-vue -->
+```bash
+npm create vite@9 my-vue-app -- --template vue --no-interactive
+cd my-vue-app
+npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-vite-*.tgz
+npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
+```
+
+<!-- smoke: config-vue -->
+```js
+// vite.config.js
+import { defineConfig } from "vite";
+import vue from "@vitejs/plugin-vue";
+import ts2vault from "@ts2vault/vite";
+
+export default defineConfig({
+  plugins: [
+    vue(),
+    ts2vault({ wasmPath: process.env.TS2VAULT_KEY_B && "vendor/ts2vault_vm.wasm" }),
+  ],
+});
+```
+
+戻り値の `ready` / `error` / `trap` / `state` は Vue の ref です。テンプレートではそのまま、
+スクリプトでは `state.value` のように使います。
+
+<!-- smoke: quiz-vue -->
 ```vue
+<!-- src/App.vue -->
+<script setup>
+import { ref } from "vue";
+import { useVault } from "@ts2vault/runtime/vue";
+import logic from "./logic/score.ts2?vault";
+
+const { ready, error, state, set, tick } = useVault(logic);
+const guess = ref("");
+
+function grade() {
+  set("guess", Number(guess.value));
+  tick();
+}
+</script>
+
+<template>
+  <p v-if="error">読み込みに失敗しました: {{ error.message }}</p>
+  <p v-else-if="!ready">読み込み中…</p>
+  <form v-else @submit.prevent="grade">
+    <label>富士山の高さは何メートル？ <input v-model="guess" type="number" required /></label>
+    <button>採点する</button>
+    <p role="status">得点: {{ state.score }}</p>
+  </form>
+</template>
+```
+
+canvas に描くときは `useVaultCanvas` です（`game.ts2` は [4-b](#4-b-usevaultcanvas--canvas-に描く) の
+もの）。
+
+<!-- smoke: game-vue -->
+```vue
+<!-- src/App.vue -->
 <script setup>
 import { useVaultCanvas } from "@ts2vault/runtime/vue";
-import logic from "./game.ts2?vault";
+import logic from "./logic/game.ts2?vault";
 
 const { ready, trap, canvasRef, set, recover } = useVaultCanvas(logic, {
   width: 320,
   height: 180,
   initial: { lives: 3 },
-  onTrap: (info) => console.warn("[ts2vault]", info.name, info.message),
 });
 </script>
 
 <template>
-  <canvas ref="canvasRef" style="width: 320px; height: 180px" />
-  <p v-if="trap">VM trap: {{ trap }} — <button @click="recover({ lives: 3 })">Reset</button></p>
+  <canvas
+    ref="canvasRef"
+    role="img"
+    aria-label="ボールを板で跳ね返すゲームの画面"
+    style="width: 320px; height: 180px"
+    @pointermove="(e) => set('paddleX', e.offsetX - 24)"
+  />
+  <p role="status">{{ trap ? `停止しました（${trap}）` : "" }}</p>
+  <button :disabled="!ready" @click="recover({ lives: 3 })">最初から</button>
 </template>
 ```
 
-canvas を使わないスカラー計算は `useVault` を使い、`state.value` から結果を読み、
-`tick()` を自分で呼びます（採点・検証・料金計算など）。
+動くデモ: [examples/demo-vue](../examples/demo-vue)
 
-## Svelte の公式バインディング
+### Svelte
 
-`@ts2vault/runtime/svelte` は **action** `vaultCanvas`（canvas 用）と
-**store** `createVault`（スカラー計算用）を同梱します。このバインディングは
-`svelte` を import しないため **Svelte 3/4/5 すべてで動きます**。動くデモは
-[examples/demo-svelte](../examples/demo-svelte)。
-
-```svelte
-<script>
-  import { vaultCanvas } from "@ts2vault/runtime/svelte";
-  import logic from "./game.ts2?vault";
-
-  let handle = null; // onReady で set/recover を受け取る（action は値を返せないため）
-  const params = {
-    logic, width: 320, height: 180, initial: { lives: 3 },
-    onReady: (h) => (handle = h),
-    onTrap: (info) => console.warn("[ts2vault]", info.name),
-  };
-</script>
-
-<canvas use:vaultCanvas={params} style="width: 320px; height: 180px"></canvas>
-<button on:click={() => handle?.recover({ lives: 3 })}>Reset</button>
+<!-- smoke: app-svelte -->
+```bash
+npm create vite@9 my-svelte-app -- --template svelte --no-interactive
+cd my-svelte-app
+npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-vite-*.tgz
+npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
 ```
 
-スカラー計算は store を使います。`$vault` が `{ ready, error, trap, state }` で、
-`vault.set(...)` / `vault.tick()` をハンドラから呼べます。
+<!-- smoke: config-svelte -->
+```js
+// vite.config.js
+import { defineConfig } from "vite";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+import ts2vault from "@ts2vault/vite";
 
+export default defineConfig({
+  plugins: [
+    svelte(),
+    ts2vault({ wasmPath: process.env.TS2VAULT_KEY_B && "vendor/ts2vault_vm.wasm" }),
+  ],
+});
+```
+
+`createVault` は store を返します。`$vault` で `{ ready, error, trap, state }` を読み、
+`vault.set()` と `vault.tick()` で動かします。
+
+<!-- smoke: quiz-svelte -->
 ```svelte
+<!-- src/App.svelte -->
 <script>
   import { createVault } from "@ts2vault/runtime/svelte";
-  import logic from "./score.ts2?vault";
-  const vault = createVault(logic, { initial: { answer: 42 } });
+  import logic from "./logic/score.ts2?vault";
+
+  const vault = createVault(logic);
+  let guess = $state();
+
+  function grade(event) {
+    event.preventDefault();
+    vault.set("guess", guess);
+    vault.tick();
+  }
 </script>
 
-<button on:click={() => { vault.set("guess", 42); vault.tick(); }}>採点</button>
-<p>score: {$vault.state.score ?? 0}</p>
+{#if $vault.error}
+  <p>読み込みに失敗しました: {$vault.error.message}</p>
+{:else if !$vault.ready}
+  <p>読み込み中…</p>
+{:else}
+  <form onsubmit={grade}>
+    <label>富士山の高さは何メートル？ <input type="number" bind:value={guess} required /></label>
+    <button>採点する</button>
+    <p role="status">得点: {$vault.state.score}</p>
+  </form>
+{/if}
 ```
 
-> **SvelteKit** では VM をクライアントのみで動かします。`vaultCanvas` は
-> `<canvas>` に適用するのでブラウザでのみ走り、`createVault` もブラウザで
-> `loadVm` します（SSR 中は空の初期ビューのまま）。
+canvas に描くときは、`vaultCanvas` という action を使います。action は値を返せないので、
+`set` や `recover` は `onReady` で受け取ります。`svelte-ignore` の行があるのは、HTML では許されて
+いる canvas の `role="img"` に、Svelte が警告を出すからです。
 
-## フレームワーク非依存 API（バニラ JS など）
+<!-- smoke: game-svelte -->
+```svelte
+<!-- src/App.svelte -->
+<script>
+  import { fromAction } from "svelte/attachments";
+  import { vaultCanvas } from "@ts2vault/runtime/svelte";
+  import logic from "./logic/game.ts2?vault";
 
-バインディングが無いスタックでも、`VaultModule` を直接使えます（React/Vue/Svelte
-のバインディングもこの API の薄いラッパーです）。
+  let game = $state();
+  let trap = $state("");
+  const params = {
+    logic,
+    width: 320,
+    height: 180,
+    initial: { lives: 3 },
+    onReady: (handle) => (game = handle),
+    onTrap: (info) => (trap = info.name),
+  };
 
+  function restart() {
+    trap = "";
+    game.recover({ lives: 3 });
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
+<canvas
+  {@attach fromAction(vaultCanvas, () => params)}
+  role="img"
+  aria-label="ボールを板で跳ね返すゲームの画面"
+  style="width: 320px; height: 180px"
+  onpointermove={(e) => game?.set("paddleX", e.offsetX - 24)}
+></canvas>
+<p role="status">{trap ? `停止しました（${trap}）` : ""}</p>
+<button onclick={restart} disabled={!game}>最初から</button>
+```
+
+例は Svelte 5 の書き方です。Svelte 3・4 では、`let guess = $state();` を `let guess;` に、
+`onsubmit` を `on:submit` に、`@attach` の行を `use:vaultCanvas={params}` に読み替えてください。
+バインディング自体は 3・4・5 のどれでも同じように使えます。
+
+SvelteKit では、VM はブラウザでだけ動きます。サーバーで描画する間、`createVault` は
+`ready: false` のままです。
+
+動くデモ: [examples/demo-svelte](../examples/demo-svelte)
+
+### フレームワークなし（TypeScript）
+
+<!-- smoke: app-vanilla -->
+```bash
+npm create vite@9 my-ts-app -- --template vanilla-ts --no-interactive
+cd my-ts-app
+npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-vite-*.tgz
+npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
+```
+
+<!-- smoke: config-vanilla -->
 ```js
-import { loadVm, VaultModule } from "@ts2vault/runtime";
-import logic from "./game.ts2?vault";
+// vite.config.js
+import { defineConfig } from "vite";
+import ts2vault from "@ts2vault/vite";
 
-const vm = await loadVm(logic.wasm);
-const m = VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce, logic.srcMap);
-
-m.set("lives", 3);
-const result = m.tick(); // "ok" またはトラップ名
-const score = m.get("score");
-const cmds = m.drawCommands(); // 描画コマンド
+export default defineConfig({
+  plugins: [ts2vault({ wasmPath: process.env.TS2VAULT_KEY_B && "vendor/ts2vault_vm.wasm" })],
+});
 ```
 
-canvas 描画は `@ts2vault/runtime/canvas` と `@ts2vault/runtime/backends` の
-ヘルパーで行えます。
+**TypeScript のアプリでは、`?vault` の import に型を付けるために、次のファイルを足します。**
+React・Vue・Svelte でも同じです。
 
-```js
-import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
-import { createBackend } from "@ts2vault/runtime/backends";
+<!-- smoke: types -->
+```ts
+// src/ts2vault.d.ts
+/// <reference types="@ts2vault/vite/client" />
 ```
 
-いずれのスタックでも `.ts2`・`vite.config.js`・本番の keyB 設定（§2・§3・§5）は
-共通です。
+<!-- smoke: quiz-vanilla -->
+```ts
+// src/main.ts
+import { loadVm, VaultController } from "@ts2vault/runtime";
+import logic from "./logic/score.ts2?vault";
 
-## 動く実例（レシピ集）
+document.querySelector("#app")!.innerHTML = `
+  <form>
+    <label>富士山の高さは何メートル？ <input type="number" required></label>
+    <button>採点する</button>
+    <p role="status"></p>
+  </form>`;
+const form = document.querySelector("form")!;
+const input = document.querySelector("input")!;
+const status = document.querySelector("[role=status]")!;
 
-非ゲーム用途の**コピペで動く完成例**を
-[examples/recipes/](../examples/recipes/) に用意しています（各レシピは Node 検証
-スクリプト付きで、実コンパイラ＋実 VM で期待どおりの判定になることを確認できます）。
+async function start() {
+  const vm = await loadVm(logic.wasm);
+  const quiz = new VaultController(vm, logic);
 
-- **license-check** — ライセンスキー検証（チェックサム・有効期限・ティア別機能）
-- **quiz-grading** — 隠した正解データでの採点（ストリーク・速度ボーナス）
-- **rate-limit** — トークンバケットのレート制限／連打検知（ステートフル）
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    quiz.set("guess", Number(input.value));
+    const result = quiz.tick(); // "ok" か、trap の名前
+    status.textContent = result === "ok" ? `得点: ${quiz.get("score")}` : `trap: ${result}`;
+  });
+}
 
----
+start().catch((error) => {
+  status.textContent = `読み込みに失敗しました: ${error.message}`;
+});
+```
 
-関連ドキュメント：
-[concepts.md](concepts.md)（何を解決するか）/
-[getting-started.md](getting-started.md)（インストール詳細）/
-[language.md](language.md)（`.ts2` 言語仕様）/
-[security.md](security.md)（脅威モデル・鍵）/
-[architecture.md](architecture.md)（内部構成）
+**`loadVm()` は、`.ts2` モジュール 1 つにつき 1 回呼びます。** 1 つの VM に入るモジュールは 1 つだけ
+です。同じ wasm を何度読み込んでも、ダウンロードは 1 回で済みます。
+
+`VaultController` の下には、より低レベルの `VaultModule` があります。canvas に描く関数は
+`@ts2vault/runtime/canvas` と `@ts2vault/runtime/backends` にあります。
+
+## 次に読むもの
+
+- [examples/recipes/](../examples/recipes/) — ゲーム以外の実用例が 7 つあります（ライセンス検証、
+  採点、レート制限、固定小数点、合言葉、価格計算、A/B 振り分け）。どれも検証スクリプト付きです。
+- [getting-started.md](getting-started.md) — プラグインのオプション、trap からの回復
+- [language.md](language.md) — `.ts2` の言語仕様
+- [security.md](security.md) — 何を守り、何を守らないか。鍵の扱い

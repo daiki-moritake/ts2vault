@@ -34,6 +34,7 @@
     "test:plugin": "npm -w @ts2vault/vite test",
     "test:runtime": "npm -w @ts2vault/runtime test",
     "test:js": "npm run test:compiler && npm run test:plugin && npm run test:runtime",
+    "test:install": "node scripts/quickstart/smoke.mjs",
     "test:e2e": "npm -w ts2vault-demo-react run test:e2e",
     "test:e2e:vue": "npm -w ts2vault-demo-vue run test:e2e",
     "test:e2e:svelte": "npm -w ts2vault-demo-svelte run test:e2e",
@@ -61,6 +62,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
+    "@playwright/test": "^1.49.1",
     "eslint": "^9.17.0",
     "eslint-plugin-react-hooks": "^5.1.0",
     "globals": "^15.14.0",

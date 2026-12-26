@@ -38,6 +38,7 @@ npm run test:runtime    # runtime suite
 npm run test:plugin     # Vite plugin suite
 npm run test:e2e        # real-browser end-to-end for the React demo (Playwright)
 npm run test:e2e:all    # every E2E suite: React + Vue + Svelte demos + the playground
+npm run test:install    # follow docs/quickstart word for word, in both languages (Playwright)
 npm run demo            # run the Vite + React demo locally
 ```
 
@@ -67,12 +68,15 @@ Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
    (`packages/compiler/fuzz/`) compares a reference interpreter against the real
    VM and runs in CI — if you touch codegen, the assembler, or the VM, make sure
    it still agrees.
-4. Run `npm test` and `npm run lint` locally until green.
-5. Open a PR against `main`. CI (`ci.yml`) runs the lint / test / fuzz / browser
-   jobs on GitHub-hosted runners. All four should pass before the PR is merged.
+4. If you change `docs/quickstart.md`, change `docs/quickstart.en.md` with it, and run
+   `npm run test:install`. It executes every code block of both pages; the
+   `<!-- smoke: … -->` comment above a block says which step it is.
+5. Run `npm test` and `npm run lint` locally until green.
+6. Open a PR against `main`. CI (`ci.yml`) runs the lint / test / fuzz / browser /
+   install jobs on GitHub-hosted runners. All five should pass before the PR is merged.
    GitHub does not enforce this yet, so whoever merges has to check.
 
-> **CI on fork PRs:** a PR from a fork gets the same four jobs as any other. On a
+> **CI on fork PRs:** a PR from a fork gets the same five jobs as any other. On a
 > first contribution, GitHub may hold the run until a maintainer approves it; a
 > waiting run is not a failure.
 >

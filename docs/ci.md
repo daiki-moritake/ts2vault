@@ -13,18 +13,22 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
 
 | ワークフロー | ランナー | トリガ | 回すもの |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e |
+| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e / install（クイックスタートの実行） |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルドとランタイムスイート |
 | **`pages.yml`** | ubuntu | main への push、手動 | プレイグラウンドの公開 |
 | **`release-artifacts.yml`** | ubuntu | `v*` タグ、手動 | npm パッケージ（tarball）の作成。publish はしない |
 
-- **`ci.yml` は push でも fork の PR でも同じ 4 ジョブを回します。** fork 用の縮小版はありません。
+- **`ci.yml` は push でも fork の PR でも同じ 5 ジョブを回します。** fork 用の縮小版はありません。
 - `ci.yml` は**シークレットを読みません**。権限は `contents: read` のみ、トリガは
   `pull_request` です（ベース側の権限で動く `pull_request_target` は使いません）。
 - PR に新しい push をすると、その PR の古い実行は中断されます。main / develop への push の
   実行は中断されないので、どの push にも結果が残ります。
 - **マージ前の CI 成功は、今のところ GitHub 側では強制されていません**（main にブランチ保護が
-  ない）。4 ジョブの成功を確認してからマージしてください。
+  ない）。5 ジョブの成功を確認してからマージしてください。
+- **install ジョブは、[quickstart.md](quickstart.md) と [quickstart.en.md](quickstart.en.md) の
+  手順をそのまま実行します。** コマンドとコードはページから取り出すので、手順を変えるときは
+  ページだけを直せば済みます。アプリは npm にある最新の `create-vite` 9 系で作るため、上流の
+  新しいリリースで失敗することもあります。そのときは、読者の手元でも同じことが起きています。
 - アクションはすべてコミット SHA で固定しています。更新するときは SHA と横のバージョン
   コメントを一緒に変えてください。
 
@@ -59,10 +63,10 @@ npm test             # build:vm → Rust テスト → JS スイート（compile
 npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D warnings
 ```
 
-`npm test` は内部で `build:vm` を先に走らせます。個別に回すなら §4 を参照。fuzz と
-ブラウザ e2e は `npm test` に含まれません（§4）。
+`npm test` は内部で `build:vm` を先に走らせます。個別に回すなら §4 を参照。fuzz、ブラウザ e2e、
+クイックスタートの実行は `npm test` に含まれません（§4）。
 
-CI は `npm ci` だけを使います。`package.json` と `package-lock.json` が食い違うと失敗するので、
+ts2vault 自体の依存は、CI では `npm ci` だけで入れます。`package.json` と `package-lock.json` が食い違うと失敗するので、
 依存を変えたら `npm install` で lockfile を更新し、一緒にコミットしてください。
 
 ---
@@ -74,7 +78,7 @@ CI は `npm ci` だけを使います。`package.json` と `package-lock.json` �
 - **Node.js ≥ 20**（ワークスペースは ESM + 組み込みテストランナー `node --test`）。
 - **Rust（stable）** と **`wasm32-unknown-unknown`** ターゲット（＋ `clippy` / `rustfmt`）。
   `rustup` があれば、`rust-toolchain.toml` に従ってターゲット/コンポーネントは自動導入。
-- ブラウザ e2e を回すなら **Playwright の Chromium**（`npx playwright install chromium`）。
+- ブラウザ e2e と `npm run test:install` を回すなら **Playwright の Chromium**（`npx playwright install chromium`）。
   Linux では `--with-deps` を付けると、必要なシステムライブラリも入ります（要 sudo）。
 
 ### VM wasm のビルド成果物
@@ -126,6 +130,11 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
 npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド
 
+# クイックスタートの実行（CI の install ジョブ相当。Playwright とネットワークが必要）
+npm run test:install                      # 日本語・英語の全手順。8 コアの Mac で約 2 分
+npm run test:install -- ja react          # 日本語の React の手順だけ
+npm run test:install -- --keep en vue     # 作ったアプリを消さずに残す
+
 # 測定三部作（手元で 1 コマンド再現できる検証）
 npm run certify           # 等価性証明書（独立オラクル差分 + Z3 SMT）。要 build:vm
 npm run deobf-cost        # 解析コスト指標（式ノード数の回帰）
@@ -145,6 +154,15 @@ npm run protection-report # 保護レポート（適用難読化の集計）
 | `FUZZ_TICKS` | 150 | 1 プログラムあたりの比較 tick 数 |
 | `FUZZ_MIN_OK` | （未設定） | ジェネレータ縮退ガード。**1 未満なら比率**（例 `0.4`＝比較 tick の 40%）、1 以上なら絶対数。下回ると exit 3 |
 
+終了コードで、何が見つかったかが分かります：
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | すべて一致し、わざと壊したプログラムもすべて正しい位置で拒否された |
+| 1 | 参照インタプリタと VM の結果が違う（`MISMATCH`）、または、壊したプログラムをコンパイラが受け入れたか、違う位置のエラーを出した（`NOT REFUSED`） |
+| 2 | 正しいプログラムをコンパイラが拒否した |
+| 3 | 検査の中身が薄い。モジュールに収まらないプログラムが多すぎる（シード数の 1% と 5 個の、大きい方を超えた）か、`FUZZ_MIN_OK` を下回った |
+
 ミスマッチが出ると、再現用の正確なシードが表示されます：
 `node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。CI で同じ run を
 re-run した場合も run 番号は変わらないので、同じシードが回ります。
@@ -153,7 +171,7 @@ re-run した場合も run 番号は変わらないので、同じシードが�
 
 ## 6. fork からの貢献
 
-- fork の PR でも `ci.yml` の **4 ジョブがすべて走ります**。中身は push のときと同じです。
+- fork の PR でも `ci.yml` の **5 ジョブがすべて走ります**。中身は push のときと同じです。
 - 初めての投稿では、メンテナが実行を承認するまで CI が始まらないことがあります
   （GitHub の設定）。待っている間は失敗ではありません。
 - 手元で `npm test` と `npm run lint` を回しておくと、往復が減ります。
