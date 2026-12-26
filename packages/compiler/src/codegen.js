@@ -5,6 +5,7 @@
 // constant pool as PUSHC, so no plaintext immediate reaches the shipped module.
 
 import { foldI32Bin, foldI32Unary, foldFixedPointBin } from "./i32.js";
+import { loopBodyMask } from "./assembler.js";
 
 const INT_MIN = -2147483648;
 
@@ -626,7 +627,22 @@ export function generate(program) {
   const bound = bindSrcMarkers(instrs);
   // Peephole the whole straight-line stream (no decoys here): fold constant
   // sub-sequences left by lowering and drop redundant 0/1 normalization (M22).
-  return peephole(bound);
+  return stateRuns(peephole(bound), program);
+}
+
+// Put on every entry of the straight-line stream how often one tick can run it, as
+// the flattener does for its own. Inside a function the loops can be read off the
+// jumps, but not that a loop elsewhere calls the function: that takes the call graph.
+function stateRuns(instrs, program) {
+  const runs = runsPerTick(program);
+  const ofBody = new Map((program.functions || []).map((f) => [fnLabel(f.name), runs.get(f.name)]));
+  const inLoop = loopBodyMask(instrs);
+  let own = 1; // tick(), which comes first
+  instrs.forEach((ins, i) => {
+    if (isLabelMarker(ins)) own = ofBody.get(ins.label) ?? own;
+    ins.runs = inLoop[i] ? Infinity : own;
+  });
+  return instrs;
 }
 
 // --- peephole optimizer (M22) ---------------------------------------------

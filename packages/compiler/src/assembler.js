@@ -32,8 +32,8 @@ export const DEFAULT_WEAVE_RATE = 1 / 16;
 // loop free of filler would itself be a static tell.
 //
 // What counts is the loops of the SOURCE. The dispatcher of flattened code is a loop
-// too, but an arm in it runs as often as its source statements do, so the flattener
-// states the number of runs of every instruction (`runs`).
+// too, but an arm in it runs as often as its source statements do, so the code
+// generators state the number of runs of every instruction (`runs`).
 export const LOOP_WEAVE_DIVISOR = 8;
 
 // M44-D (§4-4): how many times a split constant addend may itself be re-split.
@@ -442,8 +442,8 @@ export class Assembler {
   // For each instruction, the factor its weave or fuse rate is multiplied by: 1 for
   // code that runs once per tick, 1/2 for a function called from two places, down to
   // 1/`divisor` in a loop. `density` moves the ones above that towards it.
-  // Flattened code states its own runs. In any other stream (`flatten: false`) the
-  // loops are found by their backward jumps, and everything else counts as run once.
+  // compile() passes streams that state their runs. In one that does not, the loops
+  // are found by their backward jumps, and everything else counts as run once.
   #rateFactors(instrs, divisor, density) {
     const inLoop = loopBodyMask(instrs);
     const least = 1 / divisor;
@@ -795,7 +795,8 @@ const fuseRng = (layoutSeed) => makeRng(layoutSeed, 0x9e3779b1, 14, 0x7feb352d);
 // overlap (nested loops, multiple back-edges); the union is marked. Operates on
 // the pre-assembly instruction stream (labels still symbolic). It says nothing
 // useful about flattened code, where every arm jumps back to the dispatcher: there
-// the flattener states how often an instruction runs. Exported for direct testing.
+// the flattener states how often an instruction runs. Exported for the straight-line
+// generator, and for direct testing.
 export function loopBodyMask(instrs) {
   // Index at which each label is DEFINED.
   const labelIndex = new Map();

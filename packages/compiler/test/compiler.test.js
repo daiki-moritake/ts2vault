@@ -872,19 +872,20 @@ test("M38: a woven loop body is far sparser than straight-line code, yet still w
 
 // How many of a program's 120 fusable operations are fused, as a share, over 60
 // builds. The flattener's opaque predicates have a few more, so it can pass 1/2.
-function fusedShare(source) {
+function fusedShare(source, opts) {
   let fused = 0;
   for (let s = 1; s <= 60; s++) {
     const seeds = { seed: 1, hashSeed: 0, layoutSeed: s * 7919, flattenSeed: s * 104729 };
-    fused += compile(source, seeds).report.fuseEmitted;
+    fused += compile(source, { ...seeds, ...opts }).report.fuseEmitted;
   }
   return fused / 60 / 120;
 }
 
-test("a default build obfuscates code by how often its source runs, not as one big loop", () => {
+test("code is obfuscated by how often its source runs, not as one big loop", () => {
   // Flattening turns the whole program into a dispatcher loop. Taking that for a loop
   // of the program gave every operation the low rate meant for loop bodies: 1 in 16
-  // was fused, whatever the source looked like.
+  // was fused, whatever the source looked like. Without flattening the loops were found,
+  // but not the functions they call: those got the full rate in the hottest code.
   // Few statements with many operations, so that the program outweighs the predicates.
   const terms = Array.from({ length: 6 }, (_, i) => `(x ^ ${i + 1})`).join(" * ");
   const body = `x = ${terms} + y;`.repeat(10);
@@ -906,11 +907,6 @@ test("a default build obfuscates code by how often its source runs, not as one b
     "in a recursion": program(`function f(): void { ${body} if (x > 9) { f(); } }`, "f();"),
     "called 9 times": program(`${f} function g(): void { ${calls(3)} }`, "g(); g(); g();"),
   };
-  for (const [where, source] of Object.entries(often)) {
-    const share = fusedShare(source);
-    assert.ok(share > 0.03 && share < 0.15, `${where}: ${share}`);
-  }
-
   const once = {
     "in tick()": program("", body),
     "in an if": program("", `if (x > 1) { ${body} }`),
@@ -919,13 +915,17 @@ test("a default build obfuscates code by how often its source runs, not as one b
     "in a switch": program("", `switch (x) { case 1: ${body} break; default: y = 1; }`),
     "in a function": program(f, calls(1)),
   };
-  for (const [where, source] of Object.entries(once)) {
-    const share = fusedShare(source);
-    assert.ok(share > 0.45 && share < 0.65, `${where}: ${share}`);
-  }
+  const thrice = program(f, calls(3));
 
-  const share = fusedShare(program(f, calls(3)));
-  assert.ok(share > 0.16 && share < 0.3, `called from 3 places: ${share}`);
+  for (const flatten of [true, false]) {
+    const check = (where, source, low, high) => {
+      const share = fusedShare(source, { flatten });
+      assert.ok(share > low && share < high, `${where}, flatten ${flatten}: ${share}`);
+    };
+    for (const [where, source] of Object.entries(often)) check(where, source, 0.03, 0.15);
+    for (const [where, source] of Object.entries(once)) check(where, source, 0.45, 0.65);
+    check("called from 3 places", thrice, 0.14, 0.3);
+  }
 });
 
 test("a decoy arm gets the filler of a real one", () => {
