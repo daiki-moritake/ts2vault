@@ -84,3 +84,36 @@ test("the button shows the score", async () => {
   [Playwright](https://playwright.dev/).
 - Svelte's `createVault` stays at "not ready" where there is no browser, as it does on a server. Test
   it in jsdom too.
+
+## Web workers
+
+A `?vault` module also works in a web worker, in development and in production. The plugin applies
+itself to the bundles that Vite makes for workers, so `worker.plugins` in `vite.config.js` does not
+need it. This goes for every supported major version of Vite, 4 to 8.
+
+```js
+// src/score.worker.js
+import { loadVm, VaultController } from "@ts2vault/runtime";
+import logic from "./score.ts2?vault";
+
+const vault = loadVm(logic.wasm).then((vm) => new VaultController(vm, logic));
+
+self.onmessage = async (event) => {
+  const v = await vault;
+  v.set("guess", event.data);
+  const result = v.tick();
+  self.postMessage(result === "ok" ? v.get("score") : `VM trap: ${result}`);
+};
+```
+
+```js
+// src/main.js
+const worker = new Worker(new URL("./score.worker.js", import.meta.url), { type: "module" });
+worker.onmessage = (event) => console.log(event.data); // 98
+worker.postMessage(40);
+```
+
+- If you do list the plugin in `worker.plugins`, for example to give workers other options, your
+  instance is the one that is used.
+- An inline worker (`?worker&inline`) needs a `base` that is not relative. It is not loaded from a
+  file, so it has no address from which a relative path to the VM could start.

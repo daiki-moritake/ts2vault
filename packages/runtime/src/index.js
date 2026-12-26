@@ -271,7 +271,14 @@ async function fetchVm(url) {
 }
 
 function absoluteUrl(url) {
-  const base = typeof document !== "undefined" ? document.baseURI : globalThis.location?.href;
+  const { location } = globalThis;
+  const base =
+    typeof document !== "undefined"
+      ? document.baseURI
+      : // A worker made from inline code has a blob: address, and nothing is relative to that.
+        location?.protocol === "blob:"
+        ? location.origin
+        : location?.href;
   try {
     return new URL(url, base).href;
   } catch {

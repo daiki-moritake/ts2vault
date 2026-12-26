@@ -104,6 +104,13 @@ const decoded = (name) => `(typeof atob === "function"
   ? Uint8Array.from(atob(${name}), c => c.charCodeAt(0))
   : Uint8Array.from(Buffer.from(${name}, "base64")))`;
 
+const NAME = "vite-plugin-ts2vault";
+
+// Vite bundles every web worker apart, with plugins of its own, but the seed ledger
+// and the report are about the whole app. So the instance of a worker adds to the
+// lists of the one that builds the page, found by the page's config.
+const listsOf = new WeakMap();
+
 function rnd() {
   return (Math.random() * 0xffffffff) >>> 0;
 }
@@ -189,10 +196,16 @@ export default function ts2vault(opts = {}) {
 
   let root = process.cwd();
   let isBuild = false;
-  /** per-build seed ledger, filled as modules compile */
-  const ledger = [];
-  /** M54: per-module protection reports, filled as modules compile (report:true) */
-  const reports = [];
+  /** the resolved config of the bundle this instance works on */
+  let bundle = {};
+  /** Rollup's references to the VM files emitted into it */
+  const vmRefs = new Set();
+  /**
+   * Filled as modules compile: the seed ledger of this build and (M54) the
+   * protection reports of its modules (report: true). `written` is when the last
+   * write to their files is done.
+   */
+  let lists = { ledger: [], reports: [], written: Promise.resolve() };
   let notice = (msg) => console.warn(msg);
   /** the checked VM wasm this build ships, as a promise (chosen once) */
   let vmP = null;
@@ -213,11 +226,34 @@ export default function ts2vault(opts = {}) {
     return vmP;
   };
 
+  // Several workers can finish at the same moment, so the instances write in turn.
+  const save = (file, contents) => {
+    const write = () => writeFile(file, JSON.stringify(contents(), null, 2));
+    lists.written = lists.written.then(write, write);
+    return lists.written;
+  };
+
   return {
-    name: "vite-plugin-ts2vault",
+    name: NAME,
     enforce: "pre",
 
+    // Vite does not use an app's plugins for its web workers. If the app does list
+    // this one in worker.plugins, that instance comes first and does the work.
+    config: () => ({ worker: { plugins: () => [ts2vault(opts)] } }),
+
     configResolved(config) {
+      bundle = config;
+      if (config.isWorker) lists = listsOf.get(config.mainConfig) ?? lists;
+      else listsOf.set(config, lists);
+      // Vite 4 has a plain array here, made before it asked config() above.
+      const workerPlugins = config.worker?.plugins;
+      if (!config.isWorker && Array.isArray(workerPlugins)) {
+        if (!workerPlugins.some((p) => p.name === NAME)) {
+          const forWorkers = ts2vault(opts);
+          forWorkers.configResolved({ ...config, isWorker: true, mainConfig: config });
+          workerPlugins.unshift(forWorkers);
+        }
+      }
       root = config.root || root;
       isBuild = config.command === "build";
       if (config.logger) notice = (msg) => config.logger.warn(msg);
@@ -336,7 +372,7 @@ export default function ts2vault(opts = {}) {
 
       if (rotateSeed) {
         // Named like compile()'s options, so that an entry can be passed to it.
-        ledger.push({
+        lists.ledger.push({
           source: file,
           ...seeds,
           flatten,
@@ -355,7 +391,7 @@ export default function ts2vault(opts = {}) {
       // what was applied and ALWAYS prints the dynamic-tracing caveat — it never
       // estimates a de-obfuscation cost in time or money.
       if (report && moduleReport) {
-        reports.push({ source: file, ...moduleReport });
+        lists.reports.push({ source: file, ...moduleReport });
         // stderr, so machine-readable stdout (e.g. `npm pack --json`) stays clean.
         console.error(formatReport(file, moduleReport));
       }
@@ -369,6 +405,7 @@ export default function ts2vault(opts = {}) {
           name: basename(vmPath),
           source: vmBytes, // the very bytes that were checked
         });
+        vmRefs.add(refId);
         // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL.
         wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
       } else {
@@ -400,6 +437,19 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
 `;
     },
 
+    // The URL of the VM in a worker. Rollup computes it from `document` in the format
+    // Vite gives workers by default, and there is no document in a worker.
+    resolveFileUrl({ referenceId, fileName, relativePath, format }) {
+      if (!bundle.isWorker || !vmRefs.has(referenceId)) return null;
+      // Vite 8 does it by itself, and knows about more options.
+      if (bundle.plugins.some((p) => p.name === "vite:asset" && p.resolveFileUrl)) return null;
+      // With an absolute base, say where the file is, as Vite does for other assets. An
+      // inline worker has no address that a relative path could start from.
+      if (/^(\/|https?:)/.test(bundle.base)) return JSON.stringify(bundle.base + fileName);
+      if (format === "es") return null; // import.meta.url
+      return `new URL(${JSON.stringify(relativePath)}, self.location.href).href`;
+    },
+
     // --- HMR: a .ts2 edit should invalidate its ?vault module ----------------
     handleHotUpdate(ctx) {
       if (!ctx.file.endsWith(".ts2")) return;
@@ -411,45 +461,30 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
     },
 
     async buildEnd() {
-      if (rotateSeed && ledger.length) {
-        const out = isAbsolute(manifest) ? manifest : resolve(root, manifest);
-        await writeFile(
-          out,
-          JSON.stringify(
-            {
-              generatedAt: new Date().toISOString(),
-              note:
-                "Private build output: do not deploy it. The split key (keyB) is not recorded; " +
-                "to reproduce a module, call compile() of the same ts2vault version on the same " +
-                "source, with its entry below and your own keyB as the options.",
-              modules: ledger,
-            },
-            null,
-            2,
-          ),
-        );
+      if (rotateSeed && lists.ledger.length) {
+        await save(isAbsolute(manifest) ? manifest : resolve(root, manifest), () => ({
+          generatedAt: new Date().toISOString(),
+          note:
+            "Private build output: do not deploy it. The split key (keyB) is not recorded; " +
+            "to reproduce a module, call compile() of the same ts2vault version on the same " +
+            "source, with its entry below and your own keyB as the options.",
+          modules: lists.ledger,
+        }));
       }
       // M54: write the protection report (what obfuscation was applied per
       // module) when report:true. The limits note travels WITH the data so the
       // file can't be read as an over-claim.
-      if (report && reports.length) {
+      if (report && lists.reports.length) {
         const out = isAbsolute(reportFile) ? reportFile : resolve(root, reportFile);
-        await writeFile(
-          out,
-          JSON.stringify(
-            {
-              generatedAt: new Date().toISOString(),
-              metric: "obfuscation applied per module (counts, not a de-obfuscation cost)",
-              limits:
-                "Obfuscation raises the cost of STATIC analysis; it does not make analysis " +
-                "impossible. Runtime dynamic tracing (observing the VM instruction by " +
-                "instruction) is NOT prevented. See docs/security.md §7.",
-              modules: reports,
-            },
-            null,
-            2,
-          ),
-        );
+        await save(out, () => ({
+          generatedAt: new Date().toISOString(),
+          metric: "obfuscation applied per module (counts, not a de-obfuscation cost)",
+          limits:
+            "Obfuscation raises the cost of STATIC analysis; it does not make analysis " +
+            "impossible. Runtime dynamic tracing (observing the VM instruction by " +
+            "instruction) is NOT prevented. See docs/security.md §7.",
+          modules: lists.reports,
+        }));
         console.error(`[ts2vault] wrote protection report: ${out}`);
       }
     },

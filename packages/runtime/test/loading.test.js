@@ -69,6 +69,28 @@ test("loadVm: a URL, or a function returning one, is fetched once and only when 
   });
 });
 
+// Vite gives the VM a path from the site's root in a build with an absolute `base`.
+test("loadVm: a path is resolved in a web worker too, also in one made from inline code", async () => {
+  const { fetch } = globalThis;
+  const fetched = [];
+  globalThis.fetch = async (url) => (fetched.push(url), ok());
+  try {
+    const { pathname } = new URL(freshUrl());
+    for (const address of [
+      "https://worker.test/assets/worker.js",
+      "blob:https://inline.test/8e1c2a0e-6f0f-4c5e-9a4e-0d6c6f6f1a11",
+    ]) {
+      const { protocol, origin, href } = new URL(address);
+      globalThis.location = { protocol, origin, href };
+      await loadVm(pathname);
+      assert.equal(fetched.at(-1), origin + pathname);
+    }
+  } finally {
+    globalThis.fetch = fetch;
+    delete globalThis.location;
+  }
+});
+
 test("loadVm: bytes are not cached, so a changed buffer is seen", async () => {
   const bytes = WASM_BYTES.slice();
   await loadVm(bytes);

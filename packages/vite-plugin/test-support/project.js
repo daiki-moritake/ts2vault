@@ -1,7 +1,7 @@
 // A throwaway Vite project that sees the packages through node_modules, as an
 // installed app does.
 
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,6 +27,9 @@ const folderOf = (name, from = import.meta.url) => {
 /** The options every project needs: the crate's VM, and leave to use its public key. */
 export const OPTIONS = { wasmPath: CRATE_WASM, allowDefaultKeyB: true };
 
+/** The plugin call, as source text for a config that imports it as `ts2vault`. */
+export const plugin = (options = {}) => `ts2vault(${JSON.stringify({ ...OPTIONS, ...options })})`;
+
 /** A vite.config.js with the plugin. `extra` is source text for further fields. */
 export const config = (options = {}, extra = "") => `
 import ts2vault from "@ts2vault/vite";
@@ -34,7 +37,7 @@ export default {
   logLevel: "error",
   // The packages are links that lead out of the project.
   server: { host: "127.0.0.1", fs: { strict: false } },
-  plugins: [ts2vault(${JSON.stringify({ ...OPTIONS, ...options })})],
+  plugins: [${plugin(options)}],
   ${extra}
 };
 `;
@@ -69,3 +72,20 @@ export async function project(files, { vite = folderOf("vite"), links = [] } = {
 }
 
 export const remove = (dir) => rm(dir, { recursive: true, force: true });
+
+/**
+ * Files that a page in docs/ shows: code blocks whose first line is a comment with
+ * the name. An error if one of `names` is missing.
+ */
+export async function filesIn(doc, names) {
+  const text = await readFile(new URL(`../../../docs/${doc}`, import.meta.url), "utf8");
+  const shown = new Map(
+    [...text.matchAll(/^```\w+\n(\/\/ (\S+)\n[^]*?)^```$/gm)].map(([, code, name]) => [name, code]),
+  );
+  return Object.fromEntries(
+    names.map((name) => {
+      if (!shown.has(name)) throw new Error(`docs/${doc} does not show ${name}`);
+      return [name, shown.get(name)];
+    }),
+  );
+}

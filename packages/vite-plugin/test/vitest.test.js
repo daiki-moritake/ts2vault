@@ -5,12 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import ts2vault from "../src/index.js";
-import { config, project, remove } from "../test-support/project.js";
+import { config, filesIn, project, remove } from "../test-support/project.js";
 import { crateWasm, keyedWasm } from "../test-support/vm.js";
 
 const run = promisify(execFile);
@@ -19,17 +19,6 @@ const vitest = join(
   "vitest.mjs",
 );
 const skip = crateWasm() ? false : "VM not built (npm run build:vm)";
-
-/** The code blocks of a page that start with the name of their file. */
-async function filesIn(doc) {
-  const text = await readFile(new URL(`../../../docs/${doc}`, import.meta.url), "utf8");
-  return Object.fromEntries(
-    [...text.matchAll(/^```\w+\n(\/\/ (src\/\S+)\n[^]*?)^```$/gm)].map(([, code, name]) => [
-      name,
-      code,
-    ]),
-  );
-}
 
 async function runVitest(cwd, env = {}) {
   const args = [vitest, "run", "--reporter=json", "--no-color"];
@@ -54,8 +43,7 @@ const REACT = config().replace(
 
 for (const doc of ["integration.md", "integration.en.md"]) {
   test(`the tests shown in ${doc} pass, in Node and in jsdom`, { skip }, async (t) => {
-    const files = await filesIn(doc);
-    assert.deepEqual(Object.keys(files), [
+    const files = await filesIn(doc, [
       "src/score.ts2",
       "src/score.test.js",
       "src/Grader.jsx",
@@ -74,11 +62,8 @@ test("a run after the key was changed uses the new key", { skip }, async (t) => 
   const keyB = 0x5eedf00d;
   const wasm = await keyedWasm(t, keyB);
   if (!wasm) return;
-  const files = await filesIn("integration.en.md");
-  const dir = await project(
-    { "src/score.ts2": files["src/score.ts2"], "src/score.test.js": files["src/score.test.js"] },
-    { links: ["vitest"] },
-  );
+  const files = await filesIn("integration.en.md", ["src/score.ts2", "src/score.test.js"]);
+  const dir = await project(files, { links: ["vitest"] });
   t.after(() => remove(dir));
   assert.deepEqual(await runVitest(dir), ["passed"]);
 

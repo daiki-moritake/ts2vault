@@ -54,9 +54,7 @@ function makeStore(initial) {
  *
  * During server-side rendering the store stays at its initial, not-ready view:
  * the VM runs in the browser, so nothing is fetched on the server. In a web
- * worker it loads. (For a build that needs Vite's `worker: { format: "es" }`: in
- * the default format the URL of the wasm cannot be computed there, and `error`
- * says "document is not defined".)
+ * worker it loads.
  *
  * @param {object} logic  the @ts2vault/vite plugin's logic object, OR a legacy
  *   options object (module/seed/globalIndex/wasm + initial).

@@ -86,3 +86,36 @@ test("ボタンに得点が出る", async () => {
   使って本物のブラウザでテストしてください。
 - Svelte の `createVault` は、サーバー上と同じく、ブラウザのない環境では準備完了になりません。これも
   jsdom でテストしてください。
+
+## Web Worker で動かす
+
+`?vault` のモジュールは、開発中も本番ビルドでも、そのまま Web Worker の中で動きます。Vite が Worker
+用に作るバンドルにもプラグインが自動で入るので、`vite.config.js` の `worker.plugins` に書く必要は
+ありません。対応している Vite のメジャーバージョン（4〜8）のすべてで同じです。
+
+```js
+// src/score.worker.js
+import { loadVm, VaultController } from "@ts2vault/runtime";
+import logic from "./score.ts2?vault";
+
+const vault = loadVm(logic.wasm).then((vm) => new VaultController(vm, logic));
+
+self.onmessage = async (event) => {
+  const v = await vault;
+  v.set("guess", event.data);
+  const result = v.tick();
+  self.postMessage(result === "ok" ? v.get("score") : `VM trap: ${result}`);
+};
+```
+
+```js
+// src/main.js
+const worker = new Worker(new URL("./score.worker.js", import.meta.url), { type: "module" });
+worker.onmessage = (event) => console.log(event.data); // 98
+worker.postMessage(40);
+```
+
+- Worker にだけ別のオプションを渡したいときなどに、自分で `worker.plugins` へ書いた場合は、そちらが
+  使われます。
+- インラインの Worker（`?worker&inline`）では、`base` に相対パスを使えません。ファイルから読み込まれる
+  わけではないので、VM までの相対パスの起点になるアドレスがないためです。

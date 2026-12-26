@@ -156,6 +156,9 @@ export function formatReport(file: string, report: ProtectionReportModule): stri
  * VM wasm — everything {@link useVault}/{@link useVaultCanvas} needs. Importing
  * the module fetches nothing, so it is safe during server-side rendering.
  *
+ * The plugin applies itself to the app's web workers too, so it does not have to be
+ * listed in `worker.plugins`.
+ *
  * For the types of those imports, add `/// <reference types="@ts2vault/vite/client" />`
  * to any `.d.ts` or source file of the app.
  *
