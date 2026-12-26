@@ -60,7 +60,8 @@ const TRAP_META = {
   "bad-digest": {
     kind: "load",
     recoverable: false,
-    message: "integrity digest failed; the bytecode was altered or the key is wrong",
+    message:
+      "integrity digest failed; the module's bytes were altered or cut off after the build, or changed in memory while it ran",
   },
   "stack-underflow": {
     kind: "logic",

@@ -64,6 +64,16 @@ test("load: causes the VM cannot tell apart are all named", () => {
   assert.doesNotMatch(refusal(newVm(), REFUSED["another version"]).message, /nonce/);
 });
 
+test("load: a module damaged after the build is not blamed on the key", () => {
+  // The digest is checked once the module has decrypted to one, so the key is
+  // right. What is wrong is the bytes.
+  for (const name of ["one byte changed", "end cut off"]) {
+    const { message } = refusal(newVm(), REFUSED[name]);
+    assert.doesNotMatch(message, /key|seed|nonce/i, name);
+    assert.match(message, /altered or cut off/, name);
+  }
+});
+
 test("load: a VM without the export gives the general message", () => {
   for (const l of [undefined, () => 0, () => 99]) {
     const vm = newVm();
