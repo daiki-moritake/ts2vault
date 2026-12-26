@@ -28,6 +28,12 @@ const GAME = `
 `;
 const GAME_INITIAL = { divisor: 1 };
 
+// react-dom reads navigator while it loads. Node.js has a global of that name only since 21,
+// so without one in the test browser, everything below fails on Node.js 20 and nowhere else.
+test("the test browser brings its own navigator", async () => {
+  await withBrowser(({ window }) => assert.equal(globalThis.navigator, window.navigator));
+});
+
 // Imported once per process: React picks up the DOM when react-dom first loads.
 let lib = null;
 async function withReact(fn) {
