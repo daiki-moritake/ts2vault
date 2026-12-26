@@ -9,6 +9,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { compile } from "@ts2vault/compiler";
 import { DEFAULT_KEY_B } from "@ts2vault/compiler/keys";
 import ts2vault from "../src/index.js";
 import { CRATE_WASM, context, crateWasm, keyedWasm, pickyWasm, start } from "../test-support/vm.js";
@@ -138,6 +139,31 @@ test("a build whose VM has another key fails, and says why without printing the 
   assert.deepEqual(Buffer.from(ctx.emitted[0].source), keyed);
 });
 
+test("with an obfuscated VM, the advice is never to replace it with a plain one", async (t) => {
+  const keyed = await keyedWasm(t, KEY);
+  if (!keyed) return;
+  const root = await tempDir(t);
+  // The obfuscated build and build:vm write to this one path.
+  const vm = await put(join(root, CRATE_REL), crateWasm());
+
+  let msg = await message(start(ts2vault({ wasm: "obfuscated", keyB: KEY }), { root }));
+  assert.match(msg, /built with the public default key/);
+  assert.match(msg, /the obfuscated build, see tools\/README\.md: docker run -e TS2VAULT_KEY_B/);
+  assert.match(msg, /Do not use `npm run build:vm`/);
+  assert.match(msg, /tests at the end of that build .* fail/s);
+  assert.doesNotMatch(msg, /TS2VAULT_KEY_B=\.\.\. npm run build:vm/);
+  assertNoKey(msg, "the error");
+
+  await put(vm, keyed);
+  msg = await message(
+    start(ts2vault({ wasm: "obfuscated", wasmPath: vm, allowDefaultKeyB: true }), { root }),
+  );
+  assert.match(msg, /set TS2VAULT_KEY_B here/);
+  assert.match(msg, /the obfuscated build, see tools\/README\.md/);
+  assert.match(msg, /Do not use `npm run build:vm`/);
+  assert.doesNotMatch(msg, /\(npm run build:vm\)/);
+});
+
 test("a file that is not a VM, or a module the VM refuses, fails the build too", async (t) => {
   const root = await tempDir(t);
   const text = await put(join(root, "not.wasm"), "hello");
@@ -225,6 +251,29 @@ test("an app inside the checkout finds the crate build without any path option",
   const msg = await message(none.shipped({ allowDefaultKeyB: true }));
   assert.match(msg, /VM wasm not found at/);
   assert.match(msg, /npm run build:vm/);
+});
+
+test("a module can be reproduced from its rotateSeed ledger entry, the source and the key", async (t) => {
+  if (!crateWasm()) return t.skip("VM not built (npm run build:vm)");
+  // hash() is folded with a seed of its own while compiling.
+  const source = 'let h: i32;\nexport function tick(): void { h = hash("WIN") + 3; }\n';
+  for (const flatten of [true, false]) {
+    const root = await tempDir(t);
+    const src = await put(join(root, "game.ts2"), source);
+    const plugin = ts2vault({ allowDefaultKeyB: true, rotateSeed: true, flatten, nonce: 5 });
+    const ctx = await start(plugin, { root });
+    const out = await plugin.load.call(ctx, `${src}?vault`);
+    await plugin.buildEnd.call(ctx);
+
+    const text = await readFile(join(root, "ts2vault-build-manifest.json"), "utf8");
+    const [entry] = JSON.parse(text).modules;
+    const again = compile(source, { ...entry, keyB: DEFAULT_KEY_B });
+    assert.equal(
+      Buffer.from(again.module).toString("base64"),
+      out.match(/_b64 = "([^"]+)"/)[1],
+      `flatten: ${flatten}`,
+    );
+  }
 });
 
 test("the rotateSeed ledger records the seeds but not the key", async (t) => {

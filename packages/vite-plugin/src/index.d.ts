@@ -29,17 +29,19 @@ export interface Ts2VaultOptions {
    */
   wasmPath?: string;
   /**
-   * If `true`, pick fresh random seeds per build (crypto + layout + flatten) so
-   * two builds of the same source are different blobs, and write a manifest of
-   * the seeds (see {@link manifest}). If `false` (default), the compiler still
+   * If `true`, pick fresh random seeds per build (crypto + layout + flatten +
+   * hash) so two builds of the same source are different blobs, and write a
+   * manifest of the seeds (see {@link manifest}). If `false` (default), the compiler still
    * randomizes per invocation, but nothing records the seeds.
    */
   rotateSeed?: boolean;
   /**
    * Path to write a JSON seed ledger to when {@link rotateSeed} is on. Default:
    * `"ts2vault-build-manifest.json"` in the project root. It never contains
-   * {@link keyB}, but the seeds in it reproduce a build, which helps an analyst:
-   * keep it out of the deployed files and out of version control.
+   * {@link keyB}. Each entry holds the `compile()` options that, together with
+   * the source, `keyB` and the same ts2vault version, reproduce that module. This
+   * helps an analyst too: keep the file out of the deployed files and out of
+   * version control.
    */
   manifest?: string;
   /**

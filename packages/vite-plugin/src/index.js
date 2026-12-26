@@ -25,9 +25,9 @@
 //   wasmPath    Explicit override for where to find the wasm, regardless of the
 //               `wasm` mode's default location. Useful for custom build dirs.
 //   rotateSeed  If true, pick fresh random seeds PER BUILD (crypto + layout +
-//               flatten) so two builds of the same source are different blobs,
-//               and a manifest of the seeds is written (see `manifest`). If
-//               false (default), the compiler still randomizes per invocation.
+//               flatten + hash) so two builds of the same source are different
+//               blobs, and a manifest of the seeds is written (see `manifest`).
+//               If false (default), the compiler still randomizes per invocation.
 //   manifest    Path to write a JSON seed ledger to when rotateSeed is on.
 //               Default: "ts2vault-build-manifest.json" in the project root. It
 //               is private build output: the seeds in it help an analyst.
@@ -251,8 +251,12 @@ export default function ts2vault(opts = {}) {
 
       // Per-build seed selection. When rotateSeed is on we choose the seeds here
       // (and record them) so the whole build uses a known, logged set; otherwise
-      // we let the compiler randomize (still different every build).
-      const seeds = rotateSeed ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd() } : {};
+      // we let the compiler randomize (still different every build). It has to be
+      // EVERY seed compile() would otherwise draw: with one missing, the ledger
+      // cannot reproduce the module.
+      const seeds = rotateSeed
+        ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd(), hashSeed: rnd() }
+        : {};
 
       const compileOpts = { ...seeds, flatten, keyB: resolvedKeyB, nonce: resolvedNonce };
       let compiled;
@@ -269,8 +273,6 @@ export default function ts2vault(opts = {}) {
       const {
         module,
         seed,
-        layoutSeed,
-        flattenSeed,
         nonce: usedNonce,
         globals,
         globalIndex,
@@ -302,11 +304,11 @@ export default function ts2vault(opts = {}) {
       const outSrcMap = emitSrcMap(srcMap, source, isBuild);
 
       if (rotateSeed) {
+        // Named like compile()'s options, so that an entry can be passed to it.
         ledger.push({
           source: file,
-          seed: seed >>> 0,
-          layoutSeed: layoutSeed >>> 0,
-          flattenSeed: flattenSeed >>> 0,
+          ...seeds,
+          flatten,
           nonce: usedNonce >>> 0,
           // Not the key itself: the seeds are in the bundle anyway, and keyB is
           // the one value that must not lie in a file next to them. (No hash of
@@ -398,7 +400,8 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
               generatedAt: new Date().toISOString(),
               note:
                 "Private build output: do not deploy it. The split key (keyB) is not recorded; " +
-                "to reproduce a module, pass these seeds and your own TS2VAULT_KEY_B to the compiler.",
+                "to reproduce a module, call compile() of the same ts2vault version on the same " +
+                "source, with its entry below and your own keyB as the options.",
               modules: ledger,
             },
             null,

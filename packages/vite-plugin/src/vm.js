@@ -67,9 +67,20 @@ function explainMissing({ wasm, wasmPath }, paths) {
   );
 }
 
+// The plain and the obfuscated build write to the same path, so sending somebody
+// who ships the obfuscated VM to build:vm would swap it for a plain one, and this
+// check would then accept that.
+const OBFUSCATED_NOTE =
+  "\n  Do not use `npm run build:vm` for this: it puts a plain, unobfuscated VM at the same path,\n" +
+  "  and this plugin cannot tell the two apart.";
+// build-obfuscated.sh ends with the runtime tests, which encrypt with the default.
+const OBFUSCATED_KEY_NOTE =
+  "\n  The tests at the end of that build only know the public default key, so they fail with any\n" +
+  "  other one. The VM has been written by then.";
+
 // Name the likely cause for each file. Says where the key came from, never what
 // it is.
-function explainRejected(rejected, keyB, keySource) {
+function explainRejected({ wasm }, rejected, keyB, keySource) {
   const usesDefault = keyB === DEFAULT_KEY_B;
   const verdict = ({ vm }) => {
     if (usesDefault) return "built with a custom TS2VAULT_KEY_B, or by another ts2vault version";
@@ -77,16 +88,22 @@ function explainRejected(rejected, keyB, keySource) {
     return "built with a different key, or by another ts2vault version";
   };
   const files = rejected.map((r) => `    ${r.path}\n      ${verdict(r)}\n`).join("");
+  const obfuscated = wasm === "obfuscated";
   const fix = usesDefault
     ? "set TS2VAULT_KEY_B here to the value the VM was built with, or rebuild the VM\n" +
-      "  (npm run build:vm) from the same ts2vault version as this plugin."
+      `  (${obfuscated ? "the obfuscated build, see tools/README.md" : "npm run build:vm"}) ` +
+      "from the same ts2vault version as this plugin."
     : "rebuild the VM in the ts2vault checkout with the SAME value in the environment\n" +
-      "  (TS2VAULT_KEY_B=... npm run build:vm). If this app does not use that checkout, also\n" +
-      `  point { wasmPath } at the result: ${CRATE_WASM}`;
+      (obfuscated
+        ? "  (the obfuscated build, see tools/README.md: docker run -e TS2VAULT_KEY_B ...)."
+        : "  (TS2VAULT_KEY_B=... npm run build:vm).") +
+      " If this app\n  does not use that checkout, also point { wasmPath } at the result:\n" +
+      `  ${CRATE_WASM}`;
   return (
     "key mismatch or stale VM: the VM wasm cannot open the modules this build produces, so the\n" +
     `  app could not start. The build encrypts with ${keySource}, but the VM was\n${files}` +
-    `  Fix: ${fix}`
+    `  Fix: ${fix}` +
+    (obfuscated ? OBFUSCATED_NOTE + (usesDefault ? "" : OBFUSCATED_KEY_NOTE) : "")
   );
 }
 
@@ -130,5 +147,5 @@ export async function selectVm(where, { keyB, keySource, notice }) {
     }
     rejected.push({ path, vm });
   }
-  throw new Error(explainRejected(rejected, keyB, keySource));
+  throw new Error(explainRejected(where, rejected, keyB, keySource));
 }

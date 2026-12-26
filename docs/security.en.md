@@ -128,6 +128,14 @@ Which wasm the app then ships:
 - **Your app uses the installed npm package**: point the plugin at the wasm you
   built, with
   `ts2vault({ wasmPath: "/path/to/ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm" })`.
+- **You ship the obfuscated VM** (`wasm: "obfuscated"`): instead of `npm run build:vm`,
+  run the Docker build in `tools/README.md` with `-e TS2VAULT_KEY_B` added to
+  `docker run`. Both builds write to the same path, and the plugin cannot tell an
+  obfuscated VM from a plain one, so a later `npm run build:vm` silently replaces it.
+  The Docker build ends by running the runtime tests, which encrypt with the public
+  default key: with any other key they fail, although the VM has already been written.
+  To have the obfuscated build tested, run it once without `TS2VAULT_KEY_B` first, and
+  with the key last.
 
 The plugin checks the result: it loads every module it compiles into the wasm it is
 about to ship. If the two keys differ, or the wasm is from an incompatible version,
@@ -140,9 +148,10 @@ shows up when the module fails to load.
 If unset, both sides use a shared default (development and tests just work).
 
 With `rotateSeed: true`, the seed ledger (`ts2vault-build-manifest.json`) records the
-seeds of each module but **not** `keyB`, only whether it was the default. Keep your
-key in a secret store of your own; if you lose it, you can still build again, but not
-reproduce that build. Do not deploy or commit the ledger.
+seeds of each module but **not** `keyB`, only whether it was the default. An entry,
+the same source, your key and the same ts2vault version together reproduce the module
+byte for byte. Keep your key in a secret store of your own; if you lose it, you can
+still build again, but not reproduce that build. Do not deploy or commit the ledger.
 
 > ⚠️ **The default `seedB` (`keyB`) is not a secret.** The default value lives in
 > the source tree in the clear (`DEFAULT_KEY_B`), so **in a public repository
