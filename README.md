@@ -193,6 +193,7 @@ ts2vault: only integer literals are allowed (no floats) (line 12:25)
 | [concepts.md](docs/concepts.md)               | 何を解決するか・汎用ユースケース・制約・用語           |
 | [quickstart.md](docs/quickstart.md)           | 導入から本番ビルドまで（React / Vue / Svelte / なし）  |
 | [getting-started.md](docs/getting-started.md) | 書き方・ビルドエラー・プラグイン設定・trap からの回復  |
+| [integration.md](docs/integration.md)         | テスト（Vitest）・Web Worker・CSP などサーバーの設定   |
 | [cli.md](docs/cli.md)                         | Vite 以外で使う（Next.js・webpack・サーバーなど）      |
 | [examples/recipes/](examples/recipes/)        | そのまま使える実用例 7 本                              |
 | [security.md](docs/security.md)               | 多層難読化・改ざん検知・鍵ローテーション・脅威モデル   |
@@ -230,7 +231,7 @@ docs/                   ドキュメント
 可能性があります。詳細は [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 <details>
-<summary>実装済みマイルストーン（M1〜M75）</summary>
+<summary>実装済みマイルストーン（M1〜M79）</summary>
 
 VM・多層難読化・改ざん検知・鍵ローテーション・`.ts2` 言語・差分ファジング付き CI・
 配布・型定義・DX。M36 で実行時トラップを `.ts2` の行・桁へ解決、M37 で開発時に
@@ -246,7 +247,8 @@ SMT/Z3 証明まで）、M45 でハンドラ意味マージ `FUSE`（不透明�
 M55 等価性証明書）で難読化を「主張」から「測定・証明」へ。その後は、Vite なしで使うための
 `ts2vault compile` CLI（M65）、レシピの追加（M66）、GitHub ホストの CI とリリース用の workflow
 （M68〜M71）、ランタイム・コンパイラの堅牢化（M72・M73）、既定のビルドが実際に出荷するものに
-合わせた保護の説明（M74）、CI が実行して確かめるクイックスタート（M75）と、公開に向けた整備を
+合わせた保護の説明（M74）、CI が実行して確かめるクイックスタート（M75）、既定の難読化の強化（M76）、
+実際のアプリで見つかった問題の修正（M77〜M78）と、公開に向けた整備を
 進めています。
 
 </details>

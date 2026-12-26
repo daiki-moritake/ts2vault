@@ -691,5 +691,6 @@ in `@ts2vault/runtime/canvas` and `@ts2vault/runtime/backends`.
   check, grading, rate limiting, fixed-point numbers, passphrase, prices, A/B assignment), each with a
   script that verifies it.
 - [getting-started.en.md](getting-started.en.md) — the plugin's options, and recovering from a trap
+- [integration.en.md](integration.en.md) — testing with Vitest, web workers, and server settings such as CSP
 - [language.en.md](language.en.md) — the `.ts2` language
 - [security.en.md](security.en.md) — what is protected, what is not, and how to handle the key

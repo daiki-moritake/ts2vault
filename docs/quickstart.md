@@ -683,5 +683,6 @@ start().catch((error) => {
 - [examples/recipes/](../examples/recipes/) — ゲーム以外の実用例が 7 つあります（ライセンス検証、
   採点、レート制限、固定小数点、合言葉、価格計算、A/B 振り分け）。どれも検証スクリプト付きです。
 - [getting-started.md](getting-started.md) — プラグインのオプション、trap からの回復
+- [integration.md](integration.md) — テスト（Vitest）、Web Worker、CSP などサーバーの設定
 - [language.md](language.md) — `.ts2` の言語仕様
 - [security.md](security.md) — 何を守り、何を守らないか。鍵の扱い

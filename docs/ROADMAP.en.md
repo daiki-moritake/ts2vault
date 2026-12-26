@@ -91,6 +91,10 @@ runtime-only).
 | M73 | A more robust compiler and VM: arguments of built-ins are evaluated once and in order, programs beyond the VM's limits are refused at build time, a reworked tamper check, and a reason when loading fails |
 | M74 | Protection claims corrected to what a default build really ships: the amount of obfuscation is measured again with the default options, and so is the CI baseline. A production build and the CLI's artifact no longer hold the table of source positions, which helps an analyst (`srcMap: true` / `--src-map` adds it). The CLI's artifact no longer holds the obfuscation seeds and the protection report either (`--diagnostics` adds them) |
 | M75 | Installing and getting started: CI runs the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md) on every change, the CLI's `--copy-wasm` checks that the VM can open the module, a working editor setup, a licence and a README in every package, and a check that a tag matches the package versions |
+| M76 | Denser obfuscation in default builds: handler fusion and dummy ops go easy only on the loops of your source and on functions that are called many times (length 1.2× → 2.3× on average). New options `weaveRate` and `fuseRate` set the shares |
+| M77 | Problems of real apps fixed: loading in Vitest, in web workers and on pages from another server, differences between the three renderers, recovery from a lost GPU context, instruction counts in `getStats()`, [integration.en.md](integration.en.md) |
+| M78 | `x >>> 0`, which gives other results than TypeScript, is a build error, and [language.en.md](language.en.md) shows how to write unsigned and random numbers. A read of a const array no longer costs more the longer the array is |
+| M79 | Causes of CI failures unrelated to the change removed: the fuzzer no longer puts a fragment where TypeScript itself misreads it, and the check in `memory.test.js` is corrected |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 

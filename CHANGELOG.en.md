@@ -17,8 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 >   rejected by a new VM with `bad-version` (a module is a per-build artifact, so
 >   there is no operational impact). Currently **9**.
 >
-> The packages are not on npm yet (`private: true`). Install via tarball / npm
-> workspace / Vite `resolve.alias` (see [docs/quickstart.en.md](docs/quickstart.en.md)).
+> The packages are not on npm yet (`private: true`). Install them from tarballs that
+> you pack from the repository, or use the repository's npm workspace (see
+> [docs/quickstart.en.md](docs/quickstart.en.md)).
 
 ## [Unreleased]
 
@@ -31,7 +32,7 @@ compiles `.ts2` (a strict TypeScript subset) to custom bytecode and runs it on a
 Rust→wasm32 custom VM. It protects client-side logic with obfuscation
 (encryption, polymorphism, control-flow flattening, tamper detection, key
 rotation), and the repository includes tools that measure and check that
-protection. This consolidates milestones M1–M70; the full implementation history
+protection. This consolidates milestones M1–M79; the full implementation history
 is in [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 Bytecode VERSION: **9** (7 with M40's `MULFP`/`DIVFP`, 8 with M45's `FUSE`, 9 with
@@ -62,7 +63,8 @@ M47's `ISQRT`).
   `const K: i32[N] = [...]` also works) = compile-time lookup tables. A constant
   index folds; a dynamic index lowers to a bounds-checked selection (no runtime
   slot, no new VM op). A TS `const [...]` table ports as-is, and
-  `for (const v of TABLE)` walks it. (M42, M73)
+  `for (const v of TABLE)` walks it. A read with a dynamic index costs a few hundred
+  instructions, however long the table is. (M42, M73, M78)
 - **`hash()` built-in** (FNV-1a + triple32). Reduce a secret string to an i32 and
   test `hash(input) === hash("literal")`, so no plaintext stays in the bundle or
   VM memory. `hash("literal")` folds at compile time; `hash(buf, N)` lowers to
@@ -87,6 +89,9 @@ M47's `ISQRT`).
   (64 KB of code, 992 stack slots and others) are compile errors with a position. They
   are not ignored or left to fail at run time. The limits are listed in
   [docs/language.en.md](docs/language.en.md). (M73)
+- `x >>> 0`, which makes a number unsigned in TypeScript, would do nothing in `.ts2`. It
+  is a compile error that shows what to write instead, and the language guide has sections
+  on unsigned and random numbers. (M78)
 
 ### Added — obfuscation & protection
 
@@ -113,12 +118,12 @@ M47's `ISQRT`).
   i32 VM; see `docs/security.md`).
 - **Loki-style MBA hardening (M44).** Replace the fixed 7-identity, depth-1
   instruction substitution with a verified diverse pool (`src/mba.js`) applied
-  recursively (depth 3), thickening resistance to automated simplifiers
-  (GAMBA/MBA-Blast).
+  recursively (depth 3), which gives the rewrites many more shapes.
 - **Number-theoretic opaque predicates (M44-B).** Add quadratic-residue
   identities (squares mod 2ᵏ) to the CFG-flattening opaque predicates
   (3 algebraic + 4 number-theoretic = 7, chosen by seed). Verified exhaustively
-  under the 2³² wrap. SMT/Z3-stressing diversity.
+  under the 2³² wrap. This is diversity against pattern matching; it does not stop an SMT
+  solver.
 - **Full-2³² SMT proof of the MBA pool (M44-H).** Prove each `mba.js` rewrite
   equivalent to its base op **over all 32-bit inputs** with Z3 (BitVec), an
   upgrade from sampled verification. DIV/MOD stay sample-covered (trap/wrap), a
@@ -128,26 +133,31 @@ M47's `ISQRT`).
   superoperator** `FUSE`, breaking the static "one opcode = one meaning" read
   (every FUSE is the same opcode; the meaning is picked by the key's arithmetic
   value). The key is a quadratic residue mod 8 (`k & 7 == idx`). The VM computes
-  all 8 meanings (Loki: program-synthesis resistance). FUSE is proven equivalent
-  over all inputs by the M44-H Z3 harness (M45-D). On by default, rate-limited in
-  hot loops via loopBodyMask (~1.1× per-tick step increase). **Bytecode VERSION
-  7→8** (an append-only new opcode). (M45-A–E)
+  all 8 meanings every time. FUSE is proven equivalent over all inputs by the M44-H
+  Z3 harness (M45-D). **Bytecode VERSION 7→8** (an append-only new opcode). (M45-A–E)
+- **How dense the obfuscation is.** `FUSE` and dummy ops are dense in code that runs
+  once per tick, and sparse in the loops of your source and in functions that are
+  called many times. `weaveRate` / `fuseRate` (`--weave-rate` / `--fuse-rate` in the
+  CLI) set the shares: lower ones give a smaller, faster and less obfuscated module.
+  (M76)
 
 ### Added — measuring & checking the protection
 
-- **De-obfuscation cost metric** (`npm run deobf-cost`). Lifts the obfuscated
-  arithmetic to a Z3 expression and counts how large an expression an automated
-  simplifier must reduce to get back to the original operation. CI pins the baseline
-  and fails if it weakens. It measures resistance to static simplification and is
-  never converted to time or money. (M53)
+- **De-obfuscation cost metric** (`npm run deobf-cost`). Builds the nine programs of
+  the demos and recipes with the default options, and counts how many times longer
+  `FUSE` and dummy ops make a module (2.3× on average). CI pins the baseline. It
+  measures how much there is to strip, and is never converted to difficulty, time or
+  money. (M53, M74, M76)
 - **Protection report** (`npm run protection-report`, the Vite plugin's
   `report: true`, or `report` from `compile()`). Shows which obfuscation passes were
-  applied to each module, and how often. The emitted bytes do not change. (M54, M58)
+  applied to each module, and how often. The op counts include the dispatcher and the
+  decoys. The emitted bytes do not change. (M54, M58, M74)
 - **Equivalence certificate** (`npm run certify`, or `-- --file` for your own source).
   Checks in two ways that obfuscation did not change the logic: the whole module is
   compared with an independent reference interpreter (evidence from samples), and
-  straight-line arithmetic kernels are proven for all inputs with Z3. Every run also
-  confirms that a deliberately broken VM is caught. (M55, M58, M60, M62)
+  straight-line arithmetic kernels are proven for all inputs with Z3. It does not pass
+  if a single kernel cannot be proven. Every run also confirms that a deliberately
+  broken VM is caught. (M55, M58, M60, M62, M71)
 - These are development tools and are not in the npm packages, apart from the
   protection report API. They do not measure resistance to dynamic tracing, which the
   obfuscation does not prevent.
@@ -160,9 +170,15 @@ M47's `ISQRT`).
 - When a module fails to load, the error says why (for example `bad-version` or
   `bad-digest`). A wrong key or seed cannot be told apart from bytes that are not a
   module. (M73)
-- Three-tier render fallback (WebGPU → WebGL2 → Canvas 2D). (M4–M5)
+- Three-tier render fallback (WebGPU → WebGL2 → Canvas 2D). All three paint the same
+  picture, also with translucent colors and at display scales such as 125%. A WebGPU
+  that runs in software, without a GPU, is not picked automatically. (M4–M5, M77)
+- When the browser takes the GPU context away, the renderer is built again and the
+  picture repainted. If that fails, `onError` is called. (M77)
 - Trap recovery and observability: `classifyTrap`, `onTrap`/`onError`/`getStats`,
-  backend-fallback notification. (M4, M23)
+  backend-fallback notification. `getStats()` also gives the instructions of a tick and
+  the limit (`lastSteps`, `peakSteps`, `stepLimit`), and in development the console
+  warns once about a tick that uses more than a quarter of it. (M4, M23, M77)
 - **Official framework bindings**: React (`useVault`/`useVaultCanvas`), Vue
   (composables), Svelte (store + action), all over one shared core
   (`VaultController`). They work under React StrictMode and across remounts, and the
@@ -176,13 +192,19 @@ M47's `ISQRT`).
   without a crate build). (M4, M24)
 - Importing a `?vault` module fetches nothing by itself, so it is safe on a server
   (SSR). Types for `*.ts2?vault` are in `@ts2vault/vite/client`. (M72)
+- `?vault` modules work without extra configuration in Vitest (node and jsdom), in web
+  workers (Vite 4 to 8), and in development on a page that another server renders, such
+  as Rails or Laravel ([docs/integration.en.md](docs/integration.en.md)). (M77)
+- An import that lacks `?vault`, and a Content-Security-Policy that lacks
+  `'wasm-unsafe-eval'`, give an error that says how to fix it. (M77)
 - **VM check at build time**. The build opens its modules with the VM it ships. If the
   keys differ or the VM is stale, it stops and names the cause and the fix. (M72)
 - Compile errors surfaced as structured Vite/Rollup errors (file:line:column +
   code frame). (M35)
 - Runtime traps' faulting pc resolved to a `.ts2` line/column (pc→source table +
-  VM `j()` + a runtime binary search) and a dev source frame. Module bytes are
-  unchanged; only line/column reach the client. (M36–M37)
+  VM `j()` + a runtime binary search) and a dev source frame. A production build leaves
+  the table out, because it tells real code from decoys (`srcMap: true` adds it).
+  (M36–M37, M74)
 - Per-tick real step count exposed (`lastTickSteps` / VM `k()`) + a benchmark. (M38)
 - **Seven practical recipes** in `examples/recipes/`: license-check, quiz-grading,
   secret-code, rate-limit, fixed-point, pricing-rules, and ab-bucketing. Each has a
@@ -196,12 +218,17 @@ M47's `ISQRT`).
 - **`ts2vault compile` CLI** (`@ts2vault/compiler`). Compiles `.ts2` to a JSON
   artifact, so Next.js, webpack, esbuild, or a plain `<script>` can use it without
   Vite. `--seed` gives a reproducible build and `--require-key-b` refuses the default
-  key. The secret `keyB` is never written to the artifact
-  ([docs/cli.en.md](docs/cli.en.md)). (M65)
+  key. The secret `keyB` is never written to the artifact. Source positions are in it
+  only with `--src-map`, and the other seeds and the protection report only with
+  `--diagnostics` ([docs/cli.en.md](docs/cli.en.md)). (M65, M74–M75)
 - `@ts2vault/compiler` exports `serializeArtifact` / `deserializeArtifact` for reading
   and writing that artifact, and the bytecode `VERSION`. To only read an artifact in
   the browser, use `@ts2vault/compiler/artifact`, which leaves the compiler itself out.
   (M48, M65, M72)
+- Every package has a LICENSE and a README. `@ts2vault/vite` depends on exactly the same
+  version of `@ts2vault/compiler`, and packing it fails if the VM is missing, out of date
+  or built with a private key. (M75)
+- An editor setup for `.ts2`, with types for every built-in and for state arrays. (M75)
 
 ### Added — quality & CI
 
@@ -214,9 +241,12 @@ M47's `ISQRT`).
 - Public-facing hardening: a production build fails closed if `keyB` is left at
   the public default (`allowDefaultKeyB` to opt out; dev only warns). Passing the
   default explicitly counts as no key, and a malformed key is an error. (M39, M72)
-- **All CI runs on GitHub-hosted runners**. Pull requests from forks get the same four
-  jobs as every other change: lint, tests, a 2,000-seed fuzz run, and browser E2E.
-  (M68, M71)
+- **All CI runs on GitHub-hosted runners**. Pull requests from forks get the same five
+  jobs as every other change: lint, tests, a 2,000-seed fuzz run, browser E2E, and the
+  install steps. (M68, M71, M75)
+- **CI runs the code in the documentation** (`npm run test:install`). It takes the
+  commands and the code from the quickstart and the CLI page, in Japanese and English,
+  installs into fresh apps, and checks them in a real browser. (M75)
 - The LLVM-obfuscated VM is checked weekly and on demand. (M71)
 - **Release artifacts workflow**. On a `v*` tag or by hand, it packs the three
   packages, checks that the VM wasm is included, and stores the tarballs. It does not
@@ -249,6 +279,25 @@ These changes need action if you used `main` before the first tag.
 - The `rotateSeed` ledger no longer contains `keyB`. If you used it with your own key,
   delete old `ts2vault-build-manifest.json` files, and change the key if one was
   committed or deployed. (M72)
+- Default builds are obfuscated more densely, and a module has 1.5 to 2.4 times the bytes
+  it had. A tick of a program without loops executes 1.7 to 2.5 times the instructions;
+  programs that spend their time in loops change little. For a lighter module, set
+  `weaveRate: 1 / 64` and `fuseRate: 1 / 8`. The same seeds no longer give the same bytes
+  as before. (M76)
+- `x >>> 0`, `x >>>= 0`, and `>>>` by any other constant multiple of 32 are errors. (M78)
+- A trap in a production build has no `.ts2` line and column. Set `srcMap: true` if you
+  need them. (M74)
+- CLI artifacts and the output of `serializeArtifact()` no longer contain source
+  positions, `build`, `report` or `plaintextSize`. Use `--src-map` and `--diagnostics`
+  (`srcMap` and `diagnostics` in the API) if you need them. (M74–M75)
+- On the dev server, `logic.wasm()` returns the bytes of the VM instead of a URL.
+  `loadVm()` takes both. (M77)
+- On Canvas 2D, every tick now starts from an empty canvas, as WebGL and WebGPU always
+  did. If your code relied on the picture of the tick before, draw it again. (M77)
+- `@ts2vault/compiler/tsconfig.ts2.json` no longer sets `include`. Extend it from a
+  tsconfig in the logic folder, not from the app's own. (M75)
+- The `pricing-rules` recipe could be 1 or 2 cents off in the total. If you copied it,
+  replace it with the new version. (M75)
 - `hash("...")`, `hashString`, and `hashBytes` give different values for non-ASCII text.
   Recompute stored values. (M73)
 - Unsupported syntax that used to be ignored, and two top-level declarations with the
