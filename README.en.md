@@ -4,11 +4,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 🎮 **[Try it in your browser (playground)](https://daiki-moritake.github.io/ts2vault/)** —
-write `.ts2`, compile and run it live, and inspect the obfuscated bytecode
-(published once GitHub Pages is enabled; locally, `npm run playground`).
+no install. Write `.ts2`, compile and run it live, and inspect the obfuscated
+bytecode (Japanese / English toggle; locally, `npm run playground`).
 
-A toolchain that seals client-side logic inside an **obfuscated custom-bytecode
-VM (WebAssembly)**, making it hard to reverse-engineer and hard to tamper with.
+**A TypeScript toolchain that seals client-side logic inside an obfuscated
+custom bytecode + a homegrown wasm VM — and measures & proves how strong that
+protection is.**
 
 Write the logic you want to protect in a subset of TypeScript (`.ts2`). At build
 time it compiles to a custom bytecode that is encrypted, polymorphized, and
@@ -36,6 +37,11 @@ and a meaningless array of numbers in linear memory.
 ---
 
 ## 🔬 The measurement trilogy — obfuscation measured & proven, not asserted
+
+Every obfuscator makes code harder to read. But **how do you know it didn't
+quietly break your logic? And how do you know it's actually hard to strip?**
+ts2vault is the only tool that **measures and proves both**, and fails CI if
+either degrades.
 
 Most obfuscation tools only **argue "strong" in prose**. ts2vault doesn't: it
 **measures, proves, and CI-regresses its own obfuscation using its own
@@ -214,22 +220,31 @@ docs/                   documentation
 
 ## Status
 
-Production-grade (M1–M55 implemented: VM, layered obfuscation, tamper detection,
-key rotation, the `.ts2` language, CI with differential fuzzing, distribution,
-type definitions, DX — M36 resolves a runtime trap to its `.ts2` line/col, M37
-shows a source frame in dev, M38 makes per-tick steps measurable and optimizes
-hot-loop obfuscation cost, M39 adds public-release key hardening, M40 fixed-point
-arithmetic, M41 an in-browser playground, M42 `const` array literals + porting
-diagnostics, M43 the plaintext-free `hash()` reduction + a per-build keyed
-finalizer (M43-B), M44 Loki-style MBA hardening + number-theoretic opaque
-predicates (M44-B) and its deep-dive (M44-C…H, up to a full-i32 SMT/Z3 proof),
-M45 handler semantic merging `FUSE` (an opaque-keyed superoperator, bytecode v8),
-M46 i32 / fixed-point helpers, M47 integer square root `isqrt` (bytecode v9),
-M48–M50 playground polish (shareable links, static GitHub Pages deploy), and the
-**measurement trilogy** (M53 de-obfuscation cost metric, M54 protection report,
-M55 equivalence certificate) that turns obfuscation from asserted to measured &
-proven). The bytecode is currently at **v9**. See
+**Stable and tested, but pre-1.0 (not yet on npm).** 200+ compiler + 55+ Rust VM
+tests pass, and CI differential-fuzzes the reference implementation against the
+VM on every run. The bytecode is currently at **v9**. It is usable in production,
+but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
+
+<details>
+<summary>Implemented milestones (M1–M55)</summary>
+
+VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
+CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a
+runtime trap to its `.ts2` line/col, M37 shows a source frame in dev, M38 makes
+per-tick steps measurable and optimizes hot-loop obfuscation cost, M39 adds
+public-release key hardening, M40 fixed-point arithmetic, M41 an in-browser
+playground, M42 `const` array literals + porting diagnostics, M43 the
+plaintext-free `hash()` reduction + a per-build keyed finalizer (M43-B), M44
+Loki-style MBA hardening + number-theoretic opaque predicates (M44-B) and its
+deep-dive (M44-C…H, up to a full-i32 SMT/Z3 proof), M45 handler semantic merging
+`FUSE` (an opaque-keyed superoperator, bytecode v8), M46 i32 / fixed-point
+helpers, M47 integer square root `isqrt` (bytecode v9), M48–M50 playground polish
+(shareable links, static GitHub Pages deploy), and the **measurement trilogy**
+(M53 de-obfuscation cost metric, M54 protection report, M55 equivalence
+certificate) that turns obfuscation from asserted to measured & proven.
+
+</details>
 
 > Obfuscation raises the cost of static analysis; it does not make it impossible
 > (dynamic tracing is still possible). Threat model: [docs/security.en.md](docs/security.en.md).
