@@ -1,8 +1,10 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/daiki-moritake/ts2vault/security/advisories/new
-    about: Report a vulnerability privately (do not open a public issue). See SECURITY.md.
+    # The policy, not the report form: the form does not exist while private reporting is
+    # switched off, and the policy says what to do then.
+    url: https://github.com/daiki-moritake/ts2vault/security/policy
+    about: How to report a vulnerability privately. Never describe one in a public issue.
   - name: Threat model & what is / isn't defended
     url: https://github.com/daiki-moritake/ts2vault/blob/main/docs/security.md
     about: Obfuscation raises cost, it does not make analysis impossible. Read this before reporting a "break".

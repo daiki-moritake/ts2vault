@@ -185,3 +185,18 @@ test("the fuzz job's seed windows never overlap between runs", (t) => {
   }
   assert.ok(startOf(1_000_000) > 0, "a very large run number wraps instead of overflowing");
 });
+
+// GitHub's private report form exists only while the repository setting is on. Somebody
+// with a real finding must not end up with no way to report it, or with a public one.
+test("a vulnerability can be reported whether or not private reporting is switched on", () => {
+  const { text: chooser } = read("ISSUE_TEMPLATE/config.yml");
+  assert.doesNotMatch(chooser, /security\/advisories\/new/, "this form may not exist");
+  assert.match(chooser, /\/security\/policy$/m);
+
+  const policy = readFileSync(join(GITHUB, "../SECURITY.md"), "utf8");
+  const [, fallback] = policy.match(/issues\/new\?template=([\w.-]+)/);
+  const { text: request } = read(`ISSUE_TEMPLATE/${fallback}`);
+  assert.match(request, /THIS ISSUE IS PUBLIC\. Do not describe the vulnerability/);
+  // No headings to fill in: the bug form's "Reproduction" would invite the details.
+  assert.doesNotMatch(request.replace(/^---.*?^---/ms, ""), /^#/m);
+});
