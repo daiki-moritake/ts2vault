@@ -1066,7 +1066,7 @@ class Builder {
     const same = amount === 0 ? "" : ` is the same as \`${sign} 0\`: it`;
     throw this.err(
       op,
-      `\`${sign} ${amount}\`${same} makes a number unsigned in TypeScript but changes nothing here, because an i32 is always signed. Where only the bits matter (^ & | << >>> + - * ==), leave it out. For a number that must not be negative, such as a random number or an index, clear the sign bit: (x & 0x7fffffff) % n. To compare as unsigned, or to get the same remainder as TypeScript, see "Unsigned numbers" in docs/language.en.md`,
+      `\`${sign} ${amount}\`${same} makes a number unsigned in TypeScript but changes nothing here, because an i32 is always signed. Where only the bits matter (^ & | << >>> + -, and * in place of Math.imul), leave it out. For a number that must not be negative, such as a random number or an index, clear the sign bit: (x & 0x7fffffff) % n. To compare as unsigned, or to get the same numbers as TypeScript, whose plain * rounds a large product, see "Unsigned numbers" in docs/language.en.md`,
     );
   }
 

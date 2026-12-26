@@ -363,7 +363,8 @@ switch (state) {
 
 ## Expressions
 
-- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`).
+- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`). Results wrap around at
+  32 bits, so `*` is TypeScript's `Math.imul`, not its `*` ([below](#unsigned-numbers)).
 - **Exponentiation `**` (constant expression only)**: only when **both operands are constant**,
   like `2 ** 10`, it folds at compile time into 32-bit wrapping integer power (no VM instruction
   added). **Runtime `**` is unsupported** (`x ** 2` is a compile error → use repeated multiplication
@@ -445,12 +446,18 @@ switch (state) {
 
 TypeScript code writes `x >>> 0` to read a number as unsigned. An `i32` is always signed, so it would
 change nothing here: with `x = -5`, `(x >>> 0) % 7` is 6 in TypeScript and would be -5. That is why
-`x >>> 0` and `x >>>= 0` are build errors, and so is `>>>` by any other constant multiple of 32, which
-does the same. (The compiler does not see an amount that becomes 0 at run time: `x >>> n` then keeps the
-sign.) What to write instead depends on what the number is for:
+`x >>> 0` and `x >>>= 0` are build errors, and so is `>>>` by any other multiple of 32 written as a
+literal, a top-level `const`, an enum member, an element of a const array or an expression of these. The
+compiler does not look into variables: `x >>> n` with `n = 0` compiles and keeps the sign, even where
+`n` is a `const` declared inside a function. What to write instead depends on what the number is for:
 
-- **Only its bits matter**, as in most hash functions: leave `>>> 0` out. `^ & | ~ << >> >>>`,
-  `+ - *` and `==` give the same 32 bits either way. (`Math.imul(a, b)` is plain `a * b` here.)
+- **Only its bits matter**, as in most hash functions: leave `>>> 0` out. `^ & | ~ << >> >>>`, `+ -`
+  and `Math.imul` (written `*` here) give the same 32 bits either way. So does `==`, provided that in
+  TypeScript both sides are unsigned or both are signed.
+
+  **A plain `*` in TypeScript is different**: it rounds a product beyond 2^53 and loses the low bits,
+  which `*` here keeps. `h * 31` gives the same bits, but `(h * 16777619) >>> 0` and
+  `(s * 1103515245 + 12345) >>> 0` do not. If the two must agree, use `Math.imul` in TypeScript.
 - **It must not be negative**, as with a random number or an index: clear the sign bit.
   `(x & 0x7fffffff) % n` is always from 0 to `n - 1`. For a negative `x` it can differ from what
   `(x >>> 0) % n` gives in TypeScript.

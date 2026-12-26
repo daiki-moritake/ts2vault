@@ -59,6 +59,88 @@ test("unsigned shift: the shifts that mean the same as in TypeScript stay", () =
     }
 });
 
+test("unsigned shift: an amount the compiler does not look into keeps the sign, as the guide says", () => {
+  // The forms it does look into are refused: unsupported.test.js.
+  const src = `let x: i32; let n: i32; let y: i32[4];
+    function shift(k: i32): i32 { return x >>> k; }
+    export function tick(): void {
+      const zero: i32 = 0; let l: i32 = 32;
+      y[0] = x >>> zero; y[1] = x >>> l; y[2] = x >>> n; y[3] = shift(0);
+    }`;
+  for (const { trap, state } of runTick(src, { x: -5, n: 0 })) {
+    assert.deepEqual([trap, ...[0, 1, 2, 3].map((i) => state[`y[${i}]`])], ["ok", -5, -5, -5, -5]);
+  }
+});
+
+// A few of the pairs of numbers for which `ts2` over x and y does not give the 32 bits of
+// `typescript`, with either code generator.
+const differences = (typescript, ts2) => {
+  const wanted = new Function("x", "y", `return Number(${typescript}) | 0;`);
+  const src = `let x: i32; let y: i32; let r: i32; export function tick(): void { r = ${ts2}; }`;
+  return CODEGENS.flatMap((gen) => {
+    const m = load(compile(src, gen));
+    return NUMBERS.flatMap((x, i) =>
+      [x, NUMBERS[(i * 7 + 3) % NUMBERS.length]].filter((y) => {
+        m.set("x", x);
+        m.set("y", y);
+        assert.equal(m.tick(), "ok");
+        return m.get("r") !== wanted(x, y);
+      }),
+    ).slice(0, 3);
+  });
+};
+const codeIn = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+// The guide's advice for a number of which only the bits matter.
+const bitsAdvice = (path) =>
+  page(path).match(/^- \*\*(?:Only its bits matter|ビットだけを使う)\*\*[^]*?(?=^- )/m)[0];
+
+test("unsigned shift: every operator said to need no `>>> 0` gives TypeScript's bits without it", () => {
+  const [, inMessage] = messageOf(shifting("x = x >>> 0;")).match(/matter \((.*?)\), leave it out/);
+  const named = [
+    ["the message", inMessage.replace("* in place of Math.imul", "Math.imul").split(/[\s,]+|and /)],
+    ...GUIDES.map((path) => {
+      const [, list] = bitsAdvice(path).match(/`>>> 0`([^(（]*)/);
+      return [path, codeIn(list).flatMap((code) => code.split(" "))];
+    }),
+  ];
+  for (const [where, words] of named) {
+    const operators = words.filter(Boolean);
+    assert.ok(operators.length >= 7, `${where}: ${operators}`);
+    for (const op of operators) {
+      const [typescript, ts2] =
+        op === "Math.imul"
+          ? ["Math.imul(x >>> 0, y >>> 0)", "x * y"]
+          : op === "~"
+            ? ["~(x >>> 0)", "~x"]
+            : [`(x >>> 0) ${op} (y >>> 0)`, `x ${op} y`];
+      assert.deepEqual(differences(typescript, ts2), [], `${where}: ${op}`);
+      // Left out on one side only, as in `h ^ (x >>> 0)`.
+      if (op !== "~" && op !== "Math.imul")
+        assert.deepEqual(differences(`x ${op} (y >>> 0)`, ts2), [], `${where}: ${op}, one side`);
+    }
+  }
+});
+
+test("unsigned shift: `==` and a plain `*` differ from TypeScript where the guide says", () => {
+  assert.deepEqual(differences("(x >>> 0) == (y >>> 0)", "x == y"), []);
+  assert.deepEqual(differences("x == y", "x == y"), []);
+  assert.notDeepEqual(differences("(x >>> 0) == y", "x == y"), []);
+  for (const path of GUIDES) {
+    const products = codeIn(bitsAdvice(path)).filter((code) => /\* \d/.test(code));
+    assert.equal(products.length, 3, path);
+    for (const code of products) {
+      const typescript = code.replace(/\b[hs]\b/, "(x >>> 0)");
+      const ts2 = code.replace(/\b[hs]\b/, "x").replace(/^\((.*)\) >>> 0$/, "$1");
+      const factor = Number(code.match(/\* (\d+)/)[1]);
+      // 32 bits times a factor of up to 21 bits stays within 2^53.
+      const wrong = differences(typescript, ts2);
+      assert.equal(wrong.length === 0, factor <= 2 ** 21, `${path}: ${code}`);
+      const exact = typescript.replace(/\(x >>> 0\) \* (\d+)/, "Math.imul(x >>> 0, $1)");
+      assert.deepEqual(differences(exact, ts2), [], `${path}: ${exact}`);
+    }
+  }
+});
+
 test("unsigned shift: `& 0x7fffffff` keeps a remainder in range, as the message says", () => {
   const [advice] = messageOf(shifting("x = x >>> 0;")).match(/\(x & 0x7fffffff\) % n/);
   const src = `let x: i32; let n: i32; let y: i32; export function tick(): void { y = ${advice}; }`;
