@@ -27,6 +27,9 @@ node examples/recipes/license-check/verify.mjs
 node examples/recipes/quiz-grading/verify.mjs
 node examples/recipes/rate-limit/verify.mjs
 node examples/recipes/fixed-point/verify.mjs
+node examples/recipes/secret-code/verify.mjs
+node examples/recipes/pricing-rules/verify.mjs
+node examples/recipes/ab-bucketing/verify.mjs
 ```
 
 各スクリプトは成功時に `OK` の 1 行を出力します（`assert` で検証）。
@@ -50,6 +53,9 @@ node examples/recipes/quiz-grading/certify.mjs
 | [quiz-grading](quiz-grading/) | 正解データと採点アルゴリズム（ストリーク・速度ボーナス） | ステートレス |
 | [rate-limit](rate-limit/) | トークンバケットの容量・補充レート・不正検知のしきい値 | **ステートフル** |
 | [fixed-point](fixed-point/) | 小数が要る計算（複利・イージング・比率）の固定小数点テクニック | ステートレス |
+| [secret-code](secret-code/) | 合言葉そのもの（平文を残さずハッシュ還元で一致判定） | ステートレス |
+| [pricing-rules](pricing-rules/) | 割引ティア・クーポン表・税率（整数セントの価格計算） | ステートレス |
+| [ab-bucketing](ab-bucketing/) | ハッシュ・ソルト・ロールアウト率（決定論的な A/B 振り分け） | ステートレス |
 
 ---
 
@@ -137,6 +143,49 @@ if (len === 11) {
 > **ただし難読化であって暗号ではありません**: クライアントでハッシュ関数が見えるので、低エントロピーの
 > 合言葉は総当たりで破れます。真の鍵判定はサーバーで。設計の全文は
 > [../../docs/design/hash-reduction.md](../../docs/design/hash-reduction.md)。
+
+### 6. pricing-rules — 割引・税の価格計算エンジン（整数セント）
+
+カート（小計セント・点数・クーポンコード）を VM に渡すと、**割引・税・最終合計**を
+返します。割引ティアのしきい値・クーポン表・税率はクライアントに平文で出ません。
+買い手が「あと $X で次のティア」を読み取ったり、バンドルからクーポンを拾ったりでき
+なくなります。
+
+```ts2
+// 金額は一貫して整数セント。割合は Q16 固定小数点で、mulfp が中間積を 64bit で保持。
+function pctOf(cents: i32, rateQ: i32): i32 { return mulfp(cents, rateQ, FP); }
+```
+
+> **金額は浮動小数で持たない**のが鉄則です（サブセットは i32 のみ）。割合は固定小数点
+> （[fixed-point](fixed-point/) と同じ Q 形式）にして `mulfp` で掛けることで、`セント × 率`
+> の中間積が i32 を溢れず、**セント単位で正確**です。クーポンとティアの割引はスタックし、
+> 上限（例: 合計 50% まで）でクランプします。`verify.mjs` は BigInt の参照実装と突き合わせて
+> 全ケースがセント一致することを証明します。
+>
+> ⚠️ これは**多層防御**であって課金の正ではありません。実際に請求する価格はサーバーで
+> 計算し、これは表示価格を正直に保ち、ルールを秘匿するために使ってください。
+
+### 7. ab-bucketing — 決定論的な A/B（フィーチャーフラグ）振り分け
+
+安定したユーザー ID と実験 ID を渡すと、**安定したバケット 0..99 とバリアント**を返します。
+ハッシュ・ソルト・ロールアウト率はクライアントに出ません。利用者が「あと 3% で有料機能
+コホート」を読み取ったり、自分を特定バリアントに強制したりできず、同じユーザーは毎回
+同じバケットに入ります（リロードでちらつかず、判定にサーバー往復も不要）。
+
+```ts2
+// 組み込み hash() は文字列リテラル／名前付き配列専用なので、スカラ id は自前で撹拌する。
+// （license-check と同じ MurmurHash 風の 1 ステップ。純 i32・決定論的）
+const h: i32 = mix(userId, SALT ^ experiment);
+const bucket: i32 = (h & 0x7fffffff) % 100;   // 符号ビットを落としてから剰余
+```
+
+> `%` は i32 が負だと負を返すので、先に符号ビットを落として 0..99 に正規化します。実験 ID で
+> ソルトするので、同じユーザーでも実験ごとに独立に振り分きます。`verify.mjs` は VM のバケットを
+> i32 参照実装と突き合わせ（負値・INT_MIN/MAX 含む）、決定論性・境界・おおむね均等な分布
+> （設定した 60% 付近に着地）まで検証します。
+>
+> ⚠️ これは**多層防御**であってエンタイトルメントの正ではありません。実際に効くもの（課金・
+> アクセス）はサーバーで判定してください。
 
 ## このレシピ群の位置づけ
 
