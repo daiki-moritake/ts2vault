@@ -232,7 +232,7 @@ docs/                   documentation
 
 ## Status
 
-**Stable and tested, but pre-1.0 (not yet on npm).** 200+ compiler + 55+ Rust VM
+**Stable and tested, but pre-1.0 (not yet on npm).** 300+ compiler + 60+ Rust VM
 tests pass, and CI differential-fuzzes the reference implementation against the
 VM on every run. The bytecode is currently at **v9**. It is usable in production,
 but the public API may change before 1.0. See
