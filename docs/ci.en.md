@@ -14,7 +14,7 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
 
 | Workflow | Runner | Trigger | Runs |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e / install (follows the quickstart and the CLI page) |
+| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e (the packages in Chromium, Firefox and WebKit) / install (follows the quickstart and the CLI page) |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes, then runs the runtime suite and the search for decrypted code in memory on it |
 | **`pages.yml`** | ubuntu | push to main, on demand | publishes the playground |
 | **`release-artifacts.yml`** | ubuntu | `v*` tags, on demand | packs the npm tarballs; does not publish |
@@ -85,8 +85,10 @@ commit both.
 - **Rust (stable)** with the **`wasm32-unknown-unknown`** target (+ `clippy` / `rustfmt`).
   With `rustup` the target/components install automatically, as listed in
   `rust-toolchain.toml`.
-- For browser e2e and `npm run test:install`, **Playwright's Chromium** (`npx playwright install chromium`). On
-  Linux, add `--with-deps` to install the system libraries it needs (uses sudo).
+- For the demos' e2e and `npm run test:install`, **Playwright's Chromium**
+  (`npx playwright install chromium`). The packages' e2e (`npm run test:e2e:packages`)
+  also uses **Firefox and WebKit** (`npx playwright install chromium firefox webkit`). On
+  Linux, add `--with-deps` to install the system libraries they need (uses sudo).
 
 ### The built VM wasm artifact
 
@@ -140,7 +142,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 
 # Browser e2e (the CI browser job; needs Playwright)
 npm run test:e2e:all      # React + Vue + Svelte demos + the playground + the packages
-npm run test:e2e:packages # the packages only: loading, workers, pixels (packages/*/e2e)
+npm run test:e2e:packages # the packages only: loading, workers, pixels (packages/*/e2e), 3 browsers
+npm run test:e2e:packages -- --project=chromium   # one browser only (or firefox, webkit)
 
 # Following the quickstart and the CLI page (the CI install job; needs Playwright and a network)
 npm run test:install                      # all steps in both languages; about 2 min on an 8-core Mac
@@ -196,8 +199,10 @@ run keeps its run number, so it covers the same seeds again.
 - **`npm run certify` fails with ENOENT** → VM wasm not built. Run `npm run build:vm` first.
 - **`npm ci` fails with "Missing: ... from lock file"** → the lockfile is out of date.
   Run `npm install` and commit the result.
-- **Browser e2e fails with "no browser"** → `npx playwright install chromium`. If it
-  reports missing shared libraries (Linux), add `--with-deps`.
+- **Browser e2e fails with "no browser"** → `npx playwright install chromium firefox
+  webkit`. If it reports missing shared libraries (Linux), add `--with-deps`.
+- **Only Firefox on Linux fails, with `webgl2 unavailable`** → Firefox has no WebGL
+  without a display. Run it as CI does: `xvfb-run --auto-servernum npm run test:e2e:packages`.
 - **Tests break with a custom `TS2VAULT_KEY_B`** → leave it unset in CI/tests (§3).
 - **Lint fails** → auto-fix with `npm run format` (JS) / `cargo fmt` (Rust), then
   re-run `npm run lint`.

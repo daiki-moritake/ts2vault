@@ -47,7 +47,7 @@ async function mount(page, backend) {
           },
           {
             attached: (name) => (test.events.push(`attached ${name}`), ready()),
-            change: (view) => (test.view = view),
+            change: (view) => ((test.view = view), test.changed?.()),
             error: (e) => test.events.push(`error ${e.message}`),
           },
         );
@@ -59,26 +59,37 @@ async function mount(page, backend) {
 }
 
 const LOSE = {
-  // Chromium offers no way to lose a 2d context. This leaves it as a loss does: empty,
+  // Browsers offer no way to lose a 2d context. This leaves it as a loss does: empty,
   // and without the state it had.
   "2d": () => window.test.canvas.getContext("2d").reset(),
-  webgl: () => {
-    const gl = window.test.canvas.getContext("webgl2");
-    window.test.loss = gl.getExtension("WEBGL_lose_context");
+  webgl: async () => {
+    const { canvas } = window.test;
+    const lost = new Promise((done) =>
+      canvas.addEventListener("webglcontextlost", done, { once: true }),
+    );
+    window.test.loss = canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
     window.test.loss.loseContext();
+    await lost;
   },
   webgpu: () => window.test.devices.at(-1).destroy(),
 };
 /** What the browser does by itself some time later. A WebGPU device never returns. */
 const GIVE_BACK = {
   "2d": () => window.test.canvas.dispatchEvent(new Event("contextrestored")),
-  webgl: () => window.test.loss.restoreContext(),
+  webgl: async () => {
+    const rebuilt = new Promise((done) => (window.test.changed = done));
+    window.test.loss.restoreContext();
+    await rebuilt;
+  },
 };
 
 test.use({ deviceScaleFactor: 2 }); // the 2d context has a transform to lose
 
 for (const backend of ["2d", "webgl", "webgpu"]) {
-  test(`${backend}: the picture returns after the context was lost`, async ({ page }) => {
+  test(`${backend}: the picture returns after the context was lost`, async ({
+    page,
+    browserName,
+  }) => {
     if (backend === "webgpu")
       skipUnless(!(await skipWithoutGpu(page)), "a software adapter may not show a canvas");
     await mount(page, backend);
@@ -98,7 +109,9 @@ for (const backend of ["2d", "webgl", "webgpu"]) {
     for (let i = 0; i < 2; i++) {
       await page.evaluate(LOSE[backend]);
       if (GIVE_BACK[backend]) {
-        await expect.poll(look, "the picture is gone").not.toBe(picture);
+        // WebKit goes on showing the last picture of a WebGL context it took away.
+        if (backend !== "webgl" || browserName !== "webkit")
+          await expect.poll(look, "the picture is gone").not.toBe(picture);
         await page.evaluate(GIVE_BACK[backend]);
       }
       await expect.poll(look).toBe(picture);

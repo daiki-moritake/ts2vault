@@ -13,7 +13,7 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
 
 | ワークフロー | ランナー | トリガ | 回すもの |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e / install（クイックスタートと CLI の手順の実行） |
+| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e（パッケージは Chromium・Firefox・WebKit）/ install（クイックスタートと CLI の手順の実行） |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルド、ランタイムスイート、復号済みコードがメモリに残らないかのテスト |
 | **`pages.yml`** | ubuntu | main への push、手動 | プレイグラウンドの公開 |
 | **`release-artifacts.yml`** | ubuntu | `v*` タグ、手動 | npm パッケージ（tarball）の作成。publish はしない |
@@ -78,7 +78,9 @@ ts2vault 自体の依存は、CI では `npm ci` だけで入れます。`packag
 - **Node.js ≥ 20**（ワークスペースは ESM + 組み込みテストランナー `node --test`）。
 - **Rust（stable）** と **`wasm32-unknown-unknown`** ターゲット（＋ `clippy` / `rustfmt`）。
   `rustup` があれば、`rust-toolchain.toml` に従ってターゲット/コンポーネントは自動導入。
-- ブラウザ e2e と `npm run test:install` を回すなら **Playwright の Chromium**（`npx playwright install chromium`）。
+- デモの e2e と `npm run test:install` を回すなら **Playwright の Chromium**（`npx playwright install chromium`）。
+  パッケージの e2e（`npm run test:e2e:packages`）には **Firefox と WebKit** も使います
+  （`npx playwright install chromium firefox webkit`）。
   Linux では `--with-deps` を付けると、必要なシステムライブラリも入ります（要 sudo）。
 
 ### VM wasm のビルド成果物
@@ -129,7 +131,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
 npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド + パッケージ
-npm run test:e2e:packages # パッケージだけ: 読み込み・Worker・ピクセル（packages/*/e2e）
+npm run test:e2e:packages # パッケージだけ: 読み込み・Worker・ピクセル（packages/*/e2e）。3 ブラウザ
+npm run test:e2e:packages -- --project=chromium   # 1 つのブラウザだけ（firefox / webkit も可）
 
 # クイックスタートと CLI の手順の実行（CI の install ジョブ相当。Playwright とネットワークが必要）
 npm run test:install                      # 日本語・英語の全手順。8 コアの Mac で約 2 分
@@ -184,8 +187,10 @@ re-run した場合も run 番号は変わらないので、同じシードが�
 - **`npm run certify` が ENOENT で落ちる** → VM wasm 未ビルド。`npm run build:vm` を先に。
 - **`npm ci` が "Missing: ... from lock file" で落ちる** → lockfile が古い。`npm install` で
   更新してコミットする。
-- **ブラウザ e2e が「ブラウザがない」で落ちる** → `npx playwright install chromium`。
+- **ブラウザ e2e が「ブラウザがない」で落ちる** → `npx playwright install chromium firefox webkit`。
   共有ライブラリが足りないと言われたら（Linux）、`--with-deps` を付ける。
+- **Linux の Firefox だけが `webgl2 unavailable` で落ちる** → 画面のない環境では、Firefox は WebGL を
+  使えません。CI と同じように `xvfb-run --auto-servernum npm run test:e2e:packages` で実行する。
 - **カスタム `TS2VAULT_KEY_B` でテストが壊れる** → CI/テストでは未設定に（§3）。
 - **lint が通らない** → `npm run format`（JS 整形）/ `cargo fmt`（Rust）で自動修正してから
   `npm run lint` を再実行。
