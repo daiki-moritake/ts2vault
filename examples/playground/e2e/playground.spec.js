@@ -199,3 +199,67 @@ test("the Protection pane shows the obfuscation report with the honest-limit cav
   // It must NOT invent a de-obfuscation cost in time or money.
   await expect(pane).not.toContainText(/\$|hours to (crack|break)|unbreakable/i);
 });
+
+test("the language toggle switches the UI to Japanese and back, and persists", async ({ page }) => {
+  await page.goto("/");
+  // Default (en-US locale) boots English: the Run button says "Compile & Run".
+  await expect(page.getByRole("button", { name: /Compile & Run/ })).toBeVisible();
+  // The toggle offers the OTHER language — "日本語" while in English.
+  const toggle = page.locator("#lang-toggle");
+  await expect(toggle).toHaveText("日本語");
+
+  await toggle.click();
+  // Now in Japanese: the toggle offers "English", and the Run button is localized.
+  await expect(toggle).toHaveText("English");
+  await expect(page.locator("#run")).toHaveText(/コンパイル＆実行/);
+  // Tabs localized too.
+  await expect(page.locator('.tab[data-tab="protection"]')).toHaveText("保護");
+  // The ready status localized.
+  await expect(page.locator("#status")).toContainText(/準備完了/);
+
+  // The choice persists across a reload (localStorage), without any ?lang=.
+  await page.reload();
+  await expect(page.locator("#lang-toggle")).toHaveText("English");
+  await expect(page.locator("#run")).toHaveText(/コンパイル＆実行/);
+
+  // Toggle back to English; it persists again.
+  await page.locator("#lang-toggle").click();
+  await expect(page.locator("#run")).toHaveText(/Compile & Run/);
+  await page.reload();
+  await expect(page.locator("#run")).toHaveText(/Compile & Run/);
+});
+
+test("?lang=ja boots the UI in Japanese and still compiles + runs", async ({ page }) => {
+  await page.goto("/?lang=ja");
+  await expect(page.locator("#run")).toHaveText(/コンパイル＆実行/);
+  // The example chips are localized (Calculator -> 計算機).
+  await expect(page.getByRole("button", { name: "計算機" })).toBeVisible();
+
+  // It still works: compile the default example and read a computed slot.
+  await page.locator("#run").click();
+  await expect(page.locator("#status")).toContainText(/コンパイル完了/);
+  const s = await page.evaluate(() => window.__ts2vaultPlayground.getState());
+  expect(s.slots.sum).toBe(13); // a=6,b=7 -> 13, identical regardless of UI language
+  // Switching language must NOT change the compiled result or lose the panes.
+  await page.getByRole("button", { name: "保護" }).click();
+  await expect(page.locator("#tab-protection")).toContainText(/MBA 置換/);
+  // The honest-limit caveat is present in Japanese — the feature stays honest in
+  // every language. Assert the FULL phrase (including the 命令単位の / per-instruction
+  // scope) so a future edit cannot silently broaden the claim, matching the
+  // granularity of the English test.
+  const prot = page.locator("#tab-protection");
+  await expect(prot).toContainText(/正直な限界/);
+  await expect(prot).toContainText(/命令単位の動的トレースは防げません/);
+  // The honesty negative-guard must have TEETH in Japanese too: forbid English
+  // over-claim tokens AND their Japanese absolute/guarantee equivalents, which
+  // never legitimately appear in the honest report. (A time/money "analysis
+  // cost" is NOT token-guarded here: the report deliberately contains 「解析コスト」
+  // inside its disclaimer "決して主張しません", so a bare-token regex cannot tell an
+  // assertion from the disclaimer. The positive assertion above — that the
+  // disclaimer phrase is present — is what guards the cost claim.)
+  await expect(prot).not.toContainText(
+    /\$|unbreakable|絶対|保証|解読不可能|突破不可能|破られない/i,
+  );
+  // And the disclaimer itself must be present and intact (not just absent of bad words).
+  await expect(prot).toContainText(/「解析コスト」は決して主張しません/);
+});

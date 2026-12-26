@@ -2,11 +2,15 @@
 // TypeScript subset: i32 only, no floats/strings/objects, fixed-size arrays).
 // `screen` (when present) sizes the canvas for draw-based programs; `initial`
 // seeds state slots before the first tick.
+//
+// `nameKey`/`blurbKey` index the i18n dictionary (examples.js carries no UI
+// copy itself) so the example chips and tooltips localize with the rest of the
+// UI. The `.ts2` source stays English — it is the language's own syntax.
 
 export const EXAMPLES = [
   {
-    name: "Calculator",
-    blurb: "Pure function of its inputs — no draw, watch the State tab.",
+    nameKey: "exCalculatorName",
+    blurbKey: "exCalculatorBlurb",
     initial: { a: 6, b: 7, divisor: 3 },
     source: `// A pure calculation. The host sets a, b, divisor; the VM computes the
 // outputs. None of the logic is visible in the shipped bytecode.
@@ -29,8 +33,8 @@ export function tick(): void {
 `,
   },
   {
-    name: "Counter",
-    blurb: "State persists across ticks — press Loop and watch it climb.",
+    nameKey: "exCounterName",
+    blurbKey: "exCounterBlurb",
     initial: {},
     source: `// State carries across ticks: one VaultModule instance is one session.
 // Press "Loop" and watch the counter and a Fibonacci pair advance.
@@ -52,8 +56,8 @@ export function tick(): void {
 `,
   },
   {
-    name: "Bouncing box",
-    blurb: "A draw() program: logic + rendering inside the VM, one canvas out.",
+    nameKey: "exBouncingName",
+    blurbKey: "exBouncingBlurb",
     screen: { w: 240, h: 160 },
     initial: {},
     source: `// A box bouncing in a 240x160 field. All motion and collision run in the
@@ -92,8 +96,8 @@ export function tick(): void {
 `,
   },
   {
-    name: "Clamp & bits",
-    blurb: "Built-ins (clamp, min/max, abs) and bitwise ops in one tick.",
+    nameKey: "exClampName",
+    blurbKey: "exClampBlurb",
     initial: { input: 130, lo: 0, hi: 100 },
     source: `// Built-in pure helpers and bit operations. All lower to existing VM ops
 // with no call frame; constants fold at compile time.
@@ -115,8 +119,8 @@ export function tick(): void {
 `,
   },
   {
-    name: "Fixed-point helpers",
-    blurb: "Q-format helpers: tofp/fromfp (convert), lerp (interpolate), avg (overflow-safe).",
+    nameKey: "exFixedName",
+    blurbKey: "exFixedBlurb",
     initial: { intIn: 37, aEnd: 10, bEnd: 20, t: 64 },
     source: `// Fixed-point & integer helpers (no new VM op — they lower to existing
 // shifts/mul). Q8 means 8 fractional bits, so 1.0 == 256.
@@ -143,8 +147,8 @@ export function tick(): void {
 `,
   },
   {
-    name: "Integer sqrt",
-    blurb: "isqrt(x): a dedicated VM opcode (floor(sqrt(x)), negatives clamp to 0).",
+    nameKey: "exIsqrtName",
+    blurbKey: "exIsqrtBlurb",
     initial: { n: 1000, perfect: 4096, neg: -5 },
     source: `// isqrt(x) = floor(sqrt(x)) for x >= 0, and 0 for x < 0. It is a dedicated
 // VM opcode (ISQRT) because the bit-by-bit method can't be an expression

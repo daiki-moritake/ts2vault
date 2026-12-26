@@ -13,6 +13,10 @@ import { loadVm, VaultModule } from "@ts2vault/runtime";
 import { setupCanvas, renderDrawBuffer } from "@ts2vault/runtime/canvas";
 import { EXAMPLES } from "./examples.js";
 import { shareUrl, decodeShare, tokenFromLocation } from "./share.js";
+import { initLang, getLang, setLang, t } from "./i18n.js";
+
+// Resolve the UI language before building the DOM (?lang= > saved > browser > en).
+initLang();
 
 // Base-relative so a sub-path deploy (GitHub Pages serves at /<repo>/) resolves
 // the VM wasm correctly. BASE_URL is "/" in dev and "/<repo>/" in a Pages build;
@@ -43,22 +47,24 @@ const $app = document.getElementById("app");
 $app.innerHTML = `
   <header>
     <div class="brand">
-      <strong>ts2vault</strong><span class="muted">playground</span>
+      <strong>ts2vault</strong><span class="muted" id="brand-suffix"></span>
+      <nav class="brand-links">
+        <a id="docs-link" class="brand-link" href="https://github.com/daiki-moritake/ts2vault#readme" target="_blank" rel="noopener"></a>
+        <a id="repo-link" class="brand-link" href="https://github.com/daiki-moritake/ts2vault" target="_blank" rel="noopener"></a>
+        <button id="lang-toggle" class="btn small ghost lang-toggle"></button>
+      </nav>
     </div>
-    <p class="tagline">
-      A strict-TypeScript-subset <code>.ts2</code> program compiled to encrypted
-      custom bytecode and run on the Wasm VM — in your browser.
-    </p>
+    <p class="tagline" id="tagline"></p>
     <div class="examples" id="examples"></div>
   </header>
 
   <main>
     <section class="pane editor-pane">
       <div class="pane-head">
-        <span>source<span class="muted"> · .ts2</span></span>
+        <span id="source-label"></span>
         <div class="pane-head-actions">
-          <button id="share" class="btn small ghost" title="Copy a link that reopens this exact program">Share link 🔗</button>
-          <button id="run" class="btn">Compile &amp; Run ▶</button>
+          <button id="share" class="btn small ghost"></button>
+          <button id="run" class="btn"></button>
         </div>
       </div>
       <div class="editor-wrap">
@@ -69,21 +75,21 @@ $app.innerHTML = `
 
     <section class="pane out-pane">
       <div class="pane-head tabs" id="tabs">
-        <button data-tab="run" class="tab active">Run</button>
-        <button data-tab="bytecode" class="tab">Bytecode</button>
-        <button data-tab="protection" class="tab">Protection</button>
-        <button data-tab="state" class="tab">State</button>
+        <button data-tab="run" class="tab active"></button>
+        <button data-tab="bytecode" class="tab"></button>
+        <button data-tab="protection" class="tab"></button>
+        <button data-tab="state" class="tab"></button>
       </div>
 
       <div class="tab-body" id="tab-run">
         <div class="run-controls">
-          <button id="tick" class="btn small" disabled>Tick ×1</button>
-          <button id="loop" class="btn small" disabled>Loop ▶</button>
-          <button id="reset" class="btn small ghost" disabled>Reset</button>
+          <button id="tick" class="btn small" disabled></button>
+          <button id="loop" class="btn small" disabled></button>
+          <button id="reset" class="btn small ghost" disabled></button>
           <span class="run-stats" id="run-stats"></span>
         </div>
         <canvas id="screen" class="screen"></canvas>
-        <p class="hint" id="run-hint">Compile a program to run it.</p>
+        <p class="hint" id="run-hint"></p>
       </div>
 
       <div class="tab-body hidden" id="tab-bytecode">
@@ -117,8 +123,96 @@ const $canvas = document.getElementById("screen");
 const $bytecode = document.getElementById("bytecode");
 const $protection = document.getElementById("protection");
 const $stateTable = document.getElementById("state-table");
+const $langToggle = document.getElementById("lang-toggle");
 
 let ctx = null; // 2D context, set up on first compile with a size
+
+// --- i18n re-render ---------------------------------------------------------
+// Translating on language switch means re-deriving every rendered string, not
+// swapping the DOM text in place: dynamic lines (status, hints, the panes) hold
+// interpolated values. We remember each live string by its i18n key + args and
+// replay them through t() under the new language.
+let statusKey = null; // [key, ...args] for the current status line, or null
+let statusKind = ""; // the status severity class
+let runHintKey = null; // [key, ...args] for the current run hint, or null
+
+// applyI18n repaints all localized UI from the active language. It is called
+// once at boot and again whenever the language toggles. It never changes app
+// state (what compiled, which tab, which example) — only the words.
+function applyI18n() {
+  document.documentElement.lang = t("htmlLang");
+  document.title = t("docTitle");
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.setAttribute("content", t("docDescription"));
+
+  document.getElementById("brand-suffix").textContent = t("brandSuffix");
+  document.getElementById("tagline").innerHTML = t("tagline");
+  document.getElementById("source-label").innerHTML =
+    `${escapeHtml(t("sourceLabel"))}<span class="muted">${escapeHtml(t("sourceSuffix"))}</span>`;
+
+  $langToggle.textContent = t("langToggleLabel");
+  $langToggle.title = t("langToggleTitle");
+
+  const $docsLink = document.getElementById("docs-link");
+  $docsLink.textContent = t("docsLink");
+  $docsLink.title = t("docsLinkTitle");
+  const $repoLink = document.getElementById("repo-link");
+  $repoLink.textContent = t("repoLink");
+  $repoLink.title = t("repoLinkTitle");
+
+  // Buttons whose text can be in a transient state keep that state; only the
+  // "resting" label is localized here. Share/Loop re-derive their resting text.
+  $share.textContent = t("shareBtn");
+  $share.title = t("shareBtnTitle");
+  $run.textContent = t("runBtn");
+  $tick.textContent = t("tickBtn");
+  $loop.textContent = state.running ? t("pauseBtn") : t("loopBtn");
+  $reset.textContent = t("resetBtn");
+
+  // tabs (order fixed by data-tab)
+  const tabLabels = {
+    run: "tabRun",
+    bytecode: "tabBytecode",
+    protection: "tabProtection",
+    state: "tabState",
+  };
+  for (const btn of document.querySelectorAll(".tab")) {
+    btn.textContent = t(tabLabels[btn.dataset.tab]);
+  }
+
+  // example chips localize name (text) + blurb (tooltip); active state is by
+  // index, so a rebuild is unnecessary — update text in place.
+  const chips = document.querySelectorAll("#examples .chip");
+  EXAMPLES.forEach((ex, i) => {
+    const chip = chips[i];
+    if (!chip) return;
+    chip.textContent = t(ex.nameKey);
+    chip.title = t(ex.blurbKey);
+  });
+
+  // dynamic regions: replay remembered keys, or re-render from current state.
+  // The status line restores its text AND its severity class so a language
+  // switch mid-error/mid-warning keeps the right color.
+  if (statusKey) {
+    $status.textContent = t(...statusKey);
+    $status.className = "status" + (statusKind ? " " + statusKind : "");
+  }
+  if (runHintKey) {
+    $runHint.textContent = t(...runHintKey);
+  }
+  renderRunStats();
+  if (state.module) {
+    renderBytecode(state.module);
+    renderReport(state.module);
+    renderState();
+  }
+}
+
+function toggleLang() {
+  setLang(getLang() === "ja" ? "en" : "ja");
+  applyI18n();
+}
+$langToggle.addEventListener("click", toggleLang);
 
 // --- editor: line-number gutter + tab-to-indent -----------------------------
 function syncGutter() {
@@ -146,8 +240,8 @@ const $examples = document.getElementById("examples");
 EXAMPLES.forEach((ex, i) => {
   const b = document.createElement("button");
   b.className = "chip" + (i === 0 ? " active" : "");
-  b.textContent = ex.name;
-  b.title = ex.blurb;
+  b.textContent = t(ex.nameKey);
+  b.title = t(ex.blurbKey);
   b.addEventListener("click", () => loadExample(ex, b));
   $examples.appendChild(b);
 });
@@ -158,7 +252,7 @@ function loadExample(ex, btn) {
   document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
   btn.classList.add("active");
   stopLoop();
-  setStatus("", "");
+  setStatus(null, "");
   // Switching to an example drops any shared-program fragment so the address bar
   // no longer points at the old shared source.
   if (location.hash) {
@@ -176,16 +270,26 @@ document.getElementById("tabs").addEventListener("click", (e) => {
   if (!tab) return;
   document
     .querySelectorAll(".tab")
-    .forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
+    .forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
   for (const name of ["run", "bytecode", "protection", "state"]) {
     document.getElementById("tab-" + name).classList.toggle("hidden", name !== tab);
   }
 });
 
 // --- status bar -------------------------------------------------------------
-function setStatus(msg, kind) {
-  $status.textContent = msg;
+// setStatus takes an i18n key (+ args) so the line re-localizes on a language
+// switch. Pass null to clear. `kind` is the severity class ("ok"/"warn"/"err").
+function setStatus(key, kind, ...args) {
+  statusKey = key ? [key, ...args] : null;
+  statusKind = kind || "";
+  $status.textContent = key ? t(key, ...args) : "";
   $status.className = "status" + (kind ? " " + kind : "");
+}
+
+// setRunHint mirrors setStatus for the Run-tab hint line (also re-localizable).
+function setRunHint(key, ...args) {
+  runHintKey = key ? [key, ...args] : null;
+  $runHint.textContent = key ? t(key, ...args) : "";
 }
 
 // --- compile + run ----------------------------------------------------------
@@ -209,7 +313,7 @@ async function compileAndRun() {
   try {
     vm = await getVm();
   } catch (err) {
-    setStatus(String(err.message || err), "err");
+    setStatus("statusVmError", "err", String(err.message || err));
     return;
   }
   try {
@@ -222,7 +326,7 @@ async function compileAndRun() {
       result.srcMap,
     );
   } catch (err) {
-    setStatus("load failed: " + String(err.message || err), "err");
+    setStatus("statusLoadFailed", "err", String(err.message || err));
     return;
   }
 
@@ -242,21 +346,17 @@ async function compileAndRun() {
     $canvas.style.width = size.w + "px";
     $canvas.style.height = size.h + "px";
     ctx = setupCanvas($canvas, size.w, size.h);
-    $runHint.textContent = "Running. Use Tick / Loop to advance frames.";
+    setRunHint("hintRunning");
   } else {
     $canvas.style.display = "none";
-    $runHint.textContent = "This program has no draw() output — watch the State tab.";
+    setRunHint("hintNoDraw");
   }
 
   $tick.disabled = false;
   $loop.disabled = false;
   $reset.disabled = false;
 
-  setStatus(
-    `compiled ✓  ${result.globals.length} state slot(s), ${result.plaintextSize} bytecode bytes` +
-      ` (VERSION ${BYTECODE_VERSION})`,
-    "ok",
-  );
+  setStatus("statusCompiled", "ok", result.globals.length, result.plaintextSize, BYTECODE_VERSION);
 
   // One tick immediately so there is something to see.
   doTick();
@@ -271,10 +371,7 @@ function doTick() {
     state.trap = trap;
     stopLoop();
     const line = state.vm.lastTrapLine;
-    setStatus(
-      `VM trap: ${trap}${line > 0 ? ` at .ts2:${line}` : ""} — loop stopped. Reset to recover.`,
-      "warn",
-    );
+    setStatus("statusTrap", "warn", trap, line);
   }
   if (ctx) renderDrawBuffer(ctx, state.vm.drawCommands());
   renderState();
@@ -288,14 +385,14 @@ function loopFrame() {
 function startLoop() {
   if (state.running || !state.vm || state.trap) return;
   state.running = true;
-  $loop.textContent = "Pause ⏸";
+  $loop.textContent = t("pauseBtn");
   state.raf = requestAnimationFrame(loopFrame);
 }
 function stopLoop() {
   if (state.raf) cancelAnimationFrame(state.raf);
   state.raf = 0;
   state.running = false;
-  $loop.textContent = "Loop ▶";
+  $loop.textContent = t("loopBtn");
 }
 
 function resetRun() {
@@ -320,7 +417,7 @@ async function copyShareLink() {
   try {
     url = await shareUrl($src.value);
   } catch (err) {
-    setStatus("could not build a share link: " + String(err.message || err), "err");
+    setStatus("statusShareFailed", "err", String(err.message || err));
     return;
   }
   // Reflect it in the address bar (history.replaceState avoids a reload / new
@@ -339,16 +436,11 @@ async function copyShareLink() {
   } catch {
     copied = false; // clipboard blocked (permissions / insecure context)
   }
-  $share.textContent = copied ? "Copied ✓" : "Link in address bar";
-  setStatus(
-    copied
-      ? "Share link copied to the clipboard — it reopens this exact program."
-      : "Share link is in the address bar (clipboard was blocked) — copy it from there.",
-    "ok",
-  );
+  $share.textContent = copied ? t("shareCopied") : t("shareInBar");
+  setStatus(copied ? "statusShareCopied" : "statusShareInBar", "ok");
   clearTimeout(shareResetTimer);
   shareResetTimer = setTimeout(() => {
-    $share.textContent = "Share link 🔗";
+    $share.textContent = t("shareBtn");
   }, 2000);
 }
 $share.addEventListener("click", copyShareLink);
@@ -358,7 +450,7 @@ $share.addEventListener("click", copyShareLink);
 // Bytecode pane never shows a stale hardcoded number when a new opcode bumps it.
 
 function renderRunStats() {
-  $runStats.textContent = `ticks ${state.ticks} · ${state.lastSteps} VM steps/tick`;
+  $runStats.textContent = t("runStats", state.ticks, state.lastSteps);
 }
 
 function renderState() {
@@ -374,8 +466,10 @@ function renderState() {
     })
     .join("");
   $stateTable.innerHTML = `
-    <p class="hint">Every state slot (declared <code>let x: i32;</code>), read back live from the VM.</p>
-    <table class="slots"><thead><tr><th>slot</th><th>i32 value</th></tr></thead><tbody>${rows}</tbody></table>`;
+    <p class="hint">${t("stateHint")}</p>
+    <table class="slots"><thead><tr><th>${escapeHtml(t("stateColSlot"))}</th><th>${escapeHtml(
+      t("stateColValue"),
+    )}</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function renderBytecode(result) {
@@ -385,54 +479,50 @@ function renderBytecode(result) {
     .map((b) => b.toString(16).padStart(2, "0"))
     .join(" ");
   $bytecode.innerHTML = `
-    <p class="hint">
-      The module is <strong>encrypted at rest</strong> (XOR keystream from a
-      split key) and uses a <strong>per-build opcode permutation</strong>, so the
-      bytes below differ every compile and reveal no opcodes. This is what ships
-      to the client.
-    </p>
+    <p class="hint">${t("bytecodeIntro")}</p>
     <dl class="facts">
-      <div><dt>bytecode VERSION</dt><dd>${BYTECODE_VERSION}</dd></div>
-      <div><dt>module size</dt><dd>${result.module.length} bytes</dd></div>
-      <div><dt>plaintext size</dt><dd>${result.plaintextSize} bytes</dd></div>
-      <div><dt>state slots</dt><dd>${result.globals.length}</dd></div>
-      <div><dt>at-rest seed</dt><dd>0x${(result.seed >>> 0).toString(16)}</dd></div>
-      <div><dt>layout seed</dt><dd>0x${(result.layoutSeed >>> 0).toString(16)}</dd></div>
-      <div><dt>flatten seed</dt><dd>0x${(result.flattenSeed >>> 0).toString(16)}</dd></div>
+      <div><dt>${escapeHtml(t("bcVersion"))}</dt><dd>${BYTECODE_VERSION}</dd></div>
+      <div><dt>${escapeHtml(t("bcModuleSize"))}</dt><dd>${t("bcBytes", result.module.length)}</dd></div>
+      <div><dt>${escapeHtml(t("bcPlaintextSize"))}</dt><dd>${t("bcBytes", result.plaintextSize)}</dd></div>
+      <div><dt>${escapeHtml(t("bcStateSlots"))}</dt><dd>${result.globals.length}</dd></div>
+      <div><dt>${escapeHtml(t("bcAtRestSeed"))}</dt><dd>0x${(result.seed >>> 0).toString(16)}</dd></div>
+      <div><dt>${escapeHtml(t("bcLayoutSeed"))}</dt><dd>0x${(result.layoutSeed >>> 0).toString(16)}</dd></div>
+      <div><dt>${escapeHtml(t("bcFlattenSeed"))}</dt><dd>0x${(result.flattenSeed >>> 0).toString(16)}</dd></div>
     </dl>
-    <p class="hint">first 64 bytes of the encrypted module:</p>
+    <p class="hint">${escapeHtml(t("bytecodeHexHint"))}</p>
     <pre class="hex">${hex}</pre>`;
 }
 
 // M54/M57: the protection report — WHAT obfuscation this compile applied. The
 // numbers come straight off `result.report`, which compile() always returns as a
-// build-side channel (it never changes the emitted bytes). The wording mirrors the
-// Vite plugin's formatReport (packages/vite-plugin/src/index.js) VERBATIM — same
-// labels, same honest-limit line — so the browser and the terminal never disagree.
+// build-side channel (it never changes the emitted bytes). The labels and the
+// honest-limit caveat are localized via i18n, but the ENGLISH wording mirrors the
+// Vite plugin's formatReport (packages/vite-plugin/src/index.js) — same labels,
+// same honest-limit line — so the browser and the terminal never disagree. The
+// honest-limit line always keeps the exact phrase "dynamic per-instruction tracing
+// is NOT prevented" in English and never invents a cost in time or money.
 function renderReport(result) {
   const r = result.report;
-  const on = (b) => (b ? "on" : "off");
+  const on = (b) => (b ? t("protOn") : t("protOff"));
+  const disabled = (enabled) => (enabled ? "" : t("protDisabledSuffix"));
   $protection.innerHTML = `
-    <p class="hint">
-      This is the <strong>measurement trilogy</strong>'s protection report: a tally
-      of the obfuscation this exact compile applied. It is a build-side channel —
-      reading it does <strong>not</strong> change the shipped bytes — and it reports
-      WHAT was applied, never a de-obfuscation cost in time or money.
-    </p>
+    <p class="hint">${t("protIntro")}</p>
     <dl class="facts">
-      <div><dt>real ops protected</dt><dd>${r.realOps}</dd></div>
-      <div><dt>control-flow flattening</dt><dd>${on(r.flattenEnabled)}</dd></div>
-      <div><dt>MBA substitutions</dt><dd>${r.mbaRewrites}</dd></div>
-      <div><dt>handler fusion (FUSE)</dt><dd>${r.fuseEmitted}${r.fuseEnabled ? "" : " (disabled)"}</dd></div>
-      <div><dt>constants split</dt><dd>${r.constsSplit} → ${r.splitLeaves} leaf addends (depth ≤ ${r.splitDepth})</dd></div>
-      <div><dt>dummy-op weave</dt><dd>${r.weaveSnippets}${r.weaveEnabled ? "" : " (disabled)"}</dd></div>
-      <div><dt>constants interned</dt><dd>${r.poolSize} (masked pool)</dd></div>
-      <div><dt>plaintext immediates surviving</dt><dd>${r.plaintextImmediates}</dd></div>
-      <div><dt>bytecode version</dt><dd>v${r.bytecodeVersion} (code region ${r.codeBytes} bytes)</dd></div>
+      <div><dt>${escapeHtml(t("protRealOps"))}</dt><dd>${r.realOps}</dd></div>
+      <div><dt>${escapeHtml(t("protFlatten"))}</dt><dd>${on(r.flattenEnabled)}</dd></div>
+      <div><dt>${escapeHtml(t("protMba"))}</dt><dd>${r.mbaRewrites}</dd></div>
+      <div><dt>${escapeHtml(t("protFuse"))}</dt><dd>${r.fuseEmitted}${disabled(r.fuseEnabled)}</dd></div>
+      <div><dt>${escapeHtml(t("protConstsSplit"))}</dt><dd>${r.constsSplit} ${t("protSplitValue", r.splitLeaves, r.splitDepth)}</dd></div>
+      <div><dt>${escapeHtml(t("protWeave"))}</dt><dd>${r.weaveSnippets}${disabled(r.weaveEnabled)}</dd></div>
+      <div><dt>${escapeHtml(t("protInterned"))}</dt><dd>${t("protInternedValue", r.poolSize)}</dd></div>
+      <div><dt>${escapeHtml(t("protPlaintextImm"))}</dt><dd>${r.plaintextImmediates}</dd></div>
+      <div><dt>${escapeHtml(t("protBytecodeVersion"))}</dt><dd>${t("protVersionValue", r.bytecodeVersion, r.codeBytes)}</dd></div>
     </dl>
     <p class="hint">
-      <strong>Honest limit:</strong> dynamic per-instruction tracing is NOT prevented
-      (<a href="https://github.com/daiki-moritake/ts2vault/blob/main/docs/security.md" target="_blank" rel="noopener">security.md §7</a>).
+      ${t("protHonestLimit")}
+      (<a href="https://github.com/daiki-moritake/ts2vault/blob/main/docs/security.md" target="_blank" rel="noopener">${escapeHtml(
+        t("protSecurityLink"),
+      )}</a>).
     </p>`;
 }
 
@@ -443,16 +533,26 @@ function showCompileError(err) {
   stopLoop();
   // Switch to a clear error view in the Bytecode pane area is wrong; show it in
   // the status bar + a framed block in the Run tab.
+  // The run hint holds a framed error (HTML), not a simple localizable line, so
+  // clear runHintKey: a later language switch must not overwrite it with a plain
+  // hint. The compiler's reason/frame text is technical and stays verbatim; only
+  // the status prefix and location label localize.
+  runHintKey = null;
   if (err instanceof CompileError) {
-    const loc = err.line ? `line ${err.line}:${err.column}` : "";
-    setStatus(`compile error${loc ? " (" + loc + ")" : ""}: ${err.reason}`, "err");
+    // Pass raw line/column to the status key so the location re-localizes on a
+    // toggle. The $runHint frame below is a one-shot snapshot (not replayed), so
+    // its inline loc label is resolved here in the current language.
+    const line = err.line || 0;
+    const column = err.column || 0;
+    const loc = line > 0 ? t("loc", line, column) : "";
+    setStatus("statusCompileError", "err", line, column, err.reason);
     $runHint.innerHTML = `<div class="error-frame"><div class="error-msg">${escapeHtml(
       err.reason,
-    )}${loc ? ` <span class="muted">(${loc})</span>` : ""}</div>${
+    )}${loc ? ` <span class="muted">(${escapeHtml(loc)})</span>` : ""}</div>${
       err.frame ? `<pre class="frame">${escapeHtml(err.frame)}</pre>` : ""
     }</div>`;
   } else {
-    setStatus("compile error: " + String(err.message || err), "err");
+    setStatus("statusCompileErrorGeneric", "err", String(err.message || err));
     $runHint.textContent = String(err.message || err);
   }
   // Make sure the Run tab is visible so the error shows.
@@ -484,14 +584,22 @@ async function boot() {
     // A shared program doesn't match any example chip; clear the active state.
     document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
     state.example = { source: shared }; // no initial/screen: a shared snippet is standalone
-    setStatus("Loaded a shared program from the link. Press Compile & Run.", "");
+    setStatus("statusSharedLoaded", "");
   } else {
     $src.value = state.example.source;
-    setStatus("Ready. Press Compile & Run.", "");
+    setStatus("statusReady", "");
   }
   syncGutter();
   renderRunStats();
+  // First-run guidance for the Run tab (restored from the pre-i18n hardcoded
+  // hint). Via setRunHint so it re-localizes on a language toggle.
+  setRunHint("hintCompileToRun");
 }
+
+// Paint all localized UI from the resolved language, then boot (restore a shared
+// program or the default example). applyI18n() must run first so the static
+// labels built empty above get their text before anything renders.
+applyI18n();
 boot();
 
 // Expose a couple of hooks for the e2e suite (mirrors the demos).

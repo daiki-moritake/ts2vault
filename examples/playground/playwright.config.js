@@ -15,6 +15,11 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:4181",
     trace: "on-first-retry",
+    // Pin the browser locale so UI-language auto-detection is deterministic:
+    // the playground defaults to English for a non-"ja" navigator.language, and
+    // the existing tests assert English labels. The i18n test exercises Japanese
+    // explicitly (toggle + ?lang=ja), independent of the host locale.
+    locale: "en-US",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
