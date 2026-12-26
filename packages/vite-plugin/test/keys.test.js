@@ -240,6 +240,23 @@ test("if no VM has the key, the error lists every file that was tried", async (t
   assertNoKey(msg, "the error");
 });
 
+test("if the VM of the package fits no key, the error names the package versions", async (t) => {
+  // As in an install that combines the plugin with a compiler of another version.
+  const other = await checkout(t, { bundled: pickyWasm(0) });
+  for (const opts of [{ allowDefaultKeyB: true }, { keyB: KEY }]) {
+    const msg = await message(other.shipped(opts));
+    assert.match(msg, /key mismatch or stale VM/);
+    assert.match(msg, /If you installed the packages: .*have to\s+be the same version/);
+    assert.match(msg, /npm ls @ts2vault\/vite @ts2vault\/compiler @ts2vault\/runtime/);
+  }
+  // With the right VM and a private key, the versions are not the problem.
+  if (!crateWasm()) return;
+  const keys = await checkout(t, { bundled: crateWasm() });
+  const msg = await message(keys.shipped({ keyB: KEY }));
+  assert.match(msg, /built with the public default key/);
+  assert.doesNotMatch(msg, /same version/);
+});
+
 test("an app inside the checkout finds the crate build without any path option", async (t) => {
   if (!crateWasm()) return t.skip("VM not built (npm run build:vm)");
   const repo = await checkout(t, { crate: crateWasm() });

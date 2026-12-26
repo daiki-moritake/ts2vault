@@ -55,7 +55,7 @@ project's core value, and we know of no other JS obfuscation tool that does it.
 | **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
 
 Certificate ③ reproduces verbatim from one command on your machine (this is the real
-full output, not an excerpt):
+full output, not an excerpt; only the last paragraph has line breaks added):
 
 ```console
 $ npm run build:vm        # first time only (builds the VM to wasm32)
@@ -124,28 +124,36 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
 - **Key rotation** — the decryption key can be rotated per session/build, so
   analyzing one blob does not carry over to other sessions.
 - **A type-safe input language** — `.ts2` is a real TypeScript subset. Anything
-  outside the subset becomes a compile error with line/column and a caret, and
-  editor completion works.
+  outside the subset becomes a compile error with line/column and a caret. In VS Code,
+  [two small files](docs/language.en.md#editor-completion-setup) give you completion.
 - **Obfuscation measured & proven** — strength is not argued in prose: the project
   counts what the obfuscation adds to a default build and guards it in CI (①),
   surfaces what was applied (②), and checks that it did not break the logic, by proof
-  for the arithmetic layers and by testing for the whole module (③). See the **🔬 measurement trilogy** above.
-- **Works out of the box** — `@ts2vault/vite` even wires up serving the VM wasm,
-  no Rust build required. The packages are not on npm yet (`private: true`), so
-  you install via a tarball or an npm workspace ([quickstart.en.md](docs/quickstart.en.md)
-  has three methods). Once published it will be a plain `npm i -D @ts2vault/vite`.
+  for the arithmetic layers and by testing for the whole module (③). See the
+  **🔬 measurement trilogy** above.
+- **One plugin does the wiring** — `@ts2vault/vite` takes care of everything from
+  compiling to serving the VM's wasm. The packages are not on npm yet, so you install them
+  from tarballs you make from the repository ([quickstart.en.md](docs/quickstart.en.md), whose
+  commands and code CI runs on every change).
+- **Rust is for building the VM** — you need it to install from the repository, and to put
+  a key of your own into the VM for production. Once you have a built VM, developing and
+  building your app does not need it
+  ([when exactly](docs/quickstart.en.md#0-what-you-need)).
 
-## Try it in 30 seconds
+## Try it on your machine
 
-This is an npm workspace. Run **`npm install` once at the root** and all packages
-are wired together.
+You need **Node.js 20 or newer** and **Rust** ([rustup](https://rustup.rs/)). To try it without
+Rust, use the [playground](https://daiki-moritake.github.io/ts2vault/). To add ts2vault to an app
+of your own, follow [quickstart.en.md](docs/quickstart.en.md).
 
 ```bash
+git clone https://github.com/daiki-moritake/ts2vault.git
+cd ts2vault
 npm install          # install all dependencies
-npm run build:vm     # build the VM to wasm32 (once, before demo/playground/certify)
-npm test             # build VM wasm → Rust → compiler/plugin/real-wasm E2E
-npm run demo         # the working demo (opens in a browser)
+npm run build:vm     # build the VM to wasm32 (once, before the commands below)
+npm run demo         # the working demo (open the URL it prints in a browser)
 npm run playground   # write .ts2 in the browser, compile and run it live
+npm test             # the Rust, compiler, plugin and runtime tests
 
 # 🔬 the measurement trilogy, right now (= feel the project's core value)
 npm run deobf-cost         # ① count what the obfuscation adds to a default build
@@ -158,32 +166,34 @@ npm run certify            # ③ prove obfuscation didn't break the logic — eq
 > carries its honest limit (e.g. "dynamic tracing is not prevented"). Check your own
 > source with `npm run certify -- --file mine.ts2`.
 
-Write the logic you want to protect in `.ts2`. A top-level `let x: i32;` is a
-state slot; `tick()` is one step of execution:
+Write the logic you want to protect in `.ts2`. A top-level `let x: i32;` is a state slot, where the
+app and the logic exchange values, and `tick()` is one run. A value you want to hide goes into a
+`const`, not into a slot:
 
 ```ts
-// score.ts2 — an example scoring routine (don't expose it to the client)
-let answer: i32; // state slot (settable/gettable from outside)
-let guess: i32;
-let score: i32;
+// src/logic/score.ts2
+const ANSWER: i32 = 3776; // the answer; do not write it anywhere else
 
-function grade(a: i32, g: i32): i32 {
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+let guess: i32; // input: written by the app
+let score: i32; // output: read by the app
+
+function grade(g: i32): i32 {
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
 }
 ```
 
-At build time the TypeScript Compiler API validates the AST; anything outside the
-subset (floats, strings, undeclared variables, …) is a **build error**:
+Anything outside the subset (floats, strings, undeclared variables, …) is a **build error** that
+names the line and the column:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 12:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+12 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 ## Documentation
@@ -191,8 +201,10 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | Document                                            | Contents                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------- |
 | [concepts.en.md](docs/concepts.en.md)               | What it solves, general use cases, limits, glossary               |
-| [quickstart.en.md](docs/quickstart.en.md)           | Per-tech-stack quickstart (centered on React + Vite)              |
-| [getting-started.en.md](docs/getting-started.en.md) | Install → minimal example → Vite wiring → framework integration   |
+| [quickstart.en.md](docs/quickstart.en.md)           | From install to production build (React / Vue / Svelte / none)    |
+| [getting-started.en.md](docs/getting-started.en.md) | Writing `.ts2`, build errors, plugin options, trap recovery       |
+| [cli.en.md](docs/cli.en.md)                         | Using it without Vite (Next.js, webpack, a server, …)             |
+| [examples/recipes/](examples/recipes/README.en.md)  | 7 practical examples you can use as they are                      |
 | [security.en.md](docs/security.en.md)               | Layered obfuscation, tamper detection, key rotation, threat model |
 | [language.en.md](docs/language.en.md)               | `.ts2` language reference (source of truth for allowed syntax)    |
 | [bytecode.en.md](docs/bytecode.en.md)               | Custom bytecode / VM specification                                |
@@ -215,21 +227,21 @@ examples/demo-react/    Vite + React working demo (a game application of the too
 examples/demo-vue/      Vite + Vue working demo (the same game via the official Vue binding)
 examples/demo-svelte/   Vite + Svelte working demo (the same game via the official Svelte binding)
 examples/playground/    in-browser playground: write .ts2, compile and run it live
-examples/recipes/       non-game practical recipes (license/grading/rate-limit/fixed-point) + verify scripts
+examples/recipes/       7 non-game practical recipes (license, grading, rate limit, prices, …) + verify scripts
 tools/                  in-house LLVM pass plugin + Docker (opt-in obfuscation of the VM itself)
 docs/                   documentation
 ```
 
 ## Status
 
-**Stable and tested, but pre-1.0 (not yet on npm).** 200+ compiler + 55+ Rust VM
+**Stable and tested, but pre-1.0 (not yet on npm).** 300+ compiler + 60+ Rust VM
 tests pass, and CI differential-fuzzes the reference implementation against the
 VM on every run. The bytecode is currently at **v9**. It is usable in production,
 but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 <details>
-<summary>Implemented milestones (M1–M55)</summary>
+<summary>Implemented milestones (M1–M75)</summary>
 
 VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
 CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a
@@ -244,7 +256,12 @@ deep-dive (M44-C…H, up to a full-i32 SMT/Z3 proof), M45 handler semantic mergi
 helpers, M47 integer square root `isqrt` (bytecode v9), M48–M50 playground polish
 (shareable links, static GitHub Pages deploy), and the **measurement trilogy**
 (M53 de-obfuscation cost metric, M54 protection report, M55 equivalence
-certificate) that turns obfuscation from asserted to measured & proven.
+certificate) that turns obfuscation from asserted to measured & proven. Since then
+the work has been about getting ready for a release: the `ts2vault compile` CLI for use
+without Vite (M65), more recipes (M66), CI on GitHub-hosted runners and a release
+workflow (M68–M71), a more robust runtime and compiler (M72, M73), protection claims
+that match what a default build really ships (M74), and a quickstart that CI runs and
+checks (M75).
 
 </details>
 

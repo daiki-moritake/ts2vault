@@ -48,24 +48,27 @@ test("the secret keyB is never serialized", () => {
   assert.equal(JSON.stringify(art).includes(String(0xdeadbeef)), false);
 });
 
+// The artifact is served to the public. docs/security.md counts these seeds among
+// what an analyst has to work out.
 test("what only helps to take the module apart is left out unless asked for", () => {
-  const r = compile(SRC, { seed: 1, layoutSeed: 0x5a5a1111, flattenSeed: 0x5a5a2222 });
+  const seeds = { layoutSeed: 0xa1b2c3d4, flattenSeed: 0xb2c3d4e5, hashSeed: 0xc3d4e5f6 };
+  const r = compile(SRC, { seed: 1, ...seeds });
   assert.ok(r.srcMap.length > 0, "compile() itself returns the table");
+  assert.equal(r.report.layoutSeed, seeds.layoutSeed, "the report does carry a seed");
 
   const art = serializeArtifact(r);
   assert.deepEqual(art.srcMap, []);
-  assert.equal(art.build, undefined);
-  assert.equal(art.report, undefined);
+  for (const field of ["build", "report", "plaintextSize"]) assert.ok(!(field in art), field);
   const json = JSON.stringify(art);
-  for (const seed of [r.layoutSeed, r.flattenSeed, r.hashSeed]) {
-    assert.ok(!json.includes(String(seed)), `a build seed (${seed}) is in the artifact`);
+  for (const [name, value] of Object.entries(seeds)) {
+    assert.ok(!json.includes(name) && !json.includes(String(value)), name);
   }
 
   assert.deepEqual(serializeArtifact(r, { srcMap: true }).srcMap, r.srcMap);
-  const { build, report } = serializeArtifact(r, { diagnostics: true });
-  const { layoutSeed, flattenSeed, hashSeed } = r;
-  assert.deepEqual(build, { layoutSeed, flattenSeed, hashSeed });
+  const { build, report, plaintextSize } = serializeArtifact(r, { diagnostics: true });
+  assert.deepEqual(build, seeds);
   assert.equal(report, r.report);
+  assert.equal(plaintextSize, r.plaintextSize);
 });
 
 test("deserialize rejects an unknown artifact format", () => {
@@ -84,4 +87,7 @@ test("the wasm pointer defaults sensibly and is overridable", () => {
   const r = compile(SRC, { seed: 1 });
   assert.equal(serializeArtifact(r).wasm, "ts2vault_vm.wasm");
   assert.equal(serializeArtifact(r, { wasmPath: "assets/vm.wasm" }).wasm, "assets/vm.wasm");
+  const without = serializeArtifact(r, { wasmPath: null });
+  assert.ok(!("wasm" in without));
+  assert.equal(deserializeArtifact(without).wasm, undefined);
 });

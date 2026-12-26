@@ -237,6 +237,9 @@ test("?lang=ja boots the UI in Japanese and still compiles + runs", async ({ pag
   // The example chips are localized (Calculator -> 計算機).
   await expect(page.getByRole("button", { name: "計算機" })).toBeVisible();
 
+  // A canvas says nothing to a screen reader unless it is given a name.
+  await expect(page.getByRole("img", { name: "プログラムが描いた画面" })).toBeVisible();
+
   // It still works: compile the default example and read a computed slot.
   await page.locator("#run").click();
   await expect(page.locator("#status")).toContainText(/コンパイル完了/);

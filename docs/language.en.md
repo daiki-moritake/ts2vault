@@ -14,27 +14,46 @@ types for completion are in
 
 ## Editor-completion setup
 
-To treat `.ts2` as TypeScript and get completion and type checking for `i32` and the built-ins,
-extend the shipped config from your project's `tsconfig.json` / `jsconfig.json`:
+This gives you completion and descriptions for the built-ins, and marks typing mistakes, when you
+open a `.ts2` file in VS Code. In an app that has `@ts2vault/compiler` installed, create these two
+files.
 
-```jsonc
-// tsconfig.json
-{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+**1. Put a `tsconfig.json` in the folder of the `.ts2` files and list each of them.** Add every new
+`.ts2` file here. (TypeScript does not know the `.ts2` extension, so `"include"` cannot find them.)
+
+```json
+// src/logic/tsconfig.json
+{
+  "extends": "@ts2vault/compiler/tsconfig.ts2.json",
+  "files": ["score.ts2"]
+}
 ```
 
-Or put a triple-slash reference at the top of each `.ts2`:
+**2. Tell VS Code to open `.ts2` as TypeScript.**
 
-```ts
-/// <reference types="@ts2vault/compiler/ts2" />
+```json
+// .vscode/settings.json
+{
+  "files.associations": { "*.ts2": "typescript" }
+}
 ```
 
-> This is purely an **editing convenience**, not the full gatekeeper for the subset. The final
-> validation is done by the compiler's `CompileError`.
->
-> The shipped config **intentionally turns off** `strictNullChecks`. State slots
-> (`let x: i32;`) have no initializer and are **assigned by the host at runtime**, so TS's
-> use-before-assignment check would flag every read as a false positive. Checks for argument
-> count, undefined names, type mismatches, etc. still apply.
+**Do not change the `tsconfig.json` of the app itself.** The shipped config turns
+`strictNullChecks` off and adds global names such as `min` and `clear`. Applied to the whole app, it
+would weaken the app's type checking. In a folder of its own, as above, it affects only `.ts2`.
+
+Completion is a convenience. What decides whether something is valid `.ts2` is the compiler's
+`CompileError`. This is what the editor can and cannot tell you:
+
+- **Marked**: undefined names, a wrong number of arguments, assigning something that is not a number.
+- **Not marked**: decimal numbers, and much of the syntax outside the subset. The build finds those.
+- **Marked although it is valid `.ts2`**: the result of a comparison or of `!` used as a number
+  (`x = a > b`, `x = !a`), a character literal (`x = 'A'`), and a constant table with a length
+  (`const K: i32[3] = [1, 2, 3]`). TypeScript leaves no way around this. Write `x = a > b ? 1 : 0`,
+  `x = a ? 0 : 1`, `x = 65` and `const K: i32[] = [1, 2, 3]` and the marks are gone.
+- **Does not work**: the native TypeScript 7 (the VS Code setting `js/ts.experimental.useTsgo`)
+  cannot load `.ts2` files. Use the TypeScript that comes with VS Code, which is the default. `tsc`
+  does not accept `.ts2` either.
 
 ## Types
 
@@ -63,6 +82,7 @@ declaring the same name twice is an error even when the two are of different kin
 ```ts
 const W: i32 = 320;
 const MASK: i32 = 0xFF;
+const FP: i32 = 1 << 8;             // 1.0 in fixed point (8 fraction bits)
 const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 ```
 
@@ -130,7 +150,7 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
 ### State slots
 
 ```ts
-let answer: i32;        // scalar state (the only window the host reads/writes)
+let guess: i32;         // scalar state (the only window the host reads/writes)
 let board: i32[9];      // fixed-length 1-D array (N is a positive integer literal)
 let grid: i32[8][8];    // multi-dimensional array, laid out contiguously row-major
 ```
@@ -157,7 +177,7 @@ function dmg(atk: i32, def: i32): i32 {
 }
 
 function reset(): void {      // void side-effect function
-  answer = 0;
+  guess = 0;
 }
 ```
 
@@ -493,10 +513,10 @@ Anything outside the subset throws a `CompileError` whose message carries the **
 and a **caret excerpt** of the offending line:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 13:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+13 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 `CompileError` has `.line` / `.column` / `.reason` / `.frame`.
@@ -504,18 +524,19 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 ## Full example (scoring logic)
 
 ```ts
-let answer: i32;    // state slots (set/get from outside)
-let guess: i32;
-let score: i32;
-let attempts: i32;
+const ANSWER: i32 = 3776; // the answer; in a state slot, the app could read it
 
-function grade(a: i32, g: i32): i32 {
+let guess: i32;    // input
+let score: i32;    // output
+let attempts: i32; // output
+
+function grade(g: i32): i32 {
   // full marks on an exact match; lose points the farther off (floored at 0)
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
   attempts++;
 }
 ```

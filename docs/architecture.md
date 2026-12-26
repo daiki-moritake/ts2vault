@@ -94,6 +94,8 @@ fps は rAF 間隔の指数移動平均を ref に持ち、`getStats()` は呼�
 canvas フックの「毎フレーム再描画しない」設計を崩さない。rAF ループと `tick()` を try/catch で包み、VM trap ではない JS 例外
 （メモリ detach・描画失敗など）はループを止めて `error`/`onError` に出す。描画バックエンドは
 `createBackend` が WebGPU→WebGL→2D のフォールバックを `onBackendFallback({from,to,error})` で通知する。
+`"auto"` は、GPU を使わないソフトウェア実装の WebGPU も飛ばす。Linux の Chromium では、エラーを出さずに
+キャンバスが空のままになるためである。
 
 GPU ドライバーのクラッシュなどで、ブラウザが描画コンテキストを取り上げることがある。そのとき canvas
 ドライバーは、同じキャンバスに同じレンダラーを作り直し、最後の絵を描き直す。それが終わるまでループは
@@ -106,11 +108,22 @@ GPU ドライバーのクラッシュなどで、ブラウザが描画コンテ�
 難読化を層ごとに積み上げるほど、「意味は保ったまま形だけ変える」不変条件を機械的に検証し続ける
 ことが実用品質の肝になる。
 
+main / develop への push と、fork を含むすべての PR で、GitHub ホストの runner が次の 5 ジョブを並列に
+回す。難読化した VM は、週 1 回の別のワークフローで検査する。詳細は [ci.md](ci.md)。
+
+| ジョブ | 内容 |
+| --- | --- |
+| `lint` | Prettier・ESLint・rustfmt・clippy |
+| `test` | Rust の単体テストと、compiler・plugin・runtime の JS テスト（実 wasm） |
+| `fuzz` | 参照解釈器と実 VM の差分ファジング（2,000 シード） |
+| `browser` | 3 つのデモとプレイグラウンドを、ヘッドレスの Chromium で操作 |
+| `install` | [quickstart.md](quickstart.md) と [cli.md](cli.md) のコマンドとコードを、書いてあるとおりに実行 |
+
 - **差分ファジングの CI 常設化。** ランダムな in-subset プログラムを生成し、コンパイラと一切コード
   を共有しない参照解釈器（`fuzz/reference.js`）と実 wasm VM を tick ごとに state/trap/draw で照合
   する（両コード生成・全 `flattenChunk`、trap 後はホストの `recover` と同じく VM を作り直して継続）。
-  push ごとに回る専用ジョブ（`test`/`browser` と並列）で、`FUZZ_START` を GitHub のラン番号由来に
-  して **seed 窓をローテーション**し、累積カバレッジを稼ぐ。ミスマッチ時は再現 seed を出力する。
+  `FUZZ_START` を GitHub のラン番号から決めて、実行ごとに **seed 窓をずらし**、累積カバレッジを稼ぐ。
+  ミスマッチ時は再現 seed を出力する。
 - **ビルドの決定性。** 全難読化層は seed 駆動でアンビエントな乱数を使わない。同一 source に同一の
   seed と鍵（`seed`・`layoutSeed`・`flattenSeed`・`hashSeed`・`keyB`・`nonce`）、同一のオプション
   （`flattenChunk` など）を与えれば、`compile()` は**バイト完全一致**の module を返す（再現ビルドの
@@ -119,7 +132,7 @@ GPU ドライバーのクラッシュなどで、ブラウザが描画コンテ�
   動かすと必ずバイトが変わる（固定出力ではなく入力の関数である）ことも確認する。
 - **シュリンク検知。** 生成が happy path だけに縮むのを防ぐため、観測した trap を種別集計
   （`trapCounts`）し、`div-by-zero`・`bad-global` 等が十分な回数発火し続けることを下限アサートする。
-  CI の sweep でも `FUZZ_MIN_OK` で「比較 tick の過半が完走」する下限ゲートをかける。
+  CI の sweep でも `FUZZ_MIN_OK` で、比較した tick の 40% 以上が完走することを求める。
 - **全 trap 種の発火網羅。** 各 trap を確実に発火させる最小の不正モジュール／コードを Rust テストで
   構築し、分類に名前があるだけでなく VM が実際にその trap を返すことを確認する。
 
@@ -133,8 +146,9 @@ gitignore＝ビルド成果物）、プラグインは既定 `wasm:"plain"` で�
 `@ts2vault/vite` を入れるだけ（npm 公開後は `npm install @ts2vault/vite`、現状は
 tarball／workspace）で VM が箱出しで動く。モノレポ内では、同梱コピーがまだ無いか、
 ビルドの `keyB` で暗号化したモジュールを開けないときに crate のビルド結果を使う
-（[security.md](security.md) §5）。`obfuscated` は配布物ではない crate/Docker 成果物なので crate
-パス（または明示 `wasmPath`）を使う。
+（[security.md](security.md) §5）。同梱の VM とコンパイラが別のリリースのものにならないように、
+`@ts2vault/vite` は同じバージョンの `@ts2vault/compiler` だけに依存する。`obfuscated` は配布物では
+ない crate/Docker 成果物なので、crate パス（または明示 `wasmPath`）を使う。
 
 ## 型定義
 
@@ -216,7 +230,8 @@ crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対�
 packages/compiler/      TS サブセット → 独自バイトコード コンパイラ
 packages/runtime/       JS ランタイム（wasm ロード・線形メモリ境界・React フック・描画バックエンド）
 packages/vite-plugin/   @ts2vault/vite（.ts2 を暗号化バイトコードへ、VM wasm 配信も自動）
-examples/demo-react/    Vite + React 動作デモ（汎用基盤のゲーム応用例）
+examples/               動作デモ（React / Vue / Svelte）・プレイグラウンド・非ゲームのレシピ
+scripts/                クイックスタートと CLI の手順の実行（test:install）・リリースの検査
 tools/                  自前 LLVM パスプラグイン + Docker（VM 自体の難読化。任意）
 docs/                   ドキュメント
 ```

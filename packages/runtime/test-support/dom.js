@@ -125,6 +125,7 @@ export async function withBrowser(fn) {
   assign("window", window);
   assign("document", window.document);
   for (const k of [
+    "navigator", // react-dom reads it, and Node.js 20 has none of its own
     "SVGElement",
     "HTMLElement",
     "HTMLIFrameElement",

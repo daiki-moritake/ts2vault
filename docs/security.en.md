@@ -174,9 +174,13 @@ The plugin checks the result: it loads every module it compiles into the wasm it
 about to ship. If the two keys differ, or the wasm is from an incompatible version,
 **the build fails** with `key mismatch or stale VM` instead of producing an app that
 cannot start. A value that is not a whole u32 stops the build too. Neither message
-prints the key. The `ts2vault compile` CLI validates the value but does not make
-this check: there, pass the wasm you built with `--wasm`, because a mismatch only
-shows up when the module fails to load.
+prints the key.
+
+The `ts2vault compile` CLI validates the value as well. With `--copy-wasm` it also
+opens the module in the VM before it copies the wasm, and if that fails, the command
+fails and writes nothing. Pass the wasm you built with your key as `--wasm`. Without
+`--copy-wasm` there is no such check, because the CLI does not know which VM you will
+serve. A mismatch then only shows up when the module fails to load.
 
 If unset, both sides use a shared default (development and tests just work).
 

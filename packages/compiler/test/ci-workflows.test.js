@@ -143,6 +143,29 @@ test("the runner, timeout, token and secret checks catch a planted violation", (
     assert.match(trustProblems(text).join("\n"), expected);
 });
 
+// "All five jobs should pass" is an instruction to whoever merges, so a job that the docs
+// do not count is a job nobody waits for.
+test("the docs name every job of ci.yml and give the right number", () => {
+  const jobs = section(ciYml, "jobs")
+    .filter((line) => /^ {2}\S/.test(line))
+    .map((line) => line.trim().replace(/:$/, ""));
+  const word = ["zero", "one", "two", "three", "four", "five", "six", "seven"][jobs.length];
+  const doc = (path) => readFileSync(join(GITHUB, "..", path), "utf8");
+  const counts = (path, pattern) => [...doc(path).matchAll(pattern)].map((m) => m[1]);
+  const inWords = /\b(one|two|three|four|five|six|seven)(?: `ci\.yml`)? (?:jobs|should pass)\b/g;
+
+  for (const [path, found, expected] of [
+    ["docs/ci.md", counts("docs/ci.md", /(\d+) ジョブ/g), String(jobs.length)],
+    ["docs/ci.en.md", counts("docs/ci.en.md", inWords), word],
+    ["CONTRIBUTING.md", counts("CONTRIBUTING.md", inWords), word],
+  ]) {
+    assert.ok(found.length >= 2, `${path}: does not say how many jobs there are`);
+    for (const count of found) assert.equal(count, expected, path);
+    for (const job of jobs) assert.match(doc(path), new RegExp(`\\b${job}\\b`), `${path}: ${job}`);
+  }
+  for (const job of jobs) assert.match(ciYml, new RegExp(`^# {3}${job} `, "m"), "ci.yml header");
+});
+
 test("the fuzz job's seed windows never overlap between runs", (t) => {
   if (process.platform === "win32") return t.skip("evaluates the job's shell line with bash");
   const count = Number(ciYml.match(/FUZZ_COUNT: "(\d+)"/)?.[1]);
@@ -161,4 +184,19 @@ test("the fuzz job's seed windows never overlap between runs", (t) => {
       assert.equal(startOf(run + 1), startOf(run) + count, `runs ${run} and ${run + 1}`);
   }
   assert.ok(startOf(1_000_000) > 0, "a very large run number wraps instead of overflowing");
+});
+
+// GitHub's private report form exists only while the repository setting is on. Somebody
+// with a real finding must not end up with no way to report it, or with a public one.
+test("a vulnerability can be reported whether or not private reporting is switched on", () => {
+  const { text: chooser } = read("ISSUE_TEMPLATE/config.yml");
+  assert.doesNotMatch(chooser, /security\/advisories\/new/, "this form may not exist");
+  assert.match(chooser, /\/security\/policy$/m);
+
+  const policy = readFileSync(join(GITHUB, "../SECURITY.md"), "utf8");
+  const [, fallback] = policy.match(/issues\/new\?template=([\w.-]+)/);
+  const { text: request } = read(`ISSUE_TEMPLATE/${fallback}`);
+  assert.match(request, /THIS ISSUE IS PUBLIC\. Do not describe the vulnerability/);
+  // No headings to fill in: the bug form's "Reproduction" would invite the details.
+  assert.doesNotMatch(request.replace(/^---.*?^---/ms, ""), /^#/m);
 });

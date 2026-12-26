@@ -12,7 +12,7 @@
 //   <script>
 //     import { createVault, vaultCanvas } from "@ts2vault/runtime/svelte";
 //     import logic from "./score.ts2?vault";
-//     const vault = createVault(logic, { initial: { answer: 42 } });
+//     const vault = createVault(logic); // no secrets in `initial`: it is in the bundle
 //     // $vault is { ready, error, trap, state, tick, set, recover, getStats }
 //   </script>
 //   <button on:click={() => { vault.set("guess", 42); vault.tick(); }}>grade</button>

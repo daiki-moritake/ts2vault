@@ -2889,12 +2889,8 @@ test("recipe rate-limit: capacity burst, refill, abuse detection, paced client c
   const src = await readFile(resolve(RECIPE_DIR, "rate-limit/rate_limit.ts2"), "utf8");
   const { module, seed, globalIndex, nonce } = compile(src, { seed: 5 });
   const vm = await freshVm();
-  const newSession = () => {
-    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
-    m.set("tokens", 10).set("lastRefill", 0).set("windowStart", 0);
-    m.set("windowCount", 0).set("strikes", 0);
-    return m;
-  };
+  // The host sets nothing up: the capacity is hidden, so it must not need to know it.
+  const newSession = () => VaultModule.create(vm, module, seed, globalIndex, nonce);
   const act = (m, now) => {
     m.set("now", now);
     assert.equal(m.tick(), "ok");
@@ -2992,31 +2988,49 @@ test("recipe pricing-rules: tiers, coupons, bulk discount, cap and tax are cents
     };
   };
 
-  // Computed outside the VM from the documented rules (5/10/15% tiers, 8%/12% coupons, $5 off
-  // 10+ items, 8.8% tax). Rates are Q16 and products round down, so a 15% discount on
-  // $200.00 is $29.99. [subtotal, items, coupon] -> [discount, tax, total, tier].
+  // Worked out by hand from the documented rules (5/10/15% tiers, 8%/12% coupons, $5 off 10+
+  // items, 8.8% tax), each percentage to the nearest cent and half a cent up.
+  // [subtotal, items, coupon] -> [discount, tax, total, tier].
   const price = await pricer(src);
   const cases = [
-    [[2500, 1, 0], [0, 219, 2719, 0], "below every tier"],
-    [[4999, 1, 0], [0, 439, 5438, 0], "one cent under tier 1"],
-    [[5000, 1, 0], [250, 417, 5167, 1], "exactly tier 1"],
-    [[9999, 3, 0], [499, 835, 10335, 1], "one cent under tier 2"],
-    [[10000, 2, 0], [1000, 791, 9791, 2], "exactly tier 2"],
-    [[20000, 1, 0], [2999, 1496, 18497, 3], "exactly tier 3"],
+    [[2500, 1, 0], [0, 220, 2720, 0], "below every tier"],
+    [[4999, 1, 0], [0, 440, 5439, 0], "one cent under tier 1"],
+    [[5000, 1, 0], [250, 418, 5168, 1], "exactly tier 1"],
+    [[9999, 3, 0], [500, 836, 10335, 1], "one cent under tier 2"],
+    [[10000, 2, 0], [1000, 792, 9792, 2], "exactly tier 2"],
+    [[20000, 1, 0], [3000, 1496, 18496, 3], "exactly tier 3"],
     [[15000, 1, 1001], [2700, 1082, 13382, 2], "tier 2 stacked with the 8% coupon"],
-    [[15000, 1, 9999], [1500, 1187, 14687, 2], "an unknown coupon adds nothing"],
-    [[12345, 9, 0], [1234, 977, 12088, 2], "9 items: no bulk discount"],
-    [[12345, 10, 0], [1734, 933, 11544, 2], "10 items: $5 off"],
-    [[30000, 12, 2002], [8599, 1883, 23284, 3], "tier 3, the 12% coupon and bulk together"],
+    [[15000, 1, 9999], [1500, 1188, 14688, 2], "an unknown coupon adds nothing"],
+    [[12345, 9, 0], [1235, 978, 12088, 2], "9 items: no bulk discount; 1234.5 rounds up"],
+    [[12345, 10, 0], [1735, 934, 11544, 2], "10 items: $5 off"],
+    [[30000, 12, 2002], [8600, 1883, 23283, 3], "tier 3, the 12% coupon and bulk together"],
     [[400, 10, 0], [400, 0, 0, 0], "a discount never exceeds the subtotal"],
+    [[2147483647, 1, 0], [322122547, 160631777, 1985992877, 3], "the largest subtotal"],
     [[0, 5, 1001], [0, 0, 0, 0], "an empty cart"],
     [[-100, 1, 0], [0, 0, 0, 0], "a negative subtotal"],
   ];
   for (const [cart, want, label] of cases) assert.deepEqual(price(...cart), want, label);
 
+  // A rounding error shows up in some amounts only, so compare many with exact arithmetic.
+  const percent = (cents, tenths) => (2n * cents * tenths + 1000n) / 2000n;
+  for (const [coupon, extra] of [
+    [0, 0n],
+    [1001, 80n],
+    [2002, 120n],
+  ]) {
+    for (let subtotal = 1; subtotal <= 30000; subtotal += 7) {
+      const tier = [5000, 10000, 20000].filter((min) => subtotal >= min).length;
+      const discount = percent(BigInt(subtotal), BigInt(tier) * 50n + extra);
+      const net = BigInt(subtotal) - discount;
+      const tax = percent(net, 88n);
+      const want = [Number(discount), Number(tax), Number(net + tax), tier];
+      assert.deepEqual(price(subtotal, 1, coupon), want, `${subtotal} cents, coupon ${coupon}`);
+    }
+  }
+
   // The documented 50% cap cannot be reached with the shipped rates (15% + 12%), so raise
   // one coupon to 60% to exercise it: 15% + 60% must come out as 50%.
-  const raised = src.replace("COUPON_VIP_RATE: i32 = 7864", "COUPON_VIP_RATE: i32 = 39322");
+  const raised = src.replace("COUPON_VIP_BPS: i32 = 1200", "COUPON_VIP_BPS: i32 = 6000");
   assert.notEqual(raised, src, "the coupon constant was found and replaced");
   const capped = await pricer(raised);
   assert.equal(capped(20000, 1, 2002)[0], 10000, "stacked percentages stop at 50%");

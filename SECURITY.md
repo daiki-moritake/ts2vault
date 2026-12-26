@@ -2,14 +2,21 @@
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue** for a security vulnerability.
+Please **never describe a vulnerability in public**: not in an issue, a pull request or
+a discussion.
 
-Report it privately through GitHub's
-[private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability):
-on this repository, go to the **Security** tab → **Report a vulnerability**.
-This keeps the report private until a fix is available.
+1. Open the [Security tab](https://github.com/daiki-moritake/ts2vault/security) of this
+   repository and choose **Report a vulnerability**. This is GitHub's
+   [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability):
+   only you and the maintainer can read the report until a fix is available.
+2. **If there is no such button**, private reporting is switched off at the moment. In
+   that case, ask for a private channel with the
+   [security contact request](https://github.com/daiki-moritake/ts2vault/issues/new?template=security_contact.md).
+   That issue is public, so it must contain **no details**: not what you found, not which
+   part it is in, not how to trigger it. The maintainer replies there with a private
+   channel, and you send the report through it.
 
-When reporting, please include:
+In the private report, please include:
 
 - what you observed and why it is a security issue,
 - steps to reproduce (a minimal `.ts2` + build config if relevant),

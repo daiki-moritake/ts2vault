@@ -33,22 +33,24 @@ function base64ToBytes(b64) {
 /**
  * Turn a `compile()` result into a JSON-safe, portable artifact object.
  *
- * `wasmPath` is the relative path/filename a consumer should fetch the VM wasm
- * from (the CLI copies or points at the actual file); it is advisory metadata —
- * the runtime fetches it, this module never touches wasm.
+ * `wasmPath` is where a consumer finds the VM wasm, relative to the artifact.
+ * Pass `null` if the wasm is not deployed next to it: the field is then left out,
+ * because a path that cannot be fetched is worse than none.
  *
  * The secret split-key half (`keyB`) is deliberately NOT serialized: it lives in
  * the VM wasm, not in the shippable bundle, and writing it to a plaintext JSON
  * next to the module would undo the split-key design.
  *
- * An artifact is made to be served to visitors, so two more things stay out of it
- * unless asked for. Neither is needed to run the module, and both help whoever
- * takes it apart:
+ * An artifact is made to be served to visitors, so it holds what loading the module
+ * takes, and `bytecodeVersion`, which says which VM the module needs. Two more
+ * things are added only if asked for. Neither is needed to run the module, and both
+ * help whoever takes it apart:
  *   `srcMap: true`       the table from code offsets to `.ts2` lines. It lists only
  *                        code that came from the source, never the decoys.
- *   `diagnostics: true`  the other build seeds and the protection report. From
- *                        `flattenSeed` one can compute which dispatcher arms are
- *                        decoys and the order of the real ones.
+ *   `diagnostics: true`  the other build seeds, the protection report and the size of
+ *                        the module before encryption. From `flattenSeed` one can
+ *                        compute which dispatcher arms are decoys and the order of
+ *                        the real ones.
  */
 export function serializeArtifact(
   result,
@@ -56,19 +58,17 @@ export function serializeArtifact(
 ) {
   const artifact = {
     format: ARTIFACT_FORMAT,
-    // --- everything the runtime needs to LOAD and RUN the module ---
     module: bytesToBase64(result.module),
     seed: result.seed >>> 0,
     nonce: (result.nonce || 0) >>> 0,
     globals: result.globals,
     globalIndex: [...result.globalIndex.entries()],
     srcMap: (srcMap && result.srcMap) || [],
-    wasm: wasmPath,
-    // --- information only (NOT load inputs) ---
-    bytecodeVersion: result.report ? result.report.bytecodeVersion : undefined,
-    plaintextSize: result.plaintextSize,
+    ...(wasmPath === null ? {} : { wasm: wasmPath }),
+    bytecodeVersion: result.report?.bytecodeVersion,
   };
   if (diagnostics) {
+    artifact.plaintextSize = result.plaintextSize;
     artifact.build = {
       layoutSeed: (result.layoutSeed || 0) >>> 0,
       flattenSeed: (result.flattenSeed || 0) >>> 0,
@@ -86,9 +86,10 @@ export function serializeArtifact(
  * for the 2nd argument of `VaultController`, and for the framework bindings
  * (`useVault(deserializeArtifact(json))`).
  *
- * `wasm` is left as the artifact's relative path string. The runtime's `loadVm()`
- * and the bindings fetch it relative to the PAGE, which is only right if the wasm
- * is served next to it; otherwise replace it: `{ ...logic, wasm: "/ts2vault_vm.wasm" }`.
+ * `wasm` is left as the artifact's relative path string, or undefined if it has
+ * none. The runtime's `loadVm()` and the bindings fetch it relative to the PAGE,
+ * which is only right if the page and the wasm share a folder; otherwise replace
+ * it: `{ ...logic, wasm: "/ts2vault_vm.wasm" }`.
  * Deserialization itself does no I/O, so it works identically in Node and the
  * browser.
  *

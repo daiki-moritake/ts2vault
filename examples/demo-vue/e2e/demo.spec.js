@@ -29,6 +29,8 @@ const vaultStats = (page) =>
 test("renders on a single canvas with no game-state DOM (Vue)", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("canvas")).toHaveCount(1);
+  // A canvas says nothing to a screen reader unless it is given a name.
+  await expect(page.getByRole("img", { name: "ブロック崩しの画面" })).toHaveCount(1);
   const html = await page.content();
   expect(html).not.toContain("ballVX");
   expect(html).not.toContain("paddleX");

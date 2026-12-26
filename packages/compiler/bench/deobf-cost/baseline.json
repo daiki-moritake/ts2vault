@@ -40,11 +40,11 @@
         "bytesWithout": 4166
       },
       "pricing-rules": {
-        "growth": 2.34,
-        "p5": 2.02,
-        "p95": 2.66,
-        "bytes": 13684,
-        "bytesWithout": 5927
+        "growth": 2.33,
+        "p5": 2.03,
+        "p95": 2.69,
+        "bytes": 13851,
+        "bytesWithout": 6000
       },
       "quiz-grading": {
         "growth": 1.79,
@@ -55,10 +55,10 @@
       },
       "rate-limit": {
         "growth": 2.5,
-        "p5": 2,
-        "p95": 3.17,
-        "bytes": 5099,
-        "bytesWithout": 2102
+        "p5": 1.99,
+        "p95": 3.06,
+        "bytes": 6203,
+        "bytesWithout": 2553
       },
       "secret-code": {
         "growth": 2.71,

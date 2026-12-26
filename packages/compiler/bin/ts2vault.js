@@ -4,26 +4,35 @@
 // `ts2vault compile logic.ts2 -o logic.vault.json` emits the SAME compiled,
 // encrypted module the Vite plugin produces, but as a portable JSON artifact any
 // toolchain can consume (Next.js/webpack, esbuild, a plain <script>, a server) —
-// base64 module bytes, the load seeds, the state-slot index, and a pointer to
-// the VM wasm. `--copy-wasm` copies the VM wasm next to the artifact so the pair
-// is self-contained.
+// base64 module bytes, the load seeds and the state-slot index. `--copy-wasm`
+// copies the VM wasm next to the artifact so the pair is self-contained.
 //
-// This CLI does NOT weaken anything: it calls compile() and serializes its
-// result verbatim. The honest limits of the obfuscation are exactly as
-// documented (docs/security.md); emitting an artifact changes no bytes.
+// This CLI does NOT weaken anything: it calls compile() and stores the module
+// bytes unchanged, with only what is needed to load them. The honest limits of the
+// obfuscation are exactly as documented (docs/security.md).
 
-import { readFileSync, writeFileSync, copyFileSync, existsSync } from "node:fs";
-import { resolve, dirname, basename, relative } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
+import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { resolve, dirname, basename, relative, isAbsolute, sep } from "node:path";
 import { compile, CompileError, serializeArtifact, VERSION } from "../src/index.js";
 import { DEFAULT_KEY_B, parseU32 } from "../src/keys.js";
+import { candidates, opens } from "./vm.js";
 
 const PROG = "ts2vault";
 
 function die(msg, code = 1) {
   process.stderr.write(`${PROG}: ${msg}\n`);
   process.exit(code);
+}
+
+// File-system errors are the user's to fix (a typo, a directory, a permission), so
+// name the file in one line instead of ending in a stack trace.
+function attempt(what, action) {
+  try {
+    return action();
+  } catch (err) {
+    if (err && err.syscall) die(`${what}: ${err.message}`);
+    throw err;
+  }
 }
 
 function printHelp() {
@@ -33,12 +42,13 @@ USAGE
   ${PROG} compile <input.ts2> [options]
 
 OPTIONS
-  -o, --out <file>       Output artifact path (default: <input>.vault.json)
-      --wasm <file>      Path to the VM wasm (for --copy-wasm and the artifact's
-                         wasm pointer). Default: resolve @ts2vault/vite's bundled
-                         copy, else the monorepo crate build output.
-      --copy-wasm        Copy the resolved VM wasm next to the output artifact,
-                         so the two files are self-contained.
+  -o, --out <file>       Output artifact path (default: <input>.vault.json).
+                         Its folder is created if it does not exist.
+      --copy-wasm        Copy the VM wasm next to the output artifact, so the two
+                         files are self-contained, after checking that this VM can
+                         open the module.
+      --wasm <file>      The VM wasm to use. Default: the copy in an installed
+                         @ts2vault/vite, else the build output of this checkout.
       --no-flatten       Disable control-flow flattening (smaller, less obfuscated).
       --weave-rate <r>   How densely dummy ops are woven in, between 0 and 1
                          (default 0.0625).
@@ -57,19 +67,20 @@ OPTIONS
                          same hardening the Vite plugin applies to a prod build.
       --src-map          Include the table that turns a trap into a .ts2 line. It
                          also tells real code from decoys: not for public builds.
-      --diagnostics      Include the layout/flatten/hash seeds and the protection
-                         report. The seeds undo much of the obfuscation: for your
-                         own records only, never deploy such an artifact.
+      --diagnostics      Include the layout/flatten/hash seeds, the protection
+                         report and the size before encryption. The seeds undo much
+                         of the obfuscation: for your own records only, never deploy
+                         such an artifact.
       --pretty           Pretty-print the JSON artifact.
   -h, --help             Show this help.
   -v, --version          Print the bytecode wire VERSION and exit.
 
 OUTPUT
   A JSON artifact: { format, module(base64), seed, nonce, globals, globalIndex,
-  srcMap (empty without --src-map), wasm, bytecodeVersion, plaintextSize }. Load it with @ts2vault/compiler's
-  deserializeArtifact() + @ts2vault/runtime's loadVm()/VaultController.
-
-Run ${PROG} compile with no input, or -h, for this help.
+  srcMap (empty without --src-map), wasm, bytecodeVersion }. "wasm" is there only if
+  the VM is next to the artifact. Load it with deserializeArtifact() from
+  @ts2vault/compiler/artifact and loadVm() + VaultController from @ts2vault/runtime
+  (docs/cli.md has the code).
 `);
 }
 
@@ -88,8 +99,8 @@ function splitmix32(seed) {
   };
 }
 
-// Parse a keyB from a decimal or 0x-hex string; undefined if absent/blank.
-function parseKeyB(s, name) {
+// Parse a decimal or 0x-hex u32; undefined if absent/blank.
+function parseOption(s, name) {
   try {
     return parseU32(s, name);
   } catch (e) {
@@ -97,32 +108,34 @@ function parseKeyB(s, name) {
   }
 }
 
-// Resolve the VM wasm the same way the Vite plugin does: an explicit path wins,
-// then @ts2vault/vite's bundled copy (works for an installed package), then the
-// monorepo crate build output (works in a checkout before publishing).
-function resolveWasm(explicit) {
-  if (explicit) {
-    const p = resolve(explicit);
-    if (!existsSync(p)) die(`--wasm not found: ${p}`);
-    return p;
+// The VM wasm to copy: the one the user names, else the first that opens the
+// module. Several can be around (one in the package with the default key, one built
+// here with a private key), and only the key decides which is right.
+function chooseWasm(explicit, result) {
+  const paths = explicit ? [explicit] : candidates();
+  if (paths.length === 0) {
+    die(
+      "--copy-wasm: could not find the VM wasm. Pass --wasm <path>, install " +
+        "@ts2vault/vite, or run `npm run build:vm` in a ts2vault checkout.",
+    );
   }
-  // 1) @ts2vault/vite's bundled wasm (shipped in that package's files).
-  try {
-    const require = createRequire(import.meta.url);
-    const viteEntry = require.resolve("@ts2vault/vite/package.json");
-    const bundled = resolve(dirname(viteEntry), "wasm/ts2vault_vm.wasm");
-    if (existsSync(bundled)) return bundled;
-  } catch {
-    // @ts2vault/vite not installed — fall through to the crate path.
-  }
-  // 2) Monorepo crate build output (needs `npm run build:vm` once).
-  const here = dirname(fileURLToPath(import.meta.url));
-  const crate = resolve(
-    here,
-    "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
+  const match = paths.find((p) => attempt(`cannot read ${p}`, () => opens(p, result)));
+  if (match) return match;
+  // With the default key, the VM of an installed @ts2vault/vite fits every compiler of
+  // the same version.
+  const versions =
+    explicit || result.keyB !== DEFAULT_KEY_B
+      ? ""
+      : "\n  If you installed the packages: @ts2vault/compiler, @ts2vault/vite and @ts2vault/runtime have\n" +
+        "  to be the same version. This shows which ones you have:\n" +
+        "    npm ls @ts2vault/compiler @ts2vault/vite @ts2vault/runtime";
+  return die(
+    "--copy-wasm: the VM wasm cannot open this module, so the pair would not work:\n" +
+      paths.map((p) => `    ${p}\n`).join("") +
+      "  It was built with another TS2VAULT_KEY_B, or by another ts2vault version. Build the VM\n" +
+      "  with the key used here (`npm run build:vm` in a ts2vault checkout) and pass it with --wasm." +
+      versions,
   );
-  if (existsSync(crate)) return crate;
-  return null; // not found; only fatal if --copy-wasm was requested
 }
 
 function parseArgs(argv) {
@@ -174,12 +187,10 @@ function parseArgs(argv) {
         opts.fuseRate = Number(next());
         break;
       case "--seed":
-        opts.seed = Number(next());
-        if (!Number.isFinite(opts.seed)) die("invalid --seed");
-        opts.seed >>>= 0;
+        opts.seed = parseOption(next(), a) ?? die("invalid --seed: it is empty");
         break;
       case "--key-b":
-        opts.keyB = parseKeyB(next(), a);
+        opts.keyB = parseOption(next(), a);
         break;
       case "--require-key-b":
         opts.requireKeyB = true;
@@ -213,7 +224,7 @@ function cmdCompile(argv) {
 
   // keyB resolution mirrors the plugin: explicit > env > compiler default.
   const resolvedKeyB =
-    opts.keyB !== undefined ? opts.keyB : parseKeyB(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
+    opts.keyB !== undefined ? opts.keyB : parseOption(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
   const usingDefaultKeyB = resolvedKeyB === undefined || resolvedKeyB === DEFAULT_KEY_B;
   if (usingDefaultKeyB) {
     const msg =
@@ -225,7 +236,7 @@ function cmdCompile(argv) {
     process.stderr.write(`${PROG}: warning: ${msg}\n`);
   }
 
-  const source = readFileSync(inPath, "utf8");
+  const source = attempt(`cannot read ${inPath}`, () => readFileSync(inPath, "utf8"));
 
   const { flatten, weaveRate, fuseRate } = opts;
   const compileOpts = { srcMap: opts.srcMap, flatten, weaveRate, fuseRate };
@@ -262,30 +273,39 @@ function cmdCompile(argv) {
   const outPath = resolve(opts.out || `${inPath.replace(/\.ts2$/i, "")}.vault.json`);
   const outDir = dirname(outPath);
 
-  // Resolve the wasm pointer + optionally copy it next to the artifact.
-  const wasmSrc = resolveWasm(opts.wasm);
-  let wasmPointer = "ts2vault_vm.wasm";
+  // Work out everything that can fail before the first file is written.
+  const wasmGiven = opts.wasm && resolve(opts.wasm);
+  if (wasmGiven && !existsSync(wasmGiven)) die(`--wasm not found: ${wasmGiven}`);
+  const wasmSrc = opts.copyWasm ? chooseWasm(wasmGiven, result) : wasmGiven;
+
+  attempt(`cannot create ${outDir}`, () => mkdirSync(outDir, { recursive: true }));
+
+  // The artifact names the wasm only if it is in or below its own folder, where a
+  // consumer can fetch it. Anywhere else the path would mean something on this
+  // machine only, and would publish part of its directory layout.
+  let wasmPath = null;
   if (opts.copyWasm) {
-    if (!wasmSrc) {
-      die(
-        "--copy-wasm: could not find the VM wasm. Pass --wasm <path>, install " +
-          "@ts2vault/vite, or run `npm run build:vm` in the monorepo.",
+    wasmPath = basename(wasmSrc);
+    const wasmDest = resolve(outDir, wasmPath);
+    if (wasmDest !== wasmSrc) {
+      attempt(`cannot copy the VM wasm to ${wasmDest}`, () => copyFileSync(wasmSrc, wasmDest));
+    }
+    process.stderr.write(`${PROG}: copied VM wasm -> ${relative(process.cwd(), wasmDest)}\n`);
+  } else {
+    const rel = wasmSrc && relative(outDir, wasmSrc);
+    if (rel && !isAbsolute(rel) && !rel.startsWith("..")) wasmPath = rel.split(sep).join("/");
+    else {
+      process.stderr.write(
+        `${PROG}: note: the artifact does not say where the VM wasm is. Pass --copy-wasm to put ` +
+          "it next to the artifact, or deploy it yourself and give its URL to loadVm().\n",
       );
     }
-    const wasmDest = resolve(outDir, basename(wasmSrc));
-    copyFileSync(wasmSrc, wasmDest);
-    wasmPointer = basename(wasmSrc);
-    process.stderr.write(`${PROG}: copied VM wasm -> ${relative(process.cwd(), wasmDest)}\n`);
-  } else if (wasmSrc) {
-    // Point the artifact at the resolved wasm (relative to the output dir) so a
-    // consumer in the same tree can find it without --copy-wasm.
-    wasmPointer = relative(outDir, wasmSrc) || basename(wasmSrc);
   }
 
   const { srcMap, diagnostics } = opts;
-  const artifact = serializeArtifact(result, { wasmPath: wasmPointer, srcMap, diagnostics });
+  const artifact = serializeArtifact(result, { wasmPath, srcMap, diagnostics });
   const json = opts.pretty ? JSON.stringify(artifact, null, 2) : JSON.stringify(artifact);
-  writeFileSync(outPath, json + "\n");
+  attempt(`cannot write ${outPath}`, () => writeFileSync(outPath, json + "\n"));
 
   const slots = result.globals.length;
   process.stderr.write(

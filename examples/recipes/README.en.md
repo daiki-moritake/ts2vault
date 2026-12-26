@@ -32,7 +32,8 @@ node examples/recipes/pricing-rules/verify.mjs
 node examples/recipes/ab-bucketing/verify.mjs
 ```
 
-Each prints a single `OK` line on success (enforced by `assert`).
+Each one checks itself with `assert` and ends with a line that says `OK` (`PASS` for
+fixed-point) on success.
 
 ### Equivalence certificate (did obfuscation break the logic?)
 
@@ -107,11 +108,13 @@ the score** — neither the key nor the formula is exposed.
 A token bucket whose capacity, refill rate, and burst thresholds are hidden.
 Call it once per action attempt with the current time; the VM refills, decides
 whether to allow, and flags suspicious bursts (`abuse`). Because the parameters
-aren't in the JS, a user can't read off the exact limit or patch the threshold.
+aren't in the JS, a user can't read the limit out of the code or patch the threshold
+there. How many actions are allowed can still be counted by trying.
 
-> Unlike the other two this recipe is **stateful**: the bucket level and
+> Unlike the other recipes this one is **stateful**: the bucket level and
 > timestamps carry across ticks, so **one `VaultModule` instance is one
-> session**. The host seeds `tokens` to capacity at the start.
+> session**. The VM fills the bucket on the first call. If the host wrote the
+> starting value into `tokens`, that value (the hidden capacity) would be in the bundle.
 
 ### 4. fixed-point — fraction-needing math (fixed-point)
 
@@ -161,16 +164,27 @@ table, and the tax rate never reach the client as plaintext, so a shopper can't
 read off "spend $X for the next tier" or forge a coupon from the bundle.
 
 ```ts2
-// Money is integer cents throughout; percentages are Q16 fixed-point, and the
-// cents*rate product uses mulfp so the 64-bit intermediate never overflows i32.
-function pctOf(cents: i32, rateQ: i32): i32 { return mulfp(cents, rateQ, FP); }
+// Money is integer cents, and a percentage is in basis points (1 bp = 0.01%, so
+// 15% is 1500 and 8.8% is 880).
+function pctOf(cents: i32, bps: i32): i32 {
+  return (cents / 10000) * bps + ((cents % 10000) * bps + 5000) / 10000;
+}
 ```
 
-> **Never hold money in a float** (the subset is i32-only). Percentages are
-> fixed-point (the same Q format as [fixed-point](fixed-point/)) multiplied with
-> `mulfp`, so `cents * rate` stays **cents-exact** without overflowing i32. Coupon
-> and tier discounts stack and are clamped at a cap (e.g. 50% total). `verify.mjs`
-> cross-checks every case against a BigInt reference to prove cents-exactness.
+> **Never hold money in a float** (the subset is i32-only). A percentage in whole basis
+> points is exact too. Binary fixed-point, as in [fixed-point](fixed-point/), cannot
+> represent 15%: the same calculation in Q16, rounded down, gave a total that was one or two
+> cents off for about half of all carts up to $1,000. A plain `cents * bps` overflows i32
+> from about $14,316 at 15%, so the whole $100s and the rest are multiplied separately.
+> The result is **exact to the cent for every amount an i32 can hold**. It is rounded to the
+> nearest cent, and half a cent goes up.
+>
+> Coupon and tier discounts stack and stop at 50% in total. (The shipped rates reach 15% + 12%
+> = 27% at most, so the cap is a safety net for when somebody raises them.) `verify.mjs`
+> compares the discount, the tax, the total and the tier with a BigInt reference that uses
+> another formula: every amount up to $300 with three coupon choices (90,000 carts), plus the
+> boundaries and the largest amount. It checks the cap with a copy of the rules that has a
+> higher rate.
 >
 > ⚠️ This is **defense in depth**, not a billing authority. Charge from a price
 > your server computes; use this to keep the displayed price honest and the rules

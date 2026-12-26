@@ -34,7 +34,8 @@
     },
     "./client": {
       "types": "./client.d.ts"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "src",
@@ -44,14 +45,14 @@
   "scripts": {
     "copy:wasm": "node scripts/copy-wasm.mjs",
     "pretest": "node scripts/copy-wasm.mjs",
-    "prepack": "node scripts/copy-wasm.mjs",
+    "prepack": "node scripts/copy-wasm.mjs --strict",
     "test": "node --test"
   },
   "peerDependencies": {
     "vite": ">=4"
   },
   "dependencies": {
-    "@ts2vault/compiler": "^0.1.0"
+    "@ts2vault/compiler": "0.1.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

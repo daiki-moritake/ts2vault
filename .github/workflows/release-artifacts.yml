@@ -1,24 +1,20 @@
 name: Release artifacts
 
-# Produce the publishable package tarballs as downloadable CI artifacts — a
-# reproducible "stable build" that anyone can grab WITHOUT a local Rust
-# toolchain, and that a maintainer can inspect before an eventual `npm publish`.
+# Build the three package tarballs (@ts2vault/compiler, @ts2vault/runtime,
+# @ts2vault/vite) so that they can be tried, and attached to a GitHub Release,
+# WITHOUT a local Rust toolchain.
 #
-# This builds the VM to wasm32 on a GitHub-hosted runner, packs the three
-# publishable workspaces (@ts2vault/compiler, @ts2vault/runtime, @ts2vault/vite)
-# with `npm pack`, verifies that the VM wasm is actually bundled into the vite
-# plugin tarball (the plugin's `prepack` copies it in; a tarball missing it would
-# be broken for consumers), and uploads all three .tgz files as a single
-# artifact.
+# It checks that the packages belong to the tag, runs the test suites, packs, and
+# checks the tarballs (scripts/check-release.mjs). The result is one downloadable
+# workflow artifact.
 #
-# It does NOT publish to npm. Publishing is a separate, owner-only step (it needs
-# an npm token and a version bump off `private: true`); see docs/releasing.md.
+# It does NOT publish to npm and does NOT create a release: a maintainer does both
+# by hand, see docs/releasing.md.
 #
-# Trigger: manual (workflow_dispatch) and on a version tag (v*). On a tag it only
-# builds artifacts — it still does not publish.
+# Trigger: a version tag (v*), or manually for a trial run.
 #
 # SAFETY: runs only this repo's own code (no fork trigger). `contents: read` is
-# enough — it reads the tree and writes only workflow artifacts (no token use).
+# enough, because it writes nothing but a workflow artifact.
 
 on:
   workflow_dispatch: {}
@@ -38,18 +34,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # First, because it takes no time: a v0.2.0 tag on a commit whose packages still
+      # say 0.1.0 must not produce anything that looks like a release.
+      - name: Check that the tag is the packages' version
+        if: github.ref_type == 'tag'
+        run: node scripts/check-release.mjs --tag "$GITHUB_REF_NAME"
+
       # This also builds the VM wasm. The vite plugin ships it: its `prepack` copies
-      # it from the crate build into packages/vite-plugin/wasm/.
+      # it from the crate build into packages/vite-plugin/wasm/, and fails if there is
+      # none, if it cannot open a default build, or if the sources give another one.
       - uses: ./.github/actions/setup
 
-      # Sanity: the artifact we're about to ship must match what the suite tests.
+      # The tarballs are made from the tree that passed these.
       - name: Quick verification (Rust + JS suites)
         run: |
           npm run test:vm
           npm run test:js
 
-      # Pack the three publishable packages. `npm pack` runs each package's
-      # `prepack` first, so @ts2vault/vite's bundled wasm is copied in here.
       - name: Pack tarballs
         run: |
           mkdir -p dist-tarballs
@@ -57,24 +58,10 @@ jobs:
                    -w @ts2vault/runtime \
                    -w @ts2vault/vite \
                    --pack-destination dist-tarballs
-          echo "---- packed ----"
-          ls -la dist-tarballs
 
-      # Guard: a @ts2vault/vite tarball without the VM wasm would install broken.
-      # Fail loudly here rather than let a consumer discover it at runtime.
-      - name: Verify the VM wasm is bundled in the vite tarball
-        run: |
-          set -euo pipefail
-          tgz=$(ls dist-tarballs/ts2vault-vite-*.tgz)
-          echo "inspecting $tgz"
-          if tar tzf "$tgz" | grep -q 'package/wasm/ts2vault_vm.wasm'; then
-            echo "OK: package/wasm/ts2vault_vm.wasm is present in $tgz"
-          else
-            echo "FAIL: VM wasm missing from $tgz — prepack did not bundle it." >&2
-            echo "tarball contents:" >&2
-            tar tzf "$tgz" >&2
-            exit 1
-          fi
+      # One version, nothing missing: licence, README, and the VM in the plugin.
+      - name: Check the tarballs
+        run: node scripts/check-release.mjs --tarballs dist-tarballs
 
       - name: Upload tarballs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

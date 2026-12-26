@@ -14,27 +14,46 @@ English: **[language.en.md](language.en.md)**
 
 ## エディタ補完のセットアップ
 
-`.ts2` を TypeScript として扱い、`i32` や組込み関数の補完・型チェックを得るには、
-プロジェクトの `tsconfig.json` / `jsconfig.json` を同梱設定から継承します:
+VS Code で `.ts2` を開いたときに、組込み関数の補完・説明と、打ち間違いの指摘が出るように
+します。`@ts2vault/compiler` が入ったアプリで、次の 2 つのファイルを用意してください。
 
-```jsonc
-// tsconfig.json
-{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+**1. `.ts2` と同じフォルダに `tsconfig.json` を置き、`.ts2` を 1 つずつ書き並べます。**
+新しい `.ts2` を作ったら、ここに足します（TypeScript は `.ts2` という拡張子を知らないため、
+`"include"` では見つけられません）。
+
+```json
+// src/logic/tsconfig.json
+{
+  "extends": "@ts2vault/compiler/tsconfig.ts2.json",
+  "files": ["score.ts2"]
+}
 ```
 
-または各 `.ts2` の先頭にトリプルスラッシュ参照を置きます:
+**2. VS Code に、`.ts2` を TypeScript として開くように伝えます。**
 
-```ts
-/// <reference types="@ts2vault/compiler/ts2" />
+```json
+// .vscode/settings.json
+{
+  "files.associations": { "*.ts2": "typescript" }
+}
 ```
 
-> これはあくまで**補完の便宜**で、サブセットの完全な門番ではありません。最終的な検証は
-> コンパイラの `CompileError` が行います。
->
-> 同梱設定は `strictNullChecks` を**意図的にオフ**にしています。状態スロット
-> （`let x: i32;`）は初期化子を持たず**ホストが実行時に代入**するため、TS の代入前使用
-> チェックが全ての読み出しを誤検知するからです。引数の数・未定義名・型の不一致などの
-> チェックは引き続き効きます。
+**アプリ本体の `tsconfig.json` は変更しないでください。** 同梱の設定は `strictNullChecks` を切って
+いて、`min` や `clear` などの名前をグローバルに追加します。アプリ全体に適用すると、アプリの
+型検査が甘くなります。上のようにフォルダを分ければ、影響は `.ts2` だけに留まります。
+
+補完は便宜のためのもので、`.ts2` として正しいかどうかを決めるのは、コンパイラの
+`CompileError` です。エディタで分かること・分からないことは次のとおりです。
+
+- **指摘される**: 未定義の名前、引数の数の間違い、数値以外の代入。
+- **指摘されない**: 小数や、サブセットにない構文の多く。ビルドすると分かります。
+- **`.ts2` では正しいのに、誤って赤線が出る**: 比較や `!` の結果を数値として使う式
+  （`x = a > b`、`x = !a`）、文字リテラル（`x = 'A'`）、長さを書いた定数テーブル
+  （`const K: i32[3] = [1, 2, 3]`）。TypeScript の仕様上、避けられません。`x = a > b ? 1 : 0`、
+  `x = a ? 0 : 1`、`x = 65`、`const K: i32[] = [1, 2, 3]` と書けば出ません。
+- **使えない組み合わせ**: ネイティブ版の TypeScript 7（VS Code の設定
+  `js/ts.experimental.useTsgo`）は、`.ts2` を読み込めません。VS Code に付属の TypeScript を
+  使ってください（既定のままで構いません）。`tsc` も `.ts2` を受け付けません。
 
 ## 型
 
@@ -62,6 +81,7 @@ English: **[language.en.md](language.en.md)**
 ```ts
 const W: i32 = 320;
 const MASK: i32 = 0xFF;
+const FP: i32 = 1 << 8;             // 固定小数点の 1（小数 8 ビット）
 const PACKED: i32 = (1 << 4) | 2;   // 先に書いた const や min/max も使える
 ```
 
@@ -122,7 +142,7 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // 各要素は定数式でよい
 ### 状態スロット
 
 ```ts
-let answer: i32;        // スカラ状態（ホストが読み書きする唯一の窓）
+let guess: i32;         // スカラ状態（ホストが読み書きする唯一の窓）
 let board: i32[9];      // 固定長 1 次元配列（N は正の整数リテラル）
 let grid: i32[8][8];    // 多次元配列。row-major で連続配置
 ```
@@ -148,7 +168,7 @@ function dmg(atk: i32, def: i32): i32 {
 }
 
 function reset(): void {      // 戻り値 void の副作用関数
-  answer = 0;
+  guess = 0;
 }
 ```
 
@@ -453,10 +473,10 @@ VM にヒープ・型タグ・GC が必要になり、保護対象の定数が�
 付きます:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 13:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+13 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 `CompileError` は `.line` / `.column` / `.reason` / `.frame` を持ちます。
@@ -464,18 +484,19 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 ## 完全な例（採点ロジック）
 
 ```ts
-let answer: i32;    // 状態スロット（外から set/get する）
-let guess: i32;
-let score: i32;
-let attempts: i32;
+const ANSWER: i32 = 3776; // 正解。状態スロットに置くと、アプリから読めてしまう
 
-function grade(a: i32, g: i32): i32 {
+let guess: i32;    // 入力
+let score: i32;    // 出力
+let attempts: i32; // 出力
+
+function grade(g: i32): i32 {
   // 完全一致で満点、離れるほど減点（下限 0）
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
   attempts++;
 }
 ```

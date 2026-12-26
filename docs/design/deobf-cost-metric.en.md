@@ -75,9 +75,9 @@ tick, mean of 3,000 builds):
 
 | | Growth of the nine programs | Steps, `counter-loop` | Steps, `pricing-rules` (no loop) |
 | --- | --- | --- | --- |
-| Everything counts as a loop (before) | 1.2× | 10,527 | 1,542 |
-| Nothing does (both divisors set to 1) | 2.6× | 25,153 | 3,084 |
-| **Loops of the source (now)** | **2.3×** | 10,664 | 2,697 |
+| Everything counts as a loop (before) | 1.2× | 10,527 | 1,720 |
+| Nothing does (both divisors set to 1) | 2.6× | 25,153 | 3,421 |
+| **Loops of the source (now)** | **2.3×** | 10,664 | 2,897 |
 
 Raising the rates everywhere would have made hot loops more than twice as slow, for little more.
 `counter-loop` now takes 1.3% more steps than before: its loop gets the same rates, the few
@@ -86,7 +86,7 @@ instructions around it higher ones. The growth comes from `npm run deobf-cost`, 
 
 **What it costs.** A module takes 1.8 to 2.8 times the bytes it would without the two layers. The
 largest of the nine, `breakout`, has 24.8 KB instead of 13.6 KB. A tick of `pricing-rules` executes
-2,697 instructions instead of 1,343, which is 0.3% of the step limit. In the three loop programs of
+2,897 instructions instead of 1,436, which is 0.3% of the step limit. In the three loop programs of
 `steps.mjs` it is 15 to 20% more.
 
 **A side effect.** Because loops get less, the density of added code hints at which parts of a module
