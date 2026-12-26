@@ -1,86 +1,53 @@
 name: CI
 
-# `test`: builds the VM to wasm32 and runs the Rust unit tests, the JS compiler
-# tests, the Vite plugin tests, and the Node e2e tests (which load the *real*
-# wasm and prove the JS and Rust crypto/layout/digest agree byte-for-byte).
-# `browser`: builds the demo and drives it in headless Chromium (Playwright).
+# The whole verification suite, on GitHub-hosted runners. It runs the same jobs for a
+# push to main or develop and for every pull request, forks included.
 #
-# Runner: SELF-HOSTED Apple Silicon Mac (labels: self-hosted, macOS, ARM64) — the
-# same host as obfuscated.yml. This avoids GitHub-hosted minutes (billing).
+#   lint     Prettier + ESLint on the JS, rustfmt + clippy on the VM
+#   test     Rust unit tests, then the compiler, plugin and runtime suites (real wasm)
+#   fuzz     2000 random programs, reference interpreter against the real VM
+#   browser  the three demos and the playground, built and driven in headless Chromium
 #
-# SECURITY: this workflow has a `pull_request` trigger, and self-hosted runners
-# execute job code on our own machine. A fork PR must therefore NEVER run here,
-# or an outside contributor could run arbitrary code on the host. Every job is
-# gated on `is-trusted` below, which is true only for pushes and for PRs that
-# come from a branch in THIS repository (not a fork). Fork PRs are skipped
-# entirely. (Public-repo note: review this before accepting outside PRs.)
+# SECURITY: a pull request can change this file, so nothing written here can keep a fork
+# from running its own code. What limits the damage is where that code runs: a throwaway
+# GitHub-hosted VM, with a read-only token and no secrets. Keep it that way:
+#   - never register a self-hosted runner on this repository: a pull request can add a
+#     workflow that targets it, whatever this file says;
+#   - never switch the trigger to pull_request_target, which runs with the base
+#     repository's token and secrets;
+#   - never read a secret here. TS2VAULT_KEY_B stays unset on purpose: the tests expect
+#     the default key, and only a production build refuses it (M39).
+# See docs/ci.md for the maintainer's part of this.
 
 on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run it replaces. Every push run gets a group
+# of its own (its run id): in a shared group GitHub also drops runs that are still queued,
+# even with cancel-in-progress off, and then a commit on main could end up with no result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Gate: only pushes, and PRs whose source branch lives in this repo (not a
-  # fork), are allowed to run on the self-hosted host. Other jobs depend on this
-  # and inherit the same `if`, so a fork PR runs nothing on our machine.
-  gate:
-    runs-on: [self-hosted, macOS, ARM64]
-    if: >-
-      github.event_name == 'push' ||
-      github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - name: Trusted trigger
-        run: echo "event=${{ github.event_name }} — trusted, running on self-hosted"
-
-  # Lint gate: Prettier --check (JS formatting) + ESLint (correctness rules, zero
-  # warnings) on the JS packages, and rustfmt --check + clippy -D warnings on the
-  # shipped wasm VM. Prettier owns whitespace/quotes/semicolons; ESLint owns real
-  # defects — bad React hook deps, undeclared/unused vars — and clippy the
-  # untrusted-bytecode VM. The two JS tools don't overlap (ESLint carries no
-  # formatting rules), so there's nothing to disable between them. clippy is
-  # scoped to the wasm32 target (the artifact that ships) so the hand-rolled
-  # byte-building style in the Rust test module isn't disturbed. Runs in parallel
-  # with test/fuzz/browser; shares the gate so a fork PR never runs here.
   lint:
-    needs: gate
-    runs-on: [self-hosted, macOS, ARM64]
+    # The image is pinned, so a move to a newer Ubuntu is a commit that CI checks.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable) + wasm32 target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
-
-      # See the test job: self-hosted shim robustness.
-      - name: Ensure cargo on PATH
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" --version || {
-            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
-            exit 1
-          }
-
-      - name: Cache cargo
-        uses: actions/cache@v4
+          persist-credentials: false
+      - uses: ./.github/actions/setup
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/ts2vault-vm/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+          build-vm: "false"
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install workspaces
-        run: npm ci || npm install
-
+      # Prettier owns formatting and ESLint owns correctness, so they do not overlap.
       - name: Prettier (JS formatting)
         run: npm run format:check
 
@@ -90,205 +57,82 @@ jobs:
       - name: rustfmt --check
         run: npm run lint:rs:fmt
 
+      # Scoped to wasm32, the target that ships.
       - name: clippy -D warnings (wasm32)
         run: npm run lint:rs:clippy
 
   test:
-    needs: gate
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable) + wasm32 target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          targets: wasm32-unknown-unknown
-
-      # Self-hosted robustness: ensure ~/.cargo/bin is on PATH for later steps and
-      # fail fast with a clear message if the rustup shim is momentarily broken
-      # (we've seen the shim flake right after a background rustup self-update,
-      # which otherwise surfaces as a cryptic "cargo: command not found").
-      - name: Ensure cargo on PATH
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" --version || {
-            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
-            exit 1
-          }
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/ts2vault-vm/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      # The e2e suite loads this artifact from disk; build it before any JS test.
-      - name: Build VM to wasm32
-        run: |
-          cargo build --release --target wasm32-unknown-unknown \
-            --manifest-path crates/ts2vault-vm/Cargo.toml
+          persist-credentials: false
+      - uses: ./.github/actions/setup
 
       - name: Rust VM tests
-        run: cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
+        run: npm run test:vm
 
-      # One root install wires every workspace (compiler/runtime/vite + demo) and
-      # hoists shared deps (typescript). No per-package installs needed.
-      - name: Install workspaces
-        run: npm ci || npm install
-
-      # compiler + vite-plugin + runtime (real-wasm e2e) via the workspace script.
-      # The Vite plugin tests drive load()/buildStart()/rotateSeed and assert no
-      # plaintext logic leaks; the runtime e2e loads the wasm built above and
-      # proves JS/Rust crypto/layout/digest agree byte-for-byte.
+      # The runtime e2e suite loads the wasm built above and checks that the JS and Rust
+      # crypto, layout and digest agree byte for byte.
       - name: JS tests (compiler + plugin + runtime)
         run: npm run test:js
 
-  # Differential fuzzing (M31): generate thousands of random in-subset programs
-  # and assert the plain-reading reference interpreter and the real wasm VM
-  # agree tick-by-tick on state, traps and draws — on BOTH codegens, at every
-  # flattenChunk setting. This is the check that found the M16/M17/M19 semantic
-  # bugs; before M31 it only ran by hand. Now a fixed-size sweep runs per push,
-  # in parallel with `test` and `browser`.
-  #
-  # Seed window ROTATES per run (keyed off the run number) so successive pushes
-  # explore different regions of the generator's space, accumulating coverage
-  # over time rather than re-checking the same 2000 programs forever. A mismatch
-  # prints the exact seed to reproduce locally with `fuzz/run.mjs 1 <seed>`.
-  # FUZZ_MIN_OK is a shrink guard: fail if the generator stopped producing
-  # runnable programs (so the sweep would "pass" while covering nothing).
+  # Differential fuzzing (M31): random in-subset programs must behave identically in the
+  # plain-reading reference interpreter and in the real VM (state, traps, draws), on both
+  # codegens and at every flattenChunk setting.
   fuzz:
-    needs: gate
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-24.04
+    # 200 seeds took 86 s on a hosted runner, so 2000 need about 15 minutes.
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable) + wasm32 target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
+      - uses: ./.github/actions/setup
 
-      # See the test job: self-hosted shim robustness.
-      - name: Ensure cargo on PATH
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" --version || {
-            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
-            exit 1
-          }
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/ts2vault-vm/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      # The fuzzer loads this artifact and runs the real VM against the
-      # reference, so build it before running.
-      - name: Build VM to wasm32
-        run: |
-          cargo build --release --target wasm32-unknown-unknown \
-            --manifest-path crates/ts2vault-vm/Cargo.toml
-
-      - name: Install workspaces
-        run: npm ci || npm install
-
-      # ~2000 seeds (~7–8 min on this host). The start seed rotates by run so
-      # each push covers a fresh window; the window is large enough that runs
-      # overlap very little. FUZZ_MIN_OK=0.4 fails if under 40% of compared
-      # ticks complete (the slice floor is 0.5; 0.4 leaves headroom for the
-      # larger, more varied sweep while still catching a real generator shrink).
-      - name: Differential fuzz (2000 seeds, rotating window)
+      # Run N covers seeds N*2000+1 .. N*2000+2000, so consecutive runs never repeat a seed
+      # and coverage adds up over time. A re-run keeps its run number and with it the same
+      # seeds, so a failure reproduces. The modulo keeps every seed below 2^31.
+      # A mismatch prints its seed; reproduce it with
+      # `node packages/compiler/fuzz/run.mjs 1 <seed>`.
+      # FUZZ_MIN_OK fails the job if under 40% of the compared ticks complete, which would
+      # mean that the generator stopped producing runnable programs.
+      - name: Differential fuzz (2000 seeds, new window every run)
         env:
           FUZZ_COUNT: "2000"
-          FUZZ_START: "${{ github.run_number }}001"
           FUZZ_MIN_OK: "0.4"
-        run: node packages/compiler/fuzz/run.mjs
+        run: |
+          export FUZZ_START=$(( GITHUB_RUN_NUMBER % 1000000 * FUZZ_COUNT + 1 ))
+          echo "seeds $FUZZ_START to $(( FUZZ_START + FUZZ_COUNT - 1 ))"
+          node packages/compiler/fuzz/run.mjs
 
-  # Real-browser e2e: builds the demo and drives it in headless Chromium,
-  # verifying the whole shipped path (plugin-emitted module + VM wasm
-  # instantiated in-browser + canvas render loop + input-driven ticks), which
-  # the Node suite can't cover. Separate job so it runs in parallel.
+  # The shipped path the Node suites cannot cover: the plugin's output and the VM wasm
+  # loaded by a real browser, the canvas render loop, and input-driven ticks.
   browser:
-    needs: gate
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable) + wasm32 target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
+      - uses: ./.github/actions/setup
 
-      # See the test job: self-hosted shim robustness.
-      - name: Ensure cargo on PATH
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" --version || {
-            echo "cargo shim is broken on this runner; re-run after 'rustup self update' / reinstall." >&2
-            exit 1
-          }
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/ts2vault-vm/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      # The plugin ships this wasm; build it before the demo build.
-      - name: Build VM to wasm32
-        run: |
-          cargo build --release --target wasm32-unknown-unknown \
-            --manifest-path crates/ts2vault-vm/Cargo.toml
-
-      # One root install wires the whole workspace (demo -> plugin -> compiler,
-      # which imports `typescript`). The root workspace hoists it; no per-package
-      # installs needed.
-      - name: Install workspaces
-        run: npm ci || npm install
-
-      # Cache the Playwright browser download across runs.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
-        id: pw-cache
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      # macOS self-hosted: no `--with-deps` (that's apt-based, Linux-only). The
-      # Chromium bundle Playwright downloads runs on macOS without extra system
-      # packages.
+      # --with-deps also installs the system libraries Chromium needs. Those live outside
+      # the browser download, so caching the download would not save this step.
       - name: Install Playwright Chromium
-        working-directory: examples/demo-react
-        run: npx playwright install chromium
+        run: npx --no -- playwright install --with-deps chromium
 
-      # All three demos (React/Vue/Svelte) plus the playground build their
-      # production bundle and run their Playwright suite against it, so a break
-      # in any official binding — including the canvas render loop and the
-      # playground's in-browser compile path, which the Node tests can't
-      # exercise — fails CI. Each app's webServer builds + previews itself.
+      # Each app's Playwright config builds and serves its own production bundle.
       - name: Browser e2e (all demos + playground)
         run: npm run test:e2e:all
+
+      # The runner is gone after the job, so keep the traces of a failure.
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-traces
+          path: examples/*/test-results
+          if-no-files-found: ignore
+          retention-days: 7
