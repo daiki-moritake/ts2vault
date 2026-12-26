@@ -240,6 +240,23 @@ test("if no VM has the key, the error lists every file that was tried", async (t
   assertNoKey(msg, "the error");
 });
 
+test("if the VM of the package fits no key, the error names the package versions", async (t) => {
+  // As in an install that combines the plugin with a compiler of another version.
+  const other = await checkout(t, { bundled: pickyWasm(0) });
+  for (const opts of [{ allowDefaultKeyB: true }, { keyB: KEY }]) {
+    const msg = await message(other.shipped(opts));
+    assert.match(msg, /key mismatch or stale VM/);
+    assert.match(msg, /If you installed the packages: .*have to\s+be the same version/);
+    assert.match(msg, /npm ls @ts2vault\/vite @ts2vault\/compiler @ts2vault\/runtime/);
+  }
+  // With the right VM and a private key, the versions are not the problem.
+  if (!crateWasm()) return;
+  const keys = await checkout(t, { bundled: crateWasm() });
+  const msg = await message(keys.shipped({ keyB: KEY }));
+  assert.match(msg, /built with the public default key/);
+  assert.doesNotMatch(msg, /same version/);
+});
+
 test("an app inside the checkout finds the crate build without any path option", async (t) => {
   if (!crateWasm()) return t.skip("VM not built (npm run build:vm)");
   const repo = await checkout(t, { crate: crateWasm() });
@@ -257,21 +274,22 @@ test("a module can be reproduced from its rotateSeed ledger entry, the source an
   if (!crateWasm()) return t.skip("VM not built (npm run build:vm)");
   // hash() is folded with a seed of its own while compiling.
   const source = 'let h: i32;\nexport function tick(): void { h = hash("WIN") + 3; }\n';
-  for (const flatten of [true, false]) {
+  for (const shape of [{}, { flatten: false }, { fuseRate: 0.9, weaveRate: 0.4 }]) {
     const root = await tempDir(t);
     const src = await put(join(root, "game.ts2"), source);
-    const plugin = ts2vault({ allowDefaultKeyB: true, rotateSeed: true, flatten, nonce: 5 });
+    const plugin = ts2vault({ allowDefaultKeyB: true, rotateSeed: true, ...shape, nonce: 5 });
     const ctx = await start(plugin, { root });
     const out = await plugin.load.call(ctx, `${src}?vault`);
     await plugin.buildEnd.call(ctx);
 
     const text = await readFile(join(root, "ts2vault-build-manifest.json"), "utf8");
     const [entry] = JSON.parse(text).modules;
+    for (const [option, value] of Object.entries(shape)) assert.equal(entry[option], value);
     const again = compile(source, { ...entry, keyB: DEFAULT_KEY_B });
     assert.equal(
       Buffer.from(again.module).toString("base64"),
       out.match(/_b64 = "([^"]+)"/)[1],
-      `flatten: ${flatten}`,
+      JSON.stringify(shape),
     );
   }
 });

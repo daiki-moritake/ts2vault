@@ -2,75 +2,113 @@
 
 > English version: [cli.en.md](cli.en.md)
 
-Vite プラグインが最も手軽ですが、それは Vite 上でしか動きません。`ts2vault
-compile` CLI はその制約を外します。`.ts2` モジュールを**ポータブルな成果物**
-（JSON ファイル）にコンパイルし、Next.js / webpack・esbuild・素の `<script>`・
-サーバなど、どんなツールチェーンでも読み込めるようにします。プラグインが生成する
-のとまったく同じ暗号化モジュールを出力し、バイトは一切変えず、強度も下げません。
+Vite プラグインは Vite でしか動きません。Next.js・webpack・esbuild・素の `<script>`・サーバーなど、
+ほかの環境で使うときは CLI を使います。`.ts2` を**成果物**（JSON ファイル 1 つ）にコンパイルし、
+VM の wasm と一緒に配信します。暗号化と難読化の内容は、プラグインが出力するものと同じです。
 
-CLI は `@ts2vault/compiler` に同梱（その `bin`）されているので、そのパッケージを
-入れれば `npx ts2vault`、monorepo のチェックアウトでは
-`node packages/compiler/bin/ts2vault.js` で使えます。
+## 準備
+
+CLI は `@ts2vault/compiler` に、実行側は `@ts2vault/runtime` に入っています。
+[quickstart.md の手段 A](quickstart.md#手段-a--tarball-を作って入れる推奨) で tarball を作り、
+自分のアプリのフォルダで次を実行します。
+
+<!-- smoke: cli-install -->
+```bash
+npm install ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-runtime-*.tgz
+```
+
+**サーバーで成果物を読み込むなら、コンパイラに `-D` を付けないでください。** 読み込むコードは、
+実行時に `@ts2vault/compiler/artifact` を import します。本番用のインストール
+（`npm ci --omit=dev`）では開発用の依存が入らないので、`-D` だと起動に失敗します。成果物を読むのが
+ブラウザ向けのバンドルだけなら、コンパイラは `-D` でも構いません。
+
+コンパイルだけなら Rust は不要です。一緒に配信する VM の wasm は、`ts2vault` のリポジトリで
+`npm run build:vm` を実行して作ります。こちらには Rust が必要です。
 
 ## 使い方
 
-```bash
-# logic.ts2 -> logic.vault.json にコンパイルし、VM wasm を隣にコピー
-ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm
+例として、2 つの数を足すだけのロジックを用意します。
 
-# 再現可能（バイト一致）ビルド：--seed が全難読化シードを固定します
-ts2vault compile src/logic.ts2 -o logic.vault.json --seed 0x2024
+<!-- smoke: cli-logic -->
+```ts
+// src/logic.ts2
+let a: i32;
+let b: i32;
+let sum: i32;
 
-# 独自の分割鍵で本番ビルド（VM wasm の keyB と一致している必要あり）
-TS2VAULT_KEY_B=0x... ts2vault compile src/logic.ts2 -o logic.vault.json --require-key-b
-```
-
-全オプションは `ts2vault compile --help` を参照。主なもの:
-
-| オプション | 意味 |
-| --- | --- |
-| `-o, --out <file>` | 成果物の出力先（既定: `<input>.vault.json`）。 |
-| `--copy-wasm` | VM wasm を成果物の隣にコピーし、2 ファイルで自己完結に。 |
-| `--wasm <file>` | 特定の VM wasm を指定（なければ `@ts2vault/vite` 同梱版、なければ monorepo の crate ビルド）。 |
-| `--seed <n>` | ビルドを固定しバイト再現可能に（静止時/レイアウト/平坦化/ハッシュの各シードを導出）。 |
-| `--key-b <n>` | 分割鍵の秘密。VM wasm に焼き込んだ値と一致している必要があります。 |
-| `--require-key-b` | `keyB` が公開既定値のままなら fail-closed（プラグインが本番ビルドに課すのと同じ M39 ハードニング）。 |
-| `--no-flatten` | 制御フロー平坦化を無効化（小さく、難読化は弱く）。 |
-
-## 成果物
-
-```jsonc
-{
-  "format": 1,
-  "module": "<暗号化バイトコードの base64>",
-  "seed": 8228,
-  "nonce": 0,
-  "globals": ["a", "b", "sum"],
-  "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
-  "srcMap": [ /* トラップ報告用の pc -> {line,col} */ ],
-  "wasm": "ts2vault_vm.wasm",
-  // 診断専用（実行には不要）:
-  "bytecodeVersion": 9, "plaintextSize": 123, "build": { ... }, "report": { ... }
+export function tick(): void {
+  sum = a + b;
 }
 ```
 
-分割鍵の秘密半分（`keyB`）は成果物に**決して書き込まれません** — それは配布バンドル
-ではなく VM wasm 側に存在します。
+VM をビルドし、ロジックをコンパイルして、VM の wasm を成果物の隣にコピーします。`public/` が
+なければ作られます。
 
-## 任意のバンドラで読み込む
+<!-- smoke: cli-compile -->
+```bash
+VM=../ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm
+(cd ../ts2vault && npm run build:vm)
+npx ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm --wasm "$VM"
+```
 
+**この 2 ファイルを一緒に配信すれば、そのまま動きます。** VM のビルドは、一度済ませれば鍵を
+変えるまで省けます。コピーの前に、その VM でモジュールが開けることを確かめるので、鍵の違う
+組み合わせはここでエラーになります。`@ts2vault/vite` も入っているアプリや、ts2vault のリポジトリの
+中では、`--wasm` を省略できます。
+
+**本番用には、自分だけの鍵を使います。** 同じ鍵で VM とモジュールの両方をビルドしてください。
+`--require-key-b` を付けると、鍵の設定を忘れたときに失敗します。
+
+<!-- smoke: cli-release -->
+```bash
+export TS2VAULT_KEY_B=$(node -p '"0x" + require("crypto").randomBytes(4).toString("hex")')
+echo "$TS2VAULT_KEY_B"          # この値を、パスワードと同じように保管する
+
+VM=../ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm
+(cd ../ts2vault && npm run build:vm)
+npx ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm --wasm "$VM" --require-key-b
+```
+
+主なオプションです。全部を見るには `npx ts2vault compile --help` を実行してください。
+
+| オプション | 意味 |
+| --- | --- |
+| `-o, --out <file>` | 成果物の出力先（既定は `<入力のパス>.vault.json`）。フォルダがなければ作る |
+| `--copy-wasm` | VM の wasm を成果物の隣にコピーする。モジュールを開けない VM ならエラーにする |
+| `--wasm <file>` | 使う VM の wasm。省略すると、インストール済みの `@ts2vault/vite`、ts2vault のリポジトリのビルド結果の順に探す |
+| `--key-b <n>` | 分割鍵。VM に埋め込んだ値と同じにする。環境変数 `TS2VAULT_KEY_B` で渡すほうが安全（コマンドの履歴に残らない） |
+| `--require-key-b` | 鍵が公開の既定値のままなら失敗する |
+| `--seed <n>` | 毎回同じバイト列を出力する。**テスト専用**（下記） |
+| `--no-flatten` | 制御フローの平坦化をやめる。小さくなるが、保護は弱くなる |
+| `--weave-rate <r>`・`--fuse-rate <r>` | ダミー命令の割合と、演算を融合する割合（0 と 1 の間の数。既定は 0.0625 と 0.5）。下げると小さく速くなるが、難読化は薄くなる（[実測](design/deobf-cost-metric.md#2-量は何で決まり何を代償にするか)） |
+| `--src-map` | trap が起きた `.ts2` の行を引く表を含める。本物のコードとデコイ（偽の経路）を見分ける手がかりにもなるので、**公開するビルドでは付けない**（[理由](security.md#7-限界正直に)） |
+| `--diagnostics` | 残りのシード・保護レポート・暗号化する前のサイズを含める。シードがあると難読化の多くを元に戻せるので、**この成果物は公開しない** |
+| `--pretty` | JSON を読みやすく整形する |
+
+> **`--seed` を本番ビルドに使わないでください。** 何も指定しなければ、難読化に使う乱数（シード）は
+> 毎回変わります。`--seed` を付けると、そのすべてが 1 つの値から計算されます。その値は成果物に
+> 書かれるので、本来は公開されないシードまで、誰でも計算できるようになります。使うと CLI が警告を
+> 出します。同じ成果物を後から作り直したいときは、
+> [別の方法](#公開した成果物を再現する)を使ってください。
+
+## 動かす
+
+成果物は、`@ts2vault/compiler/artifact` の `deserializeArtifact` で読み込みます。この入口は
+コンパイラ本体を含まないので、アプリのバンドルは大きくなりません。
+
+<!-- smoke: cli-browser -->
 ```js
-// /artifact から import すると、コンパイラ（と TypeScript）がバンドルに入りません。
 import { deserializeArtifact } from "@ts2vault/compiler/artifact";
 import { loadVm, VaultController } from "@ts2vault/runtime";
 
-// 1. バンドラがアセットを公開する方法で JSON を読む（import / fetch / fs など）
-const logic = deserializeArtifact(await (await fetch("/logic.vault.json")).json());
+// 1. 成果物を取得する
+const url = new URL("/logic.vault.json", location.href);
+const logic = deserializeArtifact(await (await fetch(url)).json());
 
-// 2. 成果物が指す VM wasm を読み込む
-const vm = await loadVm(fetch(new URL(logic.wasm, location.href)));
+// 2. 隣にある VM の wasm を読み込む
+const vm = await loadVm(new URL(logic.wasm, url));
 
-// 3. 駆動する。VaultController はフレームワーク非依存
+// 3. スロットに書き込み、実行し、読み取る
 const ctrl = new VaultController(vm, logic, {
   onTrap: (info) => console.warn("trap", info),
 });
@@ -79,14 +117,103 @@ ctrl.tick();
 console.log(ctrl.get("sum")); // 13
 ```
 
-`deserializeArtifact` は base64 の `module` を `Uint8Array` に、`globalIndex` の
-エントリ配列を `Map` に戻すので、返り値は低レベルの
-`VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce,
-logic.srcMap)` にもそのまま渡せます。
+サーバーなど Node.js で動かすときは、ファイルから読み込みます。ビルドが正しくできたかを手元で
+確かめるのにも使えます。
 
-## 正直な限界
+<!-- smoke: cli-node -->
+```js
+// check.mjs
+import { readFile } from "node:fs/promises";
+import { deserializeArtifact } from "@ts2vault/compiler/artifact";
+import { loadVm, VaultController } from "@ts2vault/runtime";
 
-成果物はプラグインが出荷するのと同じ難読化・暗号化済みモジュールで、CLI は配送
-経路が違うだけです。[security.md](security.md) の記載はそのまま当てはまります —
-難読化は静的解析のコストを上げますが、動的トレースを不可能にはしません。CLI も
-それ以上を主張しません。本当の信頼境界（正となるチェック）はサーバに置いてください。
+const logic = deserializeArtifact(await readFile("public/logic.vault.json", "utf8"));
+const vm = await loadVm(await readFile(`public/${logic.wasm}`));
+
+const ctrl = new VaultController(vm, logic);
+ctrl.set("a", 6).set("b", 7);
+ctrl.tick();
+console.log(ctrl.get("sum"));
+```
+
+<!-- smoke: cli-check -->
+```bash
+node check.mjs                  # 13 と表示される
+```
+
+React・Vue・Svelte のバインディングにも、`logic` をそのまま渡せます。その場合は、`logic.wasm` を
+`new URL(logic.wasm, url).href` に置き換えてから渡してください。
+
+## 成果物の中身
+
+<!-- smoke: cli-artifact -->
+```json
+{
+  "format": 1,
+  "module": "暗号化されたバイトコード（base64）",
+  "seed": 8228,
+  "nonce": 0,
+  "globals": ["a", "b", "sum"],
+  "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
+  "srcMap": [],
+  "wasm": "ts2vault_vm.wasm",
+  "bytecodeVersion": 9
+}
+```
+
+- 入っているのは、読み込みに必要なものと、どの VM が必要かを示す `bytecodeVersion` だけです。
+  プラグインの本番ビルドと同じく、難読化に使った残りのシードや、適用した難読化の集計は書かれません。
+- **鍵（`keyB`）は決して書き込まれません。** 鍵は VM の wasm の中にだけあります。
+- `srcMap` は、`--src-map` を付けなければ空です。trap が起きても、`onTrap` には名前とコード上の
+  位置（`pc`）が渡されます。付けると、`.ts2` の行と桁も分かるようになります（ソースコードは
+  含みません）。
+- `--diagnostics` を付けると、`plaintextSize`（暗号化する前のサイズ）・`build`（残りのシード）・
+  `report`（保護レポート）が加わります。
+- `wasm` は、成果物から見た VM のファイル名です。VM が成果物と同じフォルダ（か、その下）に
+  ないときは、この項目は書かれません。その場合は、VM の URL を自分で `loadVm()` に渡してください。
+
+## 公開した成果物を再現する
+
+出荷したものと同じバイト列を後から作り直したいときも、`--seed` は使わないでください（理由は
+[上記](#使い方)）。代わりに、互いに無関係な乱数を 4 つ選んで記録しておき、短いスクリプトで
+ビルドします。
+
+<!-- smoke: cli-rebuild -->
+```js
+// rebuild.mjs
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { compile, serializeArtifact } from "@ts2vault/compiler";
+import { parseU32 } from "@ts2vault/compiler/keys";
+
+// この確認がないと、鍵の設定を忘れたときに、公開されている既定の鍵が黙って使われる
+const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
+if (keyB === undefined) throw new Error("set TS2VAULT_KEY_B to the key of the VM you shipped");
+
+// 1 回目はシードを選んで記録し、2 回目からは同じ記録を使う
+const RECORD = "build-seeds.json";
+if (!existsSync(RECORD)) {
+  const [seed, layoutSeed, flattenSeed, hashSeed] = crypto.getRandomValues(new Uint32Array(4));
+  writeFileSync(RECORD, JSON.stringify({ seed, layoutSeed, flattenSeed, hashSeed }));
+}
+
+const seeds = JSON.parse(readFileSync(RECORD, "utf8"));
+const result = compile(readFileSync("src/logic.ts2", "utf8"), { ...seeds, keyB });
+writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result)));
+```
+
+<!-- smoke: cli-rebuild-run -->
+```bash
+node rebuild.mjs                # VM の wasm は、先に --copy-wasm で隣にコピーしておく
+```
+
+`TS2VAULT_KEY_B` には、VM をビルドしたときと同じ値を設定しておきます。設定がなければ、スクリプトは
+何も書かずに止まります。記録・鍵・ソース・ts2vault のバージョンが同じなら、同じバイト列になります。
+4 つのシードのうち、成果物から直接読めるのは `seed` だけです。**`build-seeds.json` は公開もコミットも
+しないでください。** Vite プラグインでは、`rotateSeed: true` を指定すると、同じ役割の台帳が自動で
+残ります（[security.md](security.md#5-鍵ローテーション)）。
+
+## 限界
+
+CLI で作った成果物の強さは、プラグインで作ったものと同じで、[security.md](security.md) の説明が
+そのまま当てはまります。難読化は静的解析のコストを上げますが、実行の様子を追う動的トレースは
+防げません。最終的な判定（正となるチェック）はサーバーに置いてください。

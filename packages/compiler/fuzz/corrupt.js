@@ -8,6 +8,7 @@
 // declares (zz).
 
 import ts from "typescript";
+import { tsParseRejects } from "./generate.js";
 
 // In place of a value. `@` stands for the expression that was there.
 const EXPRESSIONS = [
@@ -66,6 +67,7 @@ const EXPRESSIONS = [
   "((@), 1)",
   "(KH = 1)",
   "(arr[0]++)",
+  "((@) >>> 0)",
   "typeof (@)",
   "void 0",
   // syntax that would mean nothing if it were ignored
@@ -100,6 +102,7 @@ const STATEMENTS = [
   "rect(1, 2);",
   "arr[0] ??= 1;",
   "arr[0] **= 2;",
+  "arr[0] >>>= 32;",
   "KH + 1;",
   "var zz: i32 = 1;",
   "let zz: i32;",
@@ -177,20 +180,23 @@ export function corrupt(src, n) {
   const kind = n % kinds;
   // A different place each time round the list (Knuth's multiplicative hash).
   const place = Math.imul(n + 1, 0x9e3779b1) >>> 0;
-  let from;
-  let end;
-  let what;
-  if (kind < EXPRESSIONS.length) {
-    const node = values[place % values.length];
-    from = node.getStart();
-    end = node.end;
-    what = EXPRESSIONS[kind].replace("@", node.getText());
-  } else {
-    from = statements[place % statements.length].getStart();
-    end = from;
-    what = `${STATEMENTS[kind - EXPRESSIONS.length]} `;
+  const isExpression = kind < EXPRESSIONS.length;
+  const places = isExpression ? values : statements;
+  // TypeScript reads the `<` of `a < (b > (c))` as the start of type arguments and
+  // reports a syntax error there. A fragment that begins with a parenthesis or a
+  // backtick can turn `a < (b > c)` into that, and the error is then not about the
+  // fragment: take the next place instead.
+  for (let i = 0; i < places.length; i++) {
+    const node = places[(place + i) % places.length];
+    const from = node.getStart();
+    const end = isExpression ? node.end : from;
+    const what = isExpression
+      ? EXPRESSIONS[kind].replace("@", node.getText())
+      : `${STATEMENTS[kind - EXPRESSIONS.length]} `;
+    const broken = src.slice(0, from) + what + src.slice(end);
+    if (!tsParseRejects(broken)) return { src: broken, what, from, to: from + what.length };
   }
-  return { src: src.slice(0, from) + what + src.slice(end), what, from, to: from + what.length };
+  throw new Error(`corrupt: no place in this program for fragment ${kind}`);
 }
 
 /** How many different fragments corrupt() has. */

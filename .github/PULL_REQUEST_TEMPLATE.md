@@ -16,6 +16,7 @@
 - [ ] `npm run lint` passes (prettier / eslint / rustfmt / clippy)
 - [ ] Added or updated tests for the behavior changed
 - [ ] (if codegen/assembler/VM touched) differential fuzzer still agrees
+- [ ] (if `docs/quickstart*` or `docs/cli*` touched) `npm run test:install` passes
 
 ## Compatibility
 

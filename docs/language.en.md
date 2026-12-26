@@ -14,27 +14,46 @@ types for completion are in
 
 ## Editor-completion setup
 
-To treat `.ts2` as TypeScript and get completion and type checking for `i32` and the built-ins,
-extend the shipped config from your project's `tsconfig.json` / `jsconfig.json`:
+This gives you completion and descriptions for the built-ins, and marks typing mistakes, when you
+open a `.ts2` file in VS Code. In an app that has `@ts2vault/compiler` installed, create these two
+files.
 
-```jsonc
-// tsconfig.json
-{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+**1. Put a `tsconfig.json` in the folder of the `.ts2` files and list each of them.** Add every new
+`.ts2` file here. (TypeScript does not know the `.ts2` extension, so `"include"` cannot find them.)
+
+```json
+// src/logic/tsconfig.json
+{
+  "extends": "@ts2vault/compiler/tsconfig.ts2.json",
+  "files": ["score.ts2"]
+}
 ```
 
-Or put a triple-slash reference at the top of each `.ts2`:
+**2. Tell VS Code to open `.ts2` as TypeScript.**
 
-```ts
-/// <reference types="@ts2vault/compiler/ts2" />
+```json
+// .vscode/settings.json
+{
+  "files.associations": { "*.ts2": "typescript" }
+}
 ```
 
-> This is purely an **editing convenience**, not the full gatekeeper for the subset. The final
-> validation is done by the compiler's `CompileError`.
->
-> The shipped config **intentionally turns off** `strictNullChecks`. State slots
-> (`let x: i32;`) have no initializer and are **assigned by the host at runtime**, so TS's
-> use-before-assignment check would flag every read as a false positive. Checks for argument
-> count, undefined names, type mismatches, etc. still apply.
+**Do not change the `tsconfig.json` of the app itself.** The shipped config turns
+`strictNullChecks` off and adds global names such as `min` and `clear`. Applied to the whole app, it
+would weaken the app's type checking. In a folder of its own, as above, it affects only `.ts2`.
+
+Completion is a convenience. What decides whether something is valid `.ts2` is the compiler's
+`CompileError`. This is what the editor can and cannot tell you:
+
+- **Marked**: undefined names, a wrong number of arguments, assigning something that is not a number.
+- **Not marked**: decimal numbers, and much of the syntax outside the subset. The build finds those.
+- **Marked although it is valid `.ts2`**: the result of a comparison or of `!` used as a number
+  (`x = a > b`, `x = !a`), a character literal (`x = 'A'`), and a constant table with a length
+  (`const K: i32[3] = [1, 2, 3]`). TypeScript leaves no way around this. Write `x = a > b ? 1 : 0`,
+  `x = a ? 0 : 1`, `x = 65` and `const K: i32[] = [1, 2, 3]` and the marks are gone.
+- **Does not work**: the native TypeScript 7 (the VS Code setting `js/ts.experimental.useTsgo`)
+  cannot load `.ts2` files. Use the TypeScript that comes with VS Code, which is the default. `tsc`
+  does not accept `.ts2` either.
 
 ## Types
 
@@ -63,6 +82,7 @@ declaring the same name twice is an error even when the two are of different kin
 ```ts
 const W: i32 = 320;
 const MASK: i32 = 0xFF;
+const FP: i32 = 1 << 8;             // 1.0 in fixed point (8 fraction bits)
 const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 ```
 
@@ -113,22 +133,27 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
 - **Consumes no runtime slot.** Reads are expanded at compile time:
   - A **constant index** (`KEY[3]`) folds directly to that element's value. Out of range is a
     build error.
-  - A **dynamic index** (`KEY[i]`) lowers to a bounds-checked selection `Σ (i==k)*KEY[k]`. Out of
-    range traps `bad-global` at runtime (recoverable).
+  - A **dynamic index** (`KEY[i]`) lowers to a bounds check, a binary search for the run of at most 8
+    elements that holds `i`, and the sum `Σ (i==k)*KEY[k]` over that run. Out of range traps
+    `bad-global` at runtime (recoverable).
 - So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
   subject to obfuscation.
-- **A read with a runtime index costs steps in proportion to the length**: about 25 instructions per
-  element, for every read. A loop that reads `KEY[i]` for each `i` therefore costs the square of the
-  length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
-- `for (const v of KEY) { ... }` visits the elements in order, without that cost: about 500 instructions
-  per element plus the body, so about 1,000 elements with a short body fit in one tick.
+- **A read with a runtime index costs a few hundred instructions, however long the table is**: in a
+  loop, 200 to 300 on average, and outside loops about 700, where the code is
+  [obfuscated more densely](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs).
+  A table of only a few elements costs less, and so does a read outside loops from one of more than a
+  few hundred.
+- `for (const v of KEY) { ... }` visits the elements in order. A loop over the index that reads `KEY[i]`
+  costs about the same. With one assignment in the body, that is about 500 instructions per element on
+  average and about 800 in the slowest builds, so about 1,000 elements fit in one tick, and fewer with
+  a longer body.
 - It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
   fixed-length state slot (`let a: i32[N]`, below). Nested arrays (`[[1,2],[3,4]]`) aren't allowed.
 
 ### State slots
 
 ```ts
-let answer: i32;        // scalar state (the only window the host reads/writes)
+let guess: i32;         // scalar state (the only window the host reads/writes)
 let board: i32[9];      // fixed-length 1-D array (N is a positive integer literal)
 let grid: i32[8][8];    // multi-dimensional array, laid out contiguously row-major
 ```
@@ -155,7 +180,7 @@ function dmg(atk: i32, def: i32): i32 {
 }
 
 function reset(): void {      // void side-effect function
-  answer = 0;
+  guess = 0;
 }
 ```
 
@@ -201,12 +226,29 @@ written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md)
 | Operand stack (`STACK_CAP`) | 1,024 elements (including args and locals) | `stack-overflow` |
 
 - The default control-flow flattening routes each statement through a dispatcher, so it uses more
-  instructions than straight-line code (`flatten: false`) — roughly a few times as many. Give
-  heavy loops headroom under `STEP_LIMIT`.
+  instructions than straight-line code (`flatten: false`): 4 to 6 times as many in the four programs of
+  `node packages/compiler/bench/steps.mjs --seeds 300`. Give heavy loops headroom under `STEP_LIMIT`.
 - The compiler post-optimizes the emitted bytecode: it folds constant subexpressions and strips
   redundant `0`/`1` normalization and identity ops like `x + 0` / `x * 1` from desugaring, cutting
   the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
   folded, so they still trap at runtime as before. Obfuscation is unaffected.
+
+**The instruction count differs between builds of the same source**, because the obfuscation passes are
+randomized. A loop that passes today can trap after the next build. For example, this is a loop with one
+`if`/`else` in its body, with the default options, in 600 builds each:
+
+| Iterations per tick | Builds that trapped with `step-limit` |
+| --- | --- |
+| 1,000 | none (the highest count was about 720,000) |
+| 1,500 | 2 |
+| 2,000 | 32 |
+| 3,000 | 285 |
+
+With 1,000 iterations, the build that needed the most took more than four times the instructions of the
+one that needed the least. `getStats()` therefore returns the count of the last tick (`lastSteps`), the
+highest so far (`peakSteps`) and the limit (`stepLimit`). In development, the browser console shows a
+warning, once per module, when a tick passes a quarter of the limit. Then do less in one tick, or spread
+the work over several.
 
 ### Build-time limits
 
@@ -234,12 +276,13 @@ that points at the construct responsible.
   - about 290 `case` clauses;
   - about 1,400 elements of `hash(buf, N)`.
 
-  With `flatten: false` the code outside loops is woven and fused much more densely, so a table read
-  or a `hash()` there holds only about 480 elements.
+  With `flatten: false` a table or a `hash()` holds about as many elements, and a `switch` about 1,800
+  clauses.
 - The obfuscation passes are randomized, so the size of the same source changes from build to build.
-  Near the limit it moved by up to about 10% either way in those measurements. A program just under
-  the limit can fit in one build and not in the next. Leave some room, or fix the seeds (`--seed` on
-  the CLI, or `layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`).
+  Near the limit the largest build was about 10% bigger than the smallest, so a program just under
+  the limit can fit in one build and not in the next. Leave some room, or fix the seeds
+  (`layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`; `--seed` on the CLI fixes them too, but
+  [not for a public build](cli.en.md#rebuilding-a-public-artifact)).
 
 ## Statements
 
@@ -340,14 +383,15 @@ switch (state) {
 
 ## Expressions
 
-- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`).
+- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`). Results wrap around at
+  32 bits, so `*` is TypeScript's `Math.imul`, not its `*` ([below](#unsigned-numbers)).
 - **Exponentiation `**` (constant expression only)**: only when **both operands are constant**,
   like `2 ** 10`, it folds at compile time into 32-bit wrapping integer power (no VM instruction
   added). **Runtime `**` is unsupported** (`x ** 2` is a compile error → use repeated multiplication
   or a loop). Negative exponents are not allowed.
 - **Bitwise ops**: `& | ^ << >> >>>`. `>>` is arithmetic shift (sign-preserving), `>>>` is logical
   shift (zero fill). The shift amount is masked with `& 31` (same as JS). For bit packing, flags,
-  fixed-point `>>8`, and so on.
+  fixed-point `>>8`, and so on. `x >>> 0` is a build error ([below](#unsigned-numbers)).
 - Unary: `-x`, `+x` (identity), `!x` (logical not → 0/1), **`~x` (bitwise not)** (in 32-bit,
   `~x === -x - 1`; desugars to `SUB(NEG(x), 1)` with no VM instruction added).
 - Comparisons: `== === != !== < <= > >=` (→ 0/1).
@@ -418,6 +462,55 @@ switch (state) {
   **char literals `'A'`**, **enum members `E.M`**, parentheses, and const/state/local identifiers.
 - `++`/`--` are **not allowed in expressions** (statement only; `y = x++;` is an error).
 
+### Unsigned numbers
+
+TypeScript code writes `x >>> 0` to read a number as unsigned. An `i32` is always signed, so it would
+change nothing here: with `x = -5`, `(x >>> 0) % 7` is 6 in TypeScript and would be -5. That is why
+`x >>> 0` and `x >>>= 0` are build errors, and so is `>>>` by any other multiple of 32 written as a
+literal, a top-level `const`, an enum member, an element of a const array or an expression of these. The
+compiler does not look into variables: `x >>> n` with `n = 0` compiles and keeps the sign, even where
+`n` is a `const` declared inside a function. What to write instead depends on what the number is for:
+
+- **Only its bits matter**, as in most hash functions: leave `>>> 0` out. `^ & | ~ << >> >>>`, `+ -`
+  and `Math.imul` (written `*` here) give the same 32 bits either way. So does `==`, provided that in
+  TypeScript both sides are unsigned or both are signed.
+
+  **A plain `*` in TypeScript is different**: it rounds a product beyond 2^53 and loses the low bits,
+  which `*` here keeps. `h * 31` gives the same bits, but `(h * 16777619) >>> 0` and
+  `(s * 1103515245 + 12345) >>> 0` do not. If the two must agree, use `Math.imul` in TypeScript.
+- **It must not be negative**, as with a random number or an index: clear the sign bit.
+  `(x & 0x7fffffff) % n` is always from 0 to `n - 1`. For a negative `x` it can differ from what
+  `(x >>> 0) % n` gives in TypeScript.
+- **It must be the number TypeScript gives**, for example because a server computes it as well:
+
+| In TypeScript | In `.ts2` | Note |
+| --- | --- | --- |
+| `(h ^ x) >>> 0` | `h ^ x` | the same 32 bits, which may read as a negative number |
+| `(x >>> 0) % n` | `((x >>> 1) % n * 2 + (x & 1)) % n` | `n` from 1 to 1,073,741,824 |
+| `(a >>> 0) < (b >>> 0)` | `(a ^ 0x80000000) < (b ^ 0x80000000)` | `<=`, `>` and `>=` work the same way |
+| `Math.floor((x >>> 0) / 4294967296 * n)` | `((x >>> 16) * n + ((x & 0xffff) * n >>> 16)) >>> 16` | `n` from 0 to 65,536 |
+
+### Random numbers
+
+The VM has no random numbers of its own. The logic draws them from a seed that the host sets, for
+example with `crypto.getRandomValues(new Int32Array(1))[0]`. This is the generator known as mulberry32,
+and `random(6) + 1` rolls a die:
+
+```ts
+let seed: i32;                   // the host sets it once, to any number
+
+function random(n: i32): i32 {   // 0 to n - 1, for n >= 1
+  seed += 0x6d2b79f5;
+  let t: i32 = (seed ^ (seed >>> 15)) * (seed | 1);
+  t ^= t + (t ^ (t >>> 7)) * (t | 61);
+  return ((t ^ (t >>> 14)) & 0x7fffffff) % n;
+}
+```
+
+The same seed gives the same numbers, which helps with tests and replays. It also means that anyone who
+reads `seed` can predict them, and it is state, which the app can read. If a prediction would be worth
+something, draw the numbers on a server.
+
 ## Optional output channel (drawing built-ins)
 
 `clear` / `rect` / `number` are **one example of an optional structured output channel**, not the
@@ -425,6 +518,20 @@ point of the language. They merely append commands to an output buffer the host 
 VM's `EMIT` instruction), typically used for `<canvas>` rendering. The VM itself does not interpret
 the contents (see [bytecode.md](bytecode.md)). Bit-pattern values such as colors are passed as
 `0xRRGGBBAA` i32s. Logic that needs no output never calls them.
+
+The runtime's renderers (Canvas 2D, WebGL and WebGPU) paint the same picture from these commands:
+
+- **Every tick describes the whole picture.** It starts from an empty, transparent canvas. Nothing of
+  the previous tick stays, even if the tick does not call `clear()`.
+- **`clear(c)` is the background**, wherever in the tick it is called. If it is called twice, the last
+  color counts. With a translucent color, the page behind the canvas shows through.
+- **`rect` and `number` paint in the order of the calls.** A translucent color is blended with what is
+  below it, by the usual rule (source-over, as `fillRect` does).
+- **Edges are sharp.** With a display scale of 125 %, or on a zoomed page, an edge can fall between two
+  pixels of the screen. It then goes to the nearest one. A thin line never gets thinner than one pixel,
+  so it does not vanish.
+
+To leave a trail or to keep something on screen, draw it again in every tick.
 
 ## Unsupported (= build error)
 
@@ -445,7 +552,8 @@ destructuring, spread, optional chaining `?.` (also on an index or a call), type
 (`f<i32>(x)`, `i32<number>`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
 
 **Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
-`**`** (constant expression only; `x ** 2` is not allowed), `??` (nullish), the comma expression as
+`**`** (constant expression only; `x ** 2` is not allowed), `x >>> 0` (see
+[Unsigned numbers](#unsigned-numbers)), `??` (nullish), the comma expression as
 a value (`x = (a, b)`; it is allowed in statement position and in `for` init/update), implicit
 fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
 re-declaration in the same block, an initializer on state (top-level `let`), a function other than
@@ -459,10 +567,10 @@ Anything outside the subset throws a `CompileError` whose message carries the **
 and a **caret excerpt** of the offending line:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 4:22)
+ts2vault: only integer literals are allowed (no floats) (line 13:25)
 
-4 |   score = grade(answer, 0.5);
-                           ^
+13 |   score = grade(guess * 0.5);
+                             ^
 ```
 
 `CompileError` has `.line` / `.column` / `.reason` / `.frame`.
@@ -470,18 +578,19 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 ## Full example (scoring logic)
 
 ```ts
-let answer: i32;    // state slots (set/get from outside)
-let guess: i32;
-let score: i32;
-let attempts: i32;
+const ANSWER: i32 = 3776; // the answer; in a state slot, the app could read it
 
-function grade(a: i32, g: i32): i32 {
+let guess: i32;    // input
+let score: i32;    // output
+let attempts: i32; // output
+
+function grade(g: i32): i32 {
   // full marks on an exact match; lose points the farther off (floored at 0)
-  return a === g ? 100 : max(100 - abs(a - g), 0);
+  return g === ANSWER ? 100 : max(90 - abs(ANSWER - g), 0);
 }
 
 export function tick(): void {
-  score = grade(answer, guess);
+  score = grade(guess);
   attempts++;
 }
 ```

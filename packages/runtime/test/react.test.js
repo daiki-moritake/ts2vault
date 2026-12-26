@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { compile } from "../../compiler/src/index.js";
 import { withBrowser, logicOf, settle, WASM_BYTES } from "../test-support/dom.js";
 
 const SCORE = `
@@ -27,6 +28,12 @@ const GAME = `
   }
 `;
 const GAME_INITIAL = { divisor: 1 };
+
+// react-dom reads navigator while it loads. Node.js has a global of that name only since 21,
+// so without one in the test browser, everything below fails on Node.js 20 and nowhere else.
+test("the test browser brings its own navigator", async () => {
+  await withBrowser(({ window }) => assert.equal(globalThis.navigator, window.navigator));
+});
 
 // Imported once per process: React picks up the DOM when react-dom first loads.
 let lib = null;
@@ -246,6 +253,27 @@ test("useVaultCanvas: loop pauses and resumes, and recover() restarts after a tr
     assert.equal(raf.pending, 1);
     await run(raf.frame);
     assert.equal(ticks(), paused + 4);
+  });
+});
+
+// The other bindings pass the whole logic object on; these hooks take it apart.
+test("both hooks show the .ts2 file in the frame of a trap", async () => {
+  await withReact(async (t) => {
+    const { h, mount, run, useVault } = t;
+    const frames = [];
+    const opts = { initial: {}, onTrap: (i) => frames.push(i.frame) }; // divisor stays 0
+    const located = (source, file) => ({ ...logicOf(source), ...compile(source), file });
+
+    const api = {};
+    await mount(h(gameOf(t, located(GAME, "src/game.ts2"), api, opts)));
+    const score = located(SCORE, "src/score.ts2");
+    const Score = () => ((api.current = useVault(score, opts)), null);
+    await mount(h(Score));
+    await run(() => api.current.tick());
+    assert.deepEqual(
+      frames.map((f) => /at (.*:\d+):\d+$/.exec(f)?.[1]),
+      ["src/game.ts2:5", "src/score.ts2:5"],
+    );
   });
 });
 

@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts2vault, { formatReport } from "../src/index.js";
+import { compile } from "../src/compiler.js";
 import { keyedWasm } from "../test-support/vm.js";
 
 // A tiny but representative logic module (has state, a branch, arithmetic).
@@ -86,7 +87,10 @@ export function tick(): void {
 }`;
     const srcPath = join(dir, "game.ts2");
     await writeFile(srcPath, src);
-    const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath);
+    const out = await compileVia(
+      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, srcMap: true }),
+      srcPath,
+    );
 
     // Pull the literal array out of the `export const srcMap = [...]` line.
     const srcMap = parseEmittedSrcMap(out);
@@ -144,10 +148,14 @@ export function tick(): void {
     assert.ok(divEntry, "the division maps to line 4");
     assert.equal(divEntry.text, "  a = a / b;");
 
-    // PRODUCTION (command: "build"): NO entry carries any source text — the
-    // shipped table stays {pc, line, col} exactly as M36 decided.
+    // PRODUCTION (command: "build") with the table asked for: NO entry carries
+    // any source text, only {pc, line, col}.
     const prod = parseEmittedSrcMap(
-      await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath, "build"),
+      await compileVia(
+        ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, srcMap: true }),
+        srcPath,
+        "build",
+      ),
     );
     assert.ok(prod.length > 0, "prod srcMap is non-empty");
     for (const e of prod) {
@@ -156,11 +164,49 @@ export function tick(): void {
     }
     // And the production module source never contains the source line as text.
     const prodOut = await compileVia(
-      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }),
+      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, srcMap: true }),
       srcPath,
       "build",
     );
     assert.ok(!prodOut.includes("a = a / b"), "no .ts2 source text leaks into a production build");
+  });
+});
+
+test("a production build ships no pc→source table unless asked, and dev has one", async () => {
+  await withTmp(async (dir) => {
+    const srcPath = join(dir, "game.ts2");
+    await writeFile(srcPath, SRC);
+    const entries = async (command, opts) =>
+      parseEmittedSrcMap(
+        await compileVia(
+          ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, ...opts }),
+          srcPath,
+          command,
+        ),
+      ).length;
+
+    // The table names every span of code that came from the source and no decoy.
+    assert.equal(await entries("build", {}), 0, "production leaves it out by default");
+    assert.ok((await entries("serve", {})) > 0, "dev has it by default");
+    assert.ok((await entries("build", { srcMap: true })) > 0, "production can opt in");
+    assert.equal(await entries("serve", { srcMap: false }), 0, "dev can opt out");
+  });
+});
+
+test("the table a production build left out can be had again from its seed ledger", async () => {
+  await withTmp(async (dir) => {
+    const srcPath = join(dir, "game.ts2");
+    const manifest = join(dir, "seeds.json");
+    await writeFile(srcPath, SRC);
+    const plugin = ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, rotateSeed: true, manifest });
+    const out = await compileVia(plugin, srcPath);
+    await plugin.buildEnd();
+    const [entry] = JSON.parse(await readFile(manifest, "utf8")).modules;
+
+    const again = compile(SRC, entry);
+    const shipped = Buffer.from(out.match(/const _b64 = "([^"]+)";/)[1], "base64");
+    assert.ok(shipped.equals(again.module), "the same module, so the table fits its offsets");
+    assert.ok(again.srcMap.length > 0);
   });
 });
 
@@ -358,14 +404,15 @@ test("vaultTarget matches ?vault and Vite's ?import&vault, ignores others", asyn
     const ctx = {
       emitFile: () => "REF",
       error: (m) => {
-        throw new Error(m);
+        throw new Error(m.message);
       },
     };
 
     assert.notEqual(await plugin.load.call(ctx, src + "?vault"), null);
     assert.notEqual(await plugin.load.call(ctx, src + "?import&vault"), null);
     assert.equal(await plugin.load.call(ctx, src + "?url"), null);
-    assert.equal(await plugin.load.call(ctx, src), null);
+    assert.equal(await plugin.load.call(ctx, join(dir, "game.js")), null);
+    await assert.rejects(plugin.load.call(ctx, src), /without "\?vault"/);
   });
 });
 
@@ -510,7 +557,7 @@ test("M54: formatReport renders the applied obfuscation with the dynamic-tracing
     bytecodeVersion: 9,
   };
   const out = formatReport("/x/game.ts2", r);
-  assert.match(out, /game\.ts2 — protection report \(146 real ops protected\)/);
+  assert.match(out, /game\.ts2 — protection report \(146 VM ops, dispatcher and decoys included\)/);
   assert.match(out, /MBA substitutions\s+: 89/);
   assert.match(out, /handler fusion \(FUSE\)\s+: 7/);
   assert.match(out, /plaintext immediates surviving: 0/);

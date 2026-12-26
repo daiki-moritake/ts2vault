@@ -47,6 +47,7 @@ const DICT = {
     loopBtn: "Loop ▶",
     pauseBtn: "Pause ⏸",
     resetBtn: "Reset",
+    screenLabel: "What the program draws",
     runStats: (ticks, steps) => `ticks ${ticks} · ${steps} VM steps/tick`,
 
     // run hints
@@ -99,7 +100,7 @@ const DICT = {
     // Protection pane
     protIntro:
       "This is the <strong>measurement trilogy</strong>'s protection report: a tally of the obfuscation this exact compile applied. It is a build-side channel — reading it does <strong>not</strong> change the shipped bytes — and it reports WHAT was applied, never a de-obfuscation cost in time or money.",
-    protRealOps: "real ops protected",
+    protRealOps: "VM ops (dispatcher and decoys included)",
     protFlatten: "control-flow flattening",
     protMba: "MBA substitutions",
     protFuse: "handler fusion (FUSE)",
@@ -170,6 +171,7 @@ const DICT = {
     loopBtn: "ループ ▶",
     pauseBtn: "一時停止 ⏸",
     resetBtn: "リセット",
+    screenLabel: "プログラムが描いた画面",
     runStats: (ticks, steps) => `${ticks} ティック · ${steps} VMステップ/ティック`,
 
     // run hints
@@ -223,7 +225,7 @@ const DICT = {
     // Protection pane
     protIntro:
       "これは<strong>計測三部作</strong>の保護レポートです。このコンパイルが適用した難読化の集計で、ビルド側のチャネルです — これを読んでも<strong>配布バイトは変わりません</strong> — そして「何を」適用したかを報告し、金額・時間での「解析コスト」は決して主張しません。",
-    protRealOps: "保護された実オペ数",
+    protRealOps: "VM 命令数（ディスパッチャとデコイを含む）",
     protFlatten: "制御フロー平坦化",
     protMba: "MBA 置換",
     protFuse: "ハンドラ融合（FUSE）",

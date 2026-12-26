@@ -72,9 +72,10 @@ pub extern "C" fn c(len: usize) -> *mut u8 {
 
 /// The wasm-embedded split-key secret (`seedB`), baked in at build time by
 /// build.rs (env `TS2VAULT_KEY_B`, else a fixed default). It never appears in
-/// the JS bundle; OLLVM obfuscation of this crate hides it further. `d`'s
-/// `seed` argument is only `seedA` — the effective keystream seed is
-/// `key_schedule(seedA, KEY_B)`, so the JS-side seed alone cannot decrypt.
+/// the JS bundle, but it is a plain constant in the default wasm; only the
+/// opt-in LLVM-obfuscated build (tools/) hides it. `d`'s `seed` argument is only
+/// `seedA` — the effective keystream seed is `key_schedule(seedA, KEY_B)`, so
+/// the JS-side seed alone cannot decrypt.
 const KEY_B: u32 = {
     // env! yields a &str at compile time; parse it to u32 in a const fn.
     const fn parse(s: &str) -> u32 {

@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { compile } from "../../compiler/src/index.js";
 import { loadVm } from "../src/index.js";
-import { VaultController } from "../src/binding-shared.js";
+import { noStats, VaultController } from "../src/binding-shared.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = resolve(
@@ -83,6 +83,95 @@ test("VaultController ticks, reads state, and recovers from a trap in the real V
   ctl.set("answer", 3).set("guess", 4).set("divisor", 5);
   assert.equal(ctl.tick(), "ok");
   assert.equal(ctl.get("score"), 0, "3 !== 4");
+});
+
+// A production build has no position table by default. Whatever an app does with
+// `frame` in dev has to go on working there.
+test("a trap has a printable frame, and a position only if the module has the table", async () => {
+  assert.deepEqual((await buildLogic()).srcMap, []);
+  // The table must come from the same build as the module: `seed` fixes only one of the
+  // build seeds, so a second compile() puts the code at other offsets.
+  const { srcMap, ...prog } = compile(SRC, { seed: 1 });
+  const logic = { ...prog, wasm: WASM_BYTES };
+  const trapWith = async (table) => {
+    let info;
+    const cbs = { onTrap: (i) => (info = i) };
+    new VaultController(await loadVm(WASM_BYTES), { ...logic, srcMap: table }, cbs).tick();
+    return info;
+  };
+
+  const bare = await trapWith([]);
+  assert.equal(bare.frame, "[ts2vault] runtime trap: div-by-zero");
+  assert.ok(bare.pc >= 0);
+  for (const key of ["line", "col", "src", "srcText"]) assert.ok(!(key in bare), key);
+
+  const located = await trapWith(srcMap);
+  assert.equal(located.line, 9);
+  assert.match(located.frame, /^\[ts2vault\] runtime trap: div-by-zero\n {2}at <ts2>:9:\d+$/);
+});
+
+const LOOP = `
+  let turns: i32; let sum: i32;
+  export function tick(): void {
+    for (let i: i32 = 0; i !== turns; i++) { sum = sum + i; }
+  }
+`;
+
+test("stats show the last and the highest step count, and the limit of the real VM", async () => {
+  const ctl = new VaultController(await loadVm(WASM_BYTES), compile(LOOP));
+  assert.deepEqual(ctl.getStats(), noStats());
+  const seen = [30, 90, 10].map((turns) => {
+    assert.equal(ctl.set("turns", turns).tick(), "ok");
+    const { lastSteps, peakSteps } = ctl.getStats();
+    assert.equal(lastSteps, ctl.module.lastTickSteps);
+    return [lastSteps, peakSteps];
+  });
+  const [[a], [b], [c]] = seen;
+  assert.ok(c < a && a < b, String(seen));
+  assert.deepEqual(seen, [
+    [a, a],
+    [b, b],
+    [c, b],
+  ]);
+
+  assert.equal(ctl.set("turns", -1).tick(), "step-limit");
+  const { lastSteps, peakSteps, stepLimit } = ctl.getStats();
+  assert.deepEqual([lastSteps, peakSteps], [stepLimit, stepLimit]);
+  ctl.recover();
+  assert.equal(ctl.getStats().peakSteps, stepLimit, "kept, like the other counters");
+});
+
+test("in dev a module that comes near the step limit is reported once", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const vm = await loadVm(WASM_BYTES);
+  // What one turn costs differs between builds, so measure this one.
+  const heavy = (logic) => {
+    const ctl = new VaultController(vm, logic);
+    const cost = (turns) => (ctl.set("turns", turns).tick(), ctl.getStats().lastSteps);
+    const perTurn = (cost(200) - cost(100)) / 100;
+    cost(Math.floor(240_000 / perTurn));
+    const quiet = warn.mock.callCount();
+    cost(Math.ceil(260_000 / perTurn));
+    cost(Math.ceil(260_000 / perTurn));
+    return { quiet, ...ctl.getStats() };
+  };
+
+  const production = compile(LOOP);
+  assert.ok(heavy(production).peakSteps > 250_000);
+  assert.equal(warn.mock.callCount(), 0, "a module from a production build says nothing");
+
+  const dev = { ...compile(LOOP), file: "src/loop.ts2" };
+  const { quiet, peakSteps } = heavy(dev);
+  assert.equal(quiet, 0, "240,000 steps are fine");
+  heavy(dev); // the same module, mounted again
+  assert.equal(warn.mock.callCount(), 1);
+  const [text] = warn.mock.calls[0].arguments;
+  assert.match(text, /^\[ts2vault\] src\/loop\.ts2: a tick took 2[56]\d,\d{3} steps/);
+  assert.ok(text.includes(peakSteps.toLocaleString("en-US")), text);
+  assert.match(text, /after 1,000,000\./);
+  // An edited file is a new module.
+  heavy({ ...compile(LOOP), file: "src/loop.ts2" });
+  assert.equal(warn.mock.callCount(), 2);
 });
 
 test("VaultController seeds from `initial` and recover(init) overrides it", async () => {

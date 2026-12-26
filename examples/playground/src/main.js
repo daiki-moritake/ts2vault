@@ -88,7 +88,7 @@ $app.innerHTML = `
           <button id="reset" class="btn small ghost" disabled></button>
           <span class="run-stats" id="run-stats"></span>
         </div>
-        <canvas id="screen" class="screen"></canvas>
+        <canvas id="screen" class="screen" role="img"></canvas>
         <p class="hint" id="run-hint"></p>
       </div>
 
@@ -168,6 +168,7 @@ function applyI18n() {
   $tick.textContent = t("tickBtn");
   $loop.textContent = state.running ? t("pauseBtn") : t("loopBtn");
   $reset.textContent = t("resetBtn");
+  document.getElementById("screen").setAttribute("aria-label", t("screenLabel"));
 
   // tabs (order fixed by data-tab)
   const tabLabels = {

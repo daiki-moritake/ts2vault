@@ -14,12 +14,12 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
 
 | Workflow | Runner | Trigger | Runs |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e |
+| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e / install (follows the quickstart and the CLI page) |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes and runs the runtime suite on it |
 | **`pages.yml`** | ubuntu | push to main, on demand | publishes the playground |
 | **`release-artifacts.yml`** | ubuntu | `v*` tags, on demand | packs the npm tarballs; does not publish |
 
-- **`ci.yml` runs the same four jobs for a push and for a fork PR.** There is no
+- **`ci.yml` runs the same five jobs for a push and for a fork PR.** There is no
   reduced version for forks.
 - `ci.yml` reads **no secrets**. Its only permission is `contents: read`, and the
   trigger is `pull_request` (not `pull_request_target`, which runs with the base
@@ -27,7 +27,12 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
 - A new push to a PR cancels that PR's older run. Runs for pushes to main and
   develop are never cancelled, so every push there keeps its own result.
 - **GitHub does not currently enforce a green CI before merging** (main has no
-  branch protection). Check that all four jobs passed before you merge.
+  branch protection). Check that all five jobs passed before you merge.
+- **The install job follows [quickstart.en.md](quickstart.en.md), [cli.en.md](cli.en.md) and
+  their Japanese originals word for word.** It takes the commands and the code out of the
+  pages, so to change the instructions you edit only the page. The apps are created with
+  the newest `create-vite` 9 on npm, so a new upstream release can make the job fail. When
+  that happens, readers are seeing the same failure.
 - Every action is pinned to a commit SHA. When updating one, change the SHA and the
   version comment next to it together.
 
@@ -63,11 +68,11 @@ npm test             # build:vm -> Rust tests -> JS suites (compiler/plugin/runt
 npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D warnings
 ```
 
-`npm test` runs `build:vm` first. To run pieces individually, see §4. The fuzzer and
-the browser e2e are not part of `npm test` (§4).
+`npm test` runs `build:vm` first. To run pieces individually, see §4. The fuzzer, the
+browser e2e and the run through the quickstart and the CLI page are not part of `npm test` (§4).
 
-CI uses `npm ci` only, which fails when `package.json` and `package-lock.json`
-disagree. After changing a dependency, update the lockfile with `npm install` and
+CI installs ts2vault's own dependencies with `npm ci` only, which fails when
+`package.json` and `package-lock.json` disagree. After changing a dependency, update the lockfile with `npm install` and
 commit both.
 
 ---
@@ -80,7 +85,7 @@ commit both.
 - **Rust (stable)** with the **`wasm32-unknown-unknown`** target (+ `clippy` / `rustfmt`).
   With `rustup` the target/components install automatically, as listed in
   `rust-toolchain.toml`.
-- For browser e2e, **Playwright's Chromium** (`npx playwright install chromium`). On
+- For browser e2e and `npm run test:install`, **Playwright's Chromium** (`npx playwright install chromium`). On
   Linux, add `--with-deps` to install the system libraries it needs (uses sudo).
 
 ### The built VM wasm artifact
@@ -134,11 +139,17 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   on a mismatch it prints a reproducing seed -> node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # Browser e2e (the CI browser job; needs Playwright)
-npm run test:e2e:all      # React + Vue + Svelte demos + the playground
+npm run test:e2e:all      # React + Vue + Svelte demos + the playground + the packages
+npm run test:e2e:packages # the packages only: loading, workers, pixels (packages/*/e2e)
+
+# Following the quickstart and the CLI page (the CI install job; needs Playwright and a network)
+npm run test:install                      # all steps in both languages; about 2 min on an 8-core Mac
+npm run test:install -- ja react          # only the React steps of the Japanese page
+npm run test:install -- --keep en vue     # keep the apps it creates
 
 # The measurement trilogy (verification reproducible in one command)
 npm run certify           # equivalence certificate (independent-oracle differential + Z3 SMT). Needs build:vm
-npm run deobf-cost        # de-obfuscation cost metric (expression node-count regression)
+npm run deobf-cost        # de-obfuscation cost metric (instructions the obfuscation adds to default builds)
 npm run protection-report # protection report (tally of applied obfuscation)
 ```
 
@@ -156,6 +167,15 @@ args win):
 | `FUZZ_TICKS` | 150 | compared ticks per program |
 | `FUZZ_MIN_OK` | (unset) | generator-shrink guard. **A ratio when < 1** (e.g. `0.4` = 40% of compared ticks), an absolute count when >= 1. Below it, exit 3 |
 
+The exit status tells you what it found:
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | Everything agreed, and every program broken on purpose was refused at the right place |
+| 1 | The reference interpreter and the VM disagree (`MISMATCH`), or the compiler accepted a broken program or put the error in the wrong place (`NOT REFUSED`) |
+| 2 | The compiler refused a valid program |
+| 3 | The run did not test enough: too many programs do not fit in a module (more than 1% of the seeds or 5, whichever is larger), `FUZZ_MIN_OK` was not reached, or a setting is not a number or asks for 0 seeds |
+
 On a mismatch it prints the exact reproducing seed:
 `node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. Re-running a CI
 run keeps its run number, so it covers the same seeds again.
@@ -164,7 +184,7 @@ run keeps its run number, so it covers the same seeds again.
 
 ## 6. Contributing from a fork
 
-- **All four `ci.yml` jobs run on a fork PR**, exactly as they do for a push.
+- **All five `ci.yml` jobs run on a fork PR**, exactly as they do for a push.
 - On a first contribution, CI may not start until a maintainer approves the run (a
   GitHub setting). A waiting run is not a failure.
 - Running `npm test` and `npm run lint` locally first saves a round trip.

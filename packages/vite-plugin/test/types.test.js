@@ -27,7 +27,8 @@ import { defineConfig, type Plugin } from "vite";
 
 const opts: Ts2VaultOptions = {
   wasm: "plain", wasmPath: "./vm.wasm", rotateSeed: true,
-  manifest: "seeds.json", flatten: false, keyB: 1234, nonce: 7,
+  manifest: "seeds.json", flatten: false, srcMap: true, keyB: 1234, nonce: 7,
+  weaveRate: 1 / 64, fuseRate: 1 / 8,
 };
 const p: Plugin = ts2vault(opts);
 const p2: Plugin = ts2vault(); // all options optional
@@ -41,6 +42,8 @@ console.log(p.name, p2.name, p3.name);
 ts2vault({ wasm: 123 });
 // @ts-expect-error rotateSeed must be a boolean
 ts2vault({ rotateSeed: "yes" });
+// @ts-expect-error srcMap must be a boolean
+ts2vault({ srcMap: "inline" });
 // @ts-expect-error unknown option is rejected
 ts2vault({ bogusOption: true });
 `;

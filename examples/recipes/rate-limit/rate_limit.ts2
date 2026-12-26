@@ -3,9 +3,12 @@
 // A token-bucket limiter whose capacity, refill rate, and abuse thresholds are
 // hidden inside the VM. The host calls it once per action attempt, passing the
 // current time; the VM refills the bucket, decides whether to allow the action,
-// and flags suspicious bursts. Because the parameters are not in the JS, a user
-// cannot read off the exact limit and pace themselves right up to it, nor patch
-// the threshold.
+// and flags suspicious bursts. The parameters are not in the JS, so a user cannot
+// read off the exact limit or patch it there. That includes the starting level: the
+// VM fills the bucket itself, because a value the host writes is in the bundle.
+//
+// Not hidden is what the limiter DOES: whoever drives it can count how many actions
+// it allows.
 //
 // State persists across ticks (unlike the other recipes, which are pure
 // functions of their inputs): the bucket level and timestamps carry over, so
@@ -21,7 +24,8 @@ const BURST_LIMIT: i32 = 5; // allowed actions inside one burst window
 const BAN_STRIKES: i32 = 3; // suspicious windows before we flag abuse
 
 // --- persistent state ---------------------------------------------
-let tokens: i32; // current tokens (host seeds to CAPACITY at start)
+let started: i32; // 0 until the first call has filled the bucket
+let tokens: i32; // current tokens
 let lastRefill: i32; // time of the last refill
 let windowStart: i32; // start of the current burst window
 let windowCount: i32; // actions counted in the current window
@@ -36,6 +40,14 @@ let abuse: i32; // 1 = this session looks abusive (too many bursts)
 let remaining: i32; // tokens left after this call
 
 export function tick(): void {
+  // 0) a new session starts with a full bucket, at whatever time it is
+  if (started === 0) {
+    started = 1;
+    tokens = CAPACITY;
+    lastRefill = now;
+    windowStart = now;
+  }
+
   // 1) refill the bucket based on elapsed time (never exceed CAPACITY)
   const elapsed: i32 = now - lastRefill;
   if (elapsed > 0) {

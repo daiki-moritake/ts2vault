@@ -14,7 +14,7 @@ layer, see [bytecode.en.md](bytecode.en.md) / [architecture.en.md](architecture.
 | --- | --- |
 | Static analysis of the bundle | **Defended** (no plaintext ships; even after decryption you must recover the instruction set, undo flattening, and strip the obfuscation) |
 | Patching / tampering (decrypt and rewrite instructions) | **Defended** (a self-verifying digest catches it at load and during execution) |
-| Offline decryption from the bundle seed | **Defended** (the split key's `seedB` is baked into the wasm and absent from JS) |
+| Offline decryption from the bundle seed | **Made harder** (the split key's `seedB` is not in the JS. It is in the wasm, which the browser downloads too, so it takes analyzing the wasm to get it) |
 | Runtime dynamic tracing (observing instruction by instruction) | **Not defended** (stated honestly: obfuscation raises cost, it does not make analysis impossible) |
 
 In short, ts2vault aims to **substantially raise the cost of static analysis and
@@ -29,12 +29,15 @@ An analyst is forced through two stages of decoding.
    the "custom VM interpreter"; your logic never appears as instructions.
    Dispatch is further obfuscated into a `call_indirect` through a function-pointer
    table built at runtime (ordering is seed-dependent), so the instruction-key
-   `br_table` never appears. The interpreter implementation itself is obfuscated
-   with a custom LLVM pass plugin (below).
+   `br_table` never appears. **The interpreter itself is not obfuscated by default**:
+   the VM that ships with the plugin is an ordinary optimized Rust build, so its
+   handlers can be read in a decompiler. Obfuscating it with our LLVM pass plugin is
+   a separate, opt-in build (below).
 2. **The custom instruction-set wall** — logic is laid out in linear memory as
-   encrypted custom bytecode that the custom VM interprets. The instruction
-   encoding is not published, so an analyst must first recover the instruction
-   set (the same principle as Denuvo / TrustSig VM protection). The bytecode's
+   encrypted custom bytecode that the custom VM interprets. Which byte means which
+   instruction is shuffled anew for every build, so an analyst must first recover
+   that mapping (the same principle as Denuvo / TrustSig VM protection). The
+   instructions themselves are documented in this repository. The bytecode's
    control flow is also flattened, so even after recovering the instruction set
    you cannot follow the flow linearly.
 
@@ -52,12 +55,16 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
   always take the real path at runtime but cannot be stripped without proving
   them constant) are woven in. Besides algebraic identities, the opaque
   predicates include **number-theoretic ones** (quadratic-residue identities on
-  squares mod 2ᵏ, verified exhaustively under the 2³² wrap) that stall an SMT
-  solver (M44-B; [design/numtheory-opaque-predicates.en.md](design/numtheory-opaque-predicates.en.md)).
-- **Interpreter IR obfuscation** — a custom LLVM New-PassManager plugin
-  (`tools/obfuscator-pass/`) applies control-flow flattening, bogus control flow,
-  and instruction substitution to the IR as the VM crate is compiled to wasm,
-  hiding the interpreter implementation itself (no dependency on an OLLVM fork).
+  squares mod 2ᵏ, verified under the 2³² wrap). The variety is there so that one
+  pattern does not remove them all; an SMT solver proves each of them constant in a
+  fraction of a second (M44-B; [design/numtheory-opaque-predicates.en.md](design/numtheory-opaque-predicates.en.md)).
+- **Interpreter IR obfuscation (opt-in, not in the default VM)** — a custom LLVM
+  New-PassManager plugin (`tools/obfuscator-pass/`) applies control-flow flattening,
+  bogus control flow, and instruction substitution to the IR as the VM crate is
+  compiled to wasm, hiding the interpreter implementation itself (no dependency on an
+  OLLVM fork). To ship it, run the Docker build in `tools/README.md` and set
+  `wasm: "obfuscated"`. The npm package, the demos and the playground all use the
+  plain VM.
 - **Constant masking** — all immediates are interned into a constant pool, and
   each entry is stored XOR-masked with a seed-derived key, so **no plaintext
   constants remain even in the decrypted module**; the VM unmasks only for an
@@ -70,9 +77,14 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
   checked for value/trap/stack equivalence) and applied **recursively** (nested),
   so they do not peel in a single simplification pass (M44;
   [design/mba-hardening.en.md](design/mba-hardening.en.md)).
+- **Handler fusion (FUSE)** — some additions, multiplications and the like are
+  replaced by one combined instruction that computes eight operations and picks the
+  result by a key computed at runtime
+  ([design/handler-semantic-merging.en.md](design/handler-semantic-merging.en.md)).
 - **Dummy-op weaving** — short, self-contained, net-zero, non-trapping sequences
   are inserted at seed-chosen instruction boundaries, breaking the reader's
-  assumption that "every instruction is live".
+  assumption that "every instruction is live". Fusion and weaving are deliberately
+  sparse in a default build; §8 has the numbers.
 - **Hash reduction of secret strings** (`hash()`) — a passphrase or answer key is
   reduced to an i32 hash and checked as `hash(input) === constant`, so **no
   plaintext string sits in the bundle or in VM memory**. The finalizer is **keyed
@@ -112,6 +124,8 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
     worked out the derivation from the wasm can unmask a dump taken at any time.
   - State slots and draw commands are plain values. They are how the host talks to
     the logic.
+  - The names of the state variables are in the JS bundle in plain text, because the
+    host reads and writes state by name. Do not put a secret in a name.
 
 ## 5. Key rotation
 
@@ -119,8 +133,9 @@ The decryption key is a split key, derived from `key_schedule3(seedA, seedB, non
 
 - **`seedA`** — the value JS passes in the bundle (the conventional seed).
 - **`seedB`** — a secret that `build.rs` **bakes into the VM wasm**; it never
-  appears in the JS bundle (and is a target of the LLVM obfuscation). Its purpose
-  is to close the "read the seed in the bundle and decrypt offline" shortcut.
+  appears in the JS bundle. Its purpose is to close the "read the seed in the bundle
+  and decrypt offline" shortcut. In the default VM it is an ordinary constant in the
+  wasm; only the opt-in LLVM build (§3) obfuscates the code around it.
 - **`nonce`** — per-session/per-build key rotation (default `0` = identity, for
   backward compatibility). Analyzing one blob does not yield a key reusable for
   other sessions.
@@ -159,9 +174,13 @@ The plugin checks the result: it loads every module it compiles into the wasm it
 about to ship. If the two keys differ, or the wasm is from an incompatible version,
 **the build fails** with `key mismatch or stale VM` instead of producing an app that
 cannot start. A value that is not a whole u32 stops the build too. Neither message
-prints the key. The `ts2vault compile` CLI validates the value but does not make
-this check: there, pass the wasm you built with `--wasm`, because a mismatch only
-shows up when the module fails to load.
+prints the key.
+
+The `ts2vault compile` CLI validates the value as well. With `--copy-wasm` it also
+opens the module in the VM before it copies the wasm, and if that fails, the command
+fails and writes nothing. Pass the wasm you built with your key as `--wasm`. Without
+`--copy-wasm` there is no such check, because the CLI does not know which VM you will
+serve. A mismatch then only shows up when the module fails to load.
 
 If unset, both sides use a shared default (development and tests just work).
 
@@ -188,8 +207,16 @@ still build again, but not reproduce that build. Do not deploy or commit the led
 ts2vault relies not on *hiding the algorithm* but on a structure that cannot be
 solved without the per-build random seeds and keys (the same stance as Kerckhoffs's
 principle in cryptography). Even with the algorithm in the README, what an attacker
-must recover from an artifact is **that build's seeds/keys**, and those appear in
-the clear neither in the encrypted bytecode nor in the wasm.
+must recover from an artifact is **that build's seeds/keys**. Not all of them are
+equally hidden: `seedA` and `nonce` are in the JS bundle in plain text, `seedB` is a
+constant in the wasm, `layout_seed` is inside the encrypted module, and `flatten_seed`
+is not shipped at all.
+
+The CLI has two options that give that up. `--diagnostics` writes the seeds into the
+artifact. `--seed` derives them all from the one number that the artifact has to carry in
+plain text, so anyone who has the file can compute them, `flatten_seed` included. Use
+neither for a public build ([cli.en.md](cli.en.md#rebuilding-a-public-artifact) has a way
+to rebuild one).
 
 | Element | Easier to break if public? | Secret it depends on |
 | --- | --- | --- |
@@ -216,23 +243,51 @@ Obfuscation **raises the cost** of static analysis and tampering; it does **not
 make analysis impossible**. Runtime dynamic tracing (observing instruction by
 instruction) remains possible. Beyond the read-blocking layers, ts2vault uses the
 digest against tampering and raises the cost of dynamic analysis with runtime
-re-verification, always-encrypted memory, and key rotation — but it is a
-foundation for stacking "high enough cost", not a promise of absolute secrecy.
+re-verification, code that is masked in memory between ticks, and key rotation — but
+it is a foundation for stacking "high enough cost", not a promise of absolute secrecy.
+
+**The source position table is a side channel.** To report a runtime trap as a `.ts2`
+line, the compiler produces a table from code offsets to lines and columns (`srcMap`).
+It has entries only for code that came from your source, never for decoy arms or dummy
+ops. Someone who has decoded the bytecode can therefore use it to tell the real code
+from the noise, and to see which pieces belong to the same line. That undoes a good
+part of what flattening and decoys are for.
+
+- **Production builds of the Vite plugin leave it out** (the export is an empty array),
+  and so does `ts2vault compile`. The dev server includes it, with the source text.
+- `ts2vault({ srcMap: true })`, or `--src-map` on the CLI, puts it into the shipped
+  output: positions only, no source text. You get line numbers in production trap
+  reports and give an analyst the table above. Use it where that trade is fine.
+- Without the table a trap still reports its name and its VM offset (`pc`). To find the
+  line later, keep the seed ledger of that build (`rotateSeed: true`, §5): `compile()`
+  with its entry and your key returns the same module, and the table for it as
+  `srcMap`.
 
 ## 8. Measured, not asserted
 
-Obfuscation strength is usually only **argued "strong" in prose**. ts2vault turns
-its own Z3 pipeline into an **automated analyst**: it reduces the obfuscated
-arithmetic to a symbolic expression and regresses that expression's **node count**
-per build (the shipping defaults make a bare binary op **4.3×–8×** larger; CI fails
-if the number degrades).
+Obfuscation is usually only **argued "strong" in prose**. `npm run deobf-cost` counts
+instead what the two layers that inflate arithmetic, handler fusion (FUSE) and dummy
+ops, add to a **default build**. It compiles nine programs from this repository 100
+times each and compares the number of VM instructions with the same builds without the
+two layers.
 
-This measures **static structural-simplification resistance** (the work to reduce
-back to a bare `a OP b`) and does not weaken the §7 stance: a symbolic executor + an
-SMT solver that already has the VM semantics strips the lifted term in ~milliseconds
-— so this is **not** a dynamic-tracing-resistance claim, and it never prints an
-analysis cost in money or hours. Mechanism and honest boundary:
-[design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
+- A module becomes **2.3× on average** as long: 1.8× to 2.7× depending on the program,
+  and 1.4× to 3.3× for nine in ten single builds. In bytes it is 1.8 to 2.8 times the
+  size.
+- For a single arithmetic operation the tool counts something else: the values that have to
+  be computed to get its result (loads, constants and operators, dead filler included).
+  How much that count grows depends on how often the code runs. Outside loops it grows
+  4.7× to 7.8×, and about every second operation is fused.
+- In a loop it grows 1.4× to 1.75× on average, but unevenly: only about one operation in 16
+  is fused, and most are touched by neither layer. There, every added instruction costs time
+  on every pass, so the two layers are applied at an eighth of the rate. Functions called
+  from several places are in between.
+
+These numbers are **amounts of code**. They are not a difficulty, a time or a price, and
+they do not cover flattening, the shuffled instruction bytes or the encryption. They do not
+weaken the §7 stance either: whoever has rebuilt the VM's semantics removes the added
+arithmetic automatically, and dynamic tracing is not prevented. CI fails if they drop.
+Method and limits: [design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
 
 ## 9. Equivalence certificate (did obfuscation break the logic?)
 

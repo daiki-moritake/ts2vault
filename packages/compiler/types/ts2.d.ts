@@ -1,28 +1,37 @@
-// Ambient type definitions for the ts2vault `.ts2` language subset.
+// Ambient types for the ts2vault `.ts2` language subset.
 //
-// `.ts2` files are written in a strict TypeScript subset (see LANGUAGE.md) and
-// compiled to the bytecode VM — they are NOT run by the TypeScript compiler.
-// These declarations exist only so an editor gives you completion and catches
-// out-of-subset mistakes early (unknown builtin, wrong arity, non-i32 types).
+// `.ts2` files are compiled by @ts2vault/compiler, never by TypeScript. These
+// declarations exist only for the editor: completion, signatures, and an early
+// hint for an unknown name or a wrong argument count.
 //
-// To get editor support, point your tsconfig/jsconfig at this file. The
-// shipped snippet (packages/compiler/types/tsconfig.ts2.json) does this; or add
-// a triple-slash reference at the top of a .ts2 file:
+// They change the global scope (`min` and `clear` become known names, and a
+// number can be indexed), so they must not be loaded into the project of the app
+// itself. The shipped tsconfig.ts2.json loads them; extend it from a
+// tsconfig.json that sits next to the .ts2 files and lists them. The steps are in
+// docs/language.md, "エディタ補完のセットアップ" / "Editor-completion setup".
 //
-//     /// <reference types="@ts2vault/compiler/ts2" />
-//
-// NOTE: these types intentionally model only what the subset allows. They will
-// NOT stop every out-of-subset construct (the compiler's CompileError is the
-// real gate) — they are a convenience, not the specification. LANGUAGE.md and
-// the compiler are the source of truth.
+// They are a convenience, not the specification: the compiler's CompileError is
+// the real gate, and docs/language.md says what the language is. TypeScript also
+// has no way to accept a few things that `.ts2` does: the result of a comparison
+// or of `!` used as a number (`x = a > b`, `x = !a`), a character literal
+// (`'A'`), and a length on a `const` table (`const K: i32[3] = [...]`).
 
 /**
- * A 32-bit signed integer — the only value type in ts2vault. Declared as a
- * branded `number` so editors treat `i32` arithmetic as numeric while flagging
- * obviously-wrong assignments. There are no floats, strings, booleans or
- * objects in the subset; comparisons and `!`/`&&`/`||` yield `0`/`1` (also i32).
+ * A 32-bit signed integer, the only value type in ts2vault. There are no floats,
+ * strings, booleans or objects in the subset; comparisons and `!`/`&&`/`||`
+ * yield `0`/`1`, which are i32 too.
  */
 declare type i32 = number;
+
+/**
+ * State arrays. `let board: i32[9];` reads to TypeScript as "the type of
+ * property 9 of i32", so numbers get an index signature here. That makes the
+ * declaration, `board[i]`, `grid[r][c]` and `for (const x of board)` valid.
+ */
+interface Number {
+  [index: number]: i32;
+  [Symbol.iterator](): Iterator<i32>;
+}
 
 /**
  * Smaller of two i32 values. Lowers to a single VM `MIN` op (no call frame).
@@ -68,6 +77,60 @@ declare function min3(a: i32, b: i32, c: i32): i32;
  * exactly once, so a function-call argument is allowed.
  */
 declare function max3(a: i32, b: i32, c: i32): i32;
+
+/**
+ * Fixed-point multiply: `(a * b) >> s` with a 64-bit product, where `s` is the
+ * number of fraction bits. Rounds down.
+ */
+declare function mulfp(a: i32, b: i32, s: i32): i32;
+
+/**
+ * Fixed-point divide: `(a << s) / b` with a 64-bit dividend, where `s` is the
+ * number of fraction bits. Traps with `div-by-zero` when `b` is 0, like `/`.
+ */
+declare function divfp(a: i32, b: i32, s: i32): i32;
+
+/**
+ * Average of two i32 values, rounded down. Unlike `(a + b) >> 1` it cannot
+ * overflow.
+ */
+declare function avg(a: i32, b: i32): i32;
+
+/**
+ * Integer to fixed point: `x << shift`. `shift` must be a constant from 0 to 31.
+ */
+declare function tofp(x: i32, shift: i32): i32;
+
+/**
+ * Fixed point to integer, rounded to nearest. `shift` must be a constant from 0
+ * to 31.
+ */
+declare function fromfp(x: i32, shift: i32): i32;
+
+/**
+ * Linear interpolation from `a` to `b`. `t` is a fixed-point fraction with
+ * `shift` fraction bits: 0 gives `a`, `1 << shift` gives `b`.
+ */
+declare function lerp(a: i32, b: i32, t: i32, shift: i32): i32;
+
+/**
+ * Integer square root: `floor(sqrt(x))`, and 0 for a negative `x`. Never traps.
+ */
+declare function isqrt(x: i32): i32;
+
+/**
+ * Hash of a string literal, computed at build time. The text itself does not
+ * reach the bytecode. This is obfuscation, not cryptography: a short or common
+ * secret can still be found by trying candidates.
+ */
+declare function hash(text: string): i32;
+
+/**
+ * Hash of the first `count` elements of an array, computed at run time. `count`
+ * must be a constant. Equals `hash("...")` when each element holds one
+ * `charCodeAt()` of the same text.
+ */
+declare function hash(buffer: i32 | i32[], count: i32): i32;
 
 /**
  * Draw intrinsic: clear the canvas to `color` (0xRRGGBBAA). Statement only —

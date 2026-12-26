@@ -1,65 +1,172 @@
 {
-  "seeds": [
-    1,
-    2,
-    3,
-    5,
-    7,
-    11,
-    13,
-    17,
-    19,
-    23
-  ],
-  "metric": "symbolic-expression-node-count",
-  "ops": {
-    "ADD": {
-      "baselineMean": 4.4,
-      "baselineMin": 3,
-      "obfuscatedMean": 32.1,
-      "obfuscatedMin": 3,
-      "obfuscatedMax": 70,
-      "ratioMean": 7.3
+  "defaultBuilds": {
+    "metric": "VM instructions, relative to the same build without FUSE and weaving",
+    "buildsPerProgram": 100,
+    "meanGrowth": 2.26,
+    "programs": {
+      "game": {
+        "growth": 2,
+        "p5": 1.68,
+        "p95": 2.47,
+        "bytes": 8751,
+        "bytesWithout": 4509
+      },
+      "breakout": {
+        "growth": 1.85,
+        "p5": 1.66,
+        "p95": 2.07,
+        "bytes": 24848,
+        "bytesWithout": 13641
+      },
+      "ab-bucketing": {
+        "growth": 2.52,
+        "p5": 2.09,
+        "p95": 3.09,
+        "bytes": 5635,
+        "bytesWithout": 2228
+      },
+      "fixed-point": {
+        "growth": 2.04,
+        "p5": 1.7,
+        "p95": 2.41,
+        "bytes": 8713,
+        "bytesWithout": 4326
+      },
+      "license-check": {
+        "growth": 2.57,
+        "p5": 2.18,
+        "p95": 3.09,
+        "bytes": 10730,
+        "bytesWithout": 4166
+      },
+      "pricing-rules": {
+        "growth": 2.33,
+        "p5": 2.03,
+        "p95": 2.69,
+        "bytes": 13851,
+        "bytesWithout": 6000
+      },
+      "quiz-grading": {
+        "growth": 1.79,
+        "p5": 1.39,
+        "p95": 2.33,
+        "bytes": 4470,
+        "bytesWithout": 2520
+      },
+      "rate-limit": {
+        "growth": 2.5,
+        "p5": 1.99,
+        "p95": 3.06,
+        "bytes": 6203,
+        "bytesWithout": 2553
+      },
+      "secret-code": {
+        "growth": 2.71,
+        "p5": 2.23,
+        "p95": 3.27,
+        "bytes": 7032,
+        "bytesWithout": 2518
+      }
+    }
+  },
+  "isolatedOperation": {
+    "metric": "values to compute for one `a OP b`, dead filler and FUSE key included",
+    "buildsPerOp": 400,
+    "baseline": {
+      "ADD": {
+        "mean": 3.87,
+        "median": 3,
+        "max": 6
+      },
+      "SUB": {
+        "mean": 3.87,
+        "median": 3,
+        "max": 6
+      },
+      "MUL": {
+        "mean": 4.74,
+        "median": 3,
+        "max": 9
+      },
+      "BAND": {
+        "mean": 5.77,
+        "median": 3,
+        "max": 15
+      },
+      "BOR": {
+        "mean": 5.77,
+        "median": 3,
+        "max": 15
+      },
+      "BXOR": {
+        "mean": 6.64,
+        "median": 3,
+        "max": 18
+      }
     },
-    "SUB": {
-      "baselineMean": 4.4,
-      "baselineMin": 3,
-      "obfuscatedMean": 35,
-      "obfuscatedMin": 3,
-      "obfuscatedMax": 79,
-      "ratioMean": 8
+    "inLoop": {
+      "ADD": {
+        "mean": 6.76,
+        "median": 4,
+        "max": 71
+      },
+      "SUB": {
+        "mean": 6.79,
+        "median": 4,
+        "max": 71
+      },
+      "MUL": {
+        "mean": 7.6,
+        "median": 5,
+        "max": 71
+      },
+      "BAND": {
+        "mean": 8.53,
+        "median": 5,
+        "max": 71
+      },
+      "BOR": {
+        "mean": 8.53,
+        "median": 5,
+        "max": 71
+      },
+      "BXOR": {
+        "mean": 9.32,
+        "median": 7,
+        "max": 71
+      }
     },
-    "MUL": {
-      "baselineMean": 5.8,
-      "baselineMin": 3,
-      "obfuscatedMean": 35.8,
-      "obfuscatedMin": 3,
-      "obfuscatedMax": 79,
-      "ratioMean": 6.2
-    },
-    "BAND": {
-      "baselineMean": 7.8,
-      "baselineMin": 3,
-      "obfuscatedMean": 37.1,
-      "obfuscatedMin": 3,
-      "obfuscatedMax": 79,
-      "ratioMean": 4.8
-    },
-    "BOR": {
-      "baselineMean": 7.8,
-      "baselineMin": 3,
-      "obfuscatedMean": 37.1,
-      "obfuscatedMin": 3,
-      "obfuscatedMax": 79,
-      "ratioMean": 4.8
-    },
-    "BXOR": {
-      "baselineMean": 8.8,
-      "baselineMin": 3,
-      "obfuscatedMean": 37.8,
-      "obfuscatedMin": 3,
-      "obfuscatedMax": 79,
-      "ratioMean": 4.3
+    "outsideLoops": {
+      "ADD": {
+        "mean": 28.93,
+        "median": 27,
+        "max": 116
+      },
+      "SUB": {
+        "mean": 30.25,
+        "median": 30,
+        "max": 128
+      },
+      "MUL": {
+        "mean": 30.62,
+        "median": 30,
+        "max": 128
+      },
+      "BAND": {
+        "mean": 31.07,
+        "median": 30,
+        "max": 128
+      },
+      "BOR": {
+        "mean": 31.07,
+        "median": 30,
+        "max": 128
+      },
+      "BXOR": {
+        "mean": 31.46,
+        "median": 30,
+        "max": 128
+      }
     }
   }
 }

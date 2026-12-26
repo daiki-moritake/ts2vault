@@ -130,6 +130,8 @@ export default function App() {
 
         <canvas
           ref={canvasRef}
+          role="img"
+          aria-label="ブロック崩しの画面"
           onClick={serve}
           style={{
             display: "block",

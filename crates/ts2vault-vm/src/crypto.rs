@@ -3,9 +3,9 @@
 //! v0 uses a rolling-XOR keystream seeded from a per-module seed. This is
 //! deliberately *not* strong cryptography: its job is to ensure the raw `.b2v`
 //! bytes are not readable as opcodes without first reconstructing the keystream
-//! derivation — which lives only inside the (wasm-compiled, and later
-//! OLLVM-obfuscated) VM. The real protection is the custom VM + instruction set;
-//! this layer removes the "just read the bytes" shortcut.
+//! derivation — which ships only inside the VM wasm, never in the JS bundle. The
+//! real protection is the custom VM + instruction set; this layer removes the
+//! "just read the bytes" shortcut.
 //!
 //! The same derivation must be mirrored by the compiler when it *encrypts* a
 //! module. Keep `derive_keystream` byte-identical on both sides.
@@ -63,9 +63,9 @@ pub fn key_schedule3(seed_a: u32, seed_b: u32, nonce: u32) -> u32 {
 
 /// Constant-pool obfuscation seed (M27), derived from the module's `layout_seed`
 /// with a distinct avalanche so it is not simply the layout seed. Like
-/// `code_mask_seed_from` in vm.rs, this keeps the derivation inside the
-/// obfuscated wasm (it is NOT the at-rest file key). MUST stay byte-identical to
-/// `constMaskSeedFrom` in the JS compiler (crypto.js).
+/// `code_mask_seed_from` in vm.rs, this ships the derivation in the wasm rather
+/// than in the JS bundle (it is NOT the at-rest file key). MUST stay
+/// byte-identical to `constMaskSeedFrom` in the JS compiler (crypto.js).
 #[inline]
 pub fn const_mask_seed_from(layout_seed: u32) -> u32 {
     let mut x = layout_seed ^ 0x2b1c_0f17;

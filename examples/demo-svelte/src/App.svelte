@@ -106,8 +106,11 @@
       <p class="trap">VM trap: <b>{trap}</b> — ループ停止。Reset で復帰します。</p>
     {/if}
 
+    <!-- svelte-ignore a11y-no-interactive-element-to-noninteractive-role -->
     <canvas
       use:vaultCanvas={params}
+      role="img"
+      aria-label="ブロック崩しの画面"
       on:click={serve}
       style="width: {W}px; height: {H}px"
       class="screen"

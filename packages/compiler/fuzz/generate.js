@@ -77,6 +77,12 @@ export function generate(seed) {
     }
     return String(((rand() * 2000) | 0) - 1000);
   };
+  // `x >>> 0` is refused, and so is every other literal amount that leaves the bits
+  // where they are.
+  const shiftsByZero = (amount) => {
+    const char = amount.match(/^'(.)'$/);
+    return (char ? char[1].charCodeAt(0) : Number(amount.replaceAll("_", ""))) % 32 === 0;
+  };
 
   // --- fixed module shape ---------------------------------------------------
   const scalars = ["a", "b", "c", "d", "e"];
@@ -175,7 +181,7 @@ export function generate(seed) {
   // A subscript for a dimension of size `dim`. `nested` (a subscript inside a
   // subscript) keeps it from nesting further.
   const subscript = (dim, env, nested = false) => {
-    const mask = dim >= 4 ? 3 : 1;
+    const mask = dim >= 16 ? 15 : dim >= 4 ? 3 : 1;
     const r = rand();
     if (r < 0.45) return String((rand() * dim) | 0); // in-range constant
     // A masked runtime value: always in range, still bounds-checked at run time.
@@ -206,10 +212,15 @@ export function generate(seed) {
   };
 
   const arrayRead = (env, nested = false) => {
-    // M42: sometimes read the const-array table LUT (length 6). It reuses the
-    // same subscript generator (constant / masked-runtime / risky), so both the
-    // const-fold and dynamic-selection paths are exercised and compared.
-    if (chance(0.2)) return `LUT[${subscript(6, env, nested)}]`;
+    // M42: sometimes read a const-array table. It reuses the same subscript
+    // generator (constant / masked-runtime / risky), so both the const-fold and
+    // dynamic-selection paths are exercised and compared. LUT (length 6) is
+    // selected from in one go; LONG (length 19) in runs, the last of which only
+    // the offset reaches.
+    if (chance(0.2)) {
+      if (chance(0.5)) return `LUT[${subscript(6, env, nested)}]`;
+      return `LONG[${subscript(16, env, nested)} + ${(rand() * 4) | 0}]`;
+    }
     // M43: sometimes hash a prefix of a 1-D array over a CONSTANT length. The
     // FNV+triple32 unrolls to MUL/XOR/SHR, so the reference interpreter and real
     // VM must agree bit-for-bit on the result, whatever the elements hold (they
@@ -272,7 +283,12 @@ export function generate(seed) {
     if (r < 0.34) return `(${sub()} ${pick(["&", "|", "^"])} ${sub()})`;
     // Shifts keep a LEAF right operand: `x << (((... > ...` trips a TS parser
     // ambiguity (read as type arguments). A small shift amount is realistic.
-    if (r < 0.39) return `(${sub()} ${pick(["<<", ">>", ">>>"])} ${leaf(env)})`;
+    if (r < 0.39) {
+      const value = sub();
+      const op = pick(["<<", ">>", ">>>"]);
+      const amount = leaf(env);
+      return `(${value} ${op === ">>>" && shiftsByZero(amount) ? ">>" : op} ${amount})`;
+    }
     if (r < 0.43 && chance(0.5)) {
       // Pure, trap-free right operand / arms: the compiler lowers these
       // branch-free, evaluating parts eagerly — which must still look like TS
@@ -365,7 +381,9 @@ export function generate(seed) {
       const rhs =
         (op === "/=" || op === "%=") && (!env.risky || chance(0.75))
           ? `(${expr(2, env)} | 1)`
-          : expr(2, env);
+          : op === ">>>="
+            ? `(${expr(2, env)} ^ ${pick(runtimeNames(env))})` // never a constant 0
+            : expr(2, env);
       return `${target} ${op} ${rhs};`;
     }
     return `${target} = ${expr(3, env)};`;
@@ -576,7 +594,7 @@ export function generate(seed) {
   // with the reference interpreter. A constant expression element (KW) exercises
   // the const-fold path for elements too.
   header.push(`const LUT: i32[] = [3, -5, 11, KW, 0, 42];`);
-  // Longer than the runs a for-of loop over a table is split into.
+  // Longer than the runs a long table is split into.
   header.push(
     `const LONG: i32[] = [${Array.from({ length: 19 }, (_, i) => i * i - 90).join(", ")}];`,
   );

@@ -12,8 +12,8 @@ export const STACK_CAP = 1024;
 
 // Slots kept free for what the obfuscation passes push on top of the program's
 // own values: the flattener's state id and opaque predicates, dummy snippets,
-// split constants, FUSE keys, nested substitutions. The most seen over 3,976
-// default builds of fuzz programs was 13.
+// split constants, FUSE keys, nested substitutions. The most seen over 4,155
+// default builds of fuzz programs was 14.
 export const STACK_RESERVE = 32;
 
 // Net effect of an instruction on the stack depth, where it is not -1 (a binary

@@ -25,15 +25,10 @@ const prog = compile(readFileSync(resolve(here, "rate_limit.ts2"), "utf8"), {
 });
 const vm = await loadVm(readFileSync(WASM));
 
-// Start a fresh session with a full bucket (CAPACITY = 10 inside the VM).
+// A fresh session. Nothing to set up: the VM fills the bucket on the first call, so the
+// host never has to know the capacity (10, checked below).
 function newSession() {
-  const m = VaultModule.create(vm, prog.module, prog.seed, prog.globalIndex, prog.nonce, null);
-  m.set("tokens", 10);
-  m.set("lastRefill", 0);
-  m.set("windowStart", 0);
-  m.set("windowCount", 0);
-  m.set("strikes", 0);
-  return m;
+  return VaultModule.create(vm, prog.module, prog.seed, prog.globalIndex, prog.nonce, null);
 }
 function act(m, now) {
   m.set("now", now);
@@ -49,6 +44,14 @@ function act(m, now) {
   const next = act(m, 0); // 11th instant action: bucket empty
   assert.equal(allowed, 10, "a full bucket should allow its capacity of instant actions");
   assert.equal(next.allow, 0, "the bucket should throttle once empty");
+}
+
+// A session that starts late (the host passes the clock, not zero) is no different.
+{
+  const m = newSession();
+  const start = 1_800_000_000;
+  for (let i = 0; i < 10; i++) assert.equal(act(m, start).allow, 1, `action ${i + 1}`);
+  assert.equal(act(m, start).allow, 0, "no extra tokens for the time before the session");
 }
 
 // 2) Waiting refills the bucket (1 token/sec).

@@ -12,7 +12,7 @@
 //   <script>
 //     import { createVault, vaultCanvas } from "@ts2vault/runtime/svelte";
 //     import logic from "./score.ts2?vault";
-//     const vault = createVault(logic, { initial: { answer: 42 } });
+//     const vault = createVault(logic); // no secrets in `initial`: it is in the bundle
 //     // $vault is { ready, error, trap, state, tick, set, recover, getStats }
 //   </script>
 //   <button on:click={() => { vault.set("guess", 42); vault.tick(); }}>grade</button>
@@ -23,7 +23,7 @@
 
 import { loadVm } from "./index.js";
 import { createCanvasDriver } from "./canvas-driver.js";
-import { normalize, VaultController } from "./binding-shared.js";
+import { normalize, noStats, VaultController } from "./binding-shared.js";
 
 // A minimal writable "store value": a readable store contract plus a setter.
 function makeStore(initial) {
@@ -54,9 +54,7 @@ function makeStore(initial) {
  *
  * During server-side rendering the store stays at its initial, not-ready view:
  * the VM runs in the browser, so nothing is fetched on the server. In a web
- * worker it loads. (For a build that needs Vite's `worker: { format: "es" }`: in
- * the default format the URL of the wasm cannot be computed there, and `error`
- * says "document is not defined".)
+ * worker it loads.
  *
  * @param {object} logic  the @ts2vault/vite plugin's logic object, OR a legacy
  *   options object (module/seed/globalIndex/wasm + initial).
@@ -70,7 +68,7 @@ function makeStore(initial) {
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
- *   getStats: () => object,
+ *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  */
 export function createVault(logic, extra) {
@@ -136,7 +134,7 @@ export function createVault(logic, extra) {
       push();
       return r;
     },
-    getStats: () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 }),
+    getStats: () => (ctl ? ctl.getStats() : noStats()),
   };
 }
 

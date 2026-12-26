@@ -6,8 +6,8 @@ import type { TrapClassification, SrcMapEntry, VaultModule, VmSource } from "./i
 
 /**
  * A trap classification enriched with M36 source diagnostics and an M37
- * printable `frame`. `line`/`col`/`src`/`frame`/`srcText` are absent (never
- * `null`) when nothing mapped.
+ * printable `frame`. `line`/`col`/`src`/`srcText` are absent (never `null`) when
+ * nothing mapped, which is the default in a production build.
  */
 export interface TrapEvent extends TrapClassification {
   /** Faulting VM code offset, or `-1`. */
@@ -15,8 +15,11 @@ export interface TrapEvent extends TrapClassification {
   line?: number;
   col?: number;
   src?: { line: number; col: number };
-  /** A ready-to-print diagnostic (header + `at file:line:col` + code frame). */
-  frame?: string;
+  /**
+   * A ready-to-print diagnostic: a header with the trap's name, then
+   * `at file:line:col` if a position mapped, then a code frame in dev.
+   */
+  frame: string;
   /** The raw source line of the faulting position (DEV builds only). */
   srcText?: string;
 }
@@ -40,9 +43,14 @@ export interface VaultLogic {
    */
   srcMap?: ReadonlyArray<SrcMapEntry>;
   /**
+   * Path of the `.ts2` source, for messages such as {@link TrapEvent.frame}. The
+   * plugin adds it in development only.
+   */
+  file?: string;
+  /**
    * The VM wasm, in any form {@link loadVm} accepts. The plugin emits a function
-   * returning its URL, so nothing is fetched until a component mounts and the
-   * import is safe on a server.
+   * returning its URL (in development, its bytes), so nothing is fetched until a
+   * component mounts and the import is safe on a server.
    */
   wasm: VmSource;
 }
@@ -59,12 +67,23 @@ export type UnnamedVaultLogic = Omit<VaultLogic, "globals" | "globalIndex"> & {
 /** The current state: values by declared name, or by slot without a name map. */
 export type VaultState = Record<string, number> | number[];
 
-/** Cumulative observability counters. */
+/** Observability counters, cumulative across `recover()` unless noted. */
 export interface VaultStats {
   ticks: number;
   traps: number;
+  /** The trap the VM is stopped at. `recover()` clears it. */
   lastTrap: TrapEvent | null;
+  /** Frames per second of a canvas loop; 0 without one. */
   fps: number;
+  /** VM instructions the last tick executed. */
+  lastSteps: number;
+  /**
+   * The most any tick has executed. Another build of the same source can take several
+   * times as many, so stay well below {@link stepLimit}.
+   */
+  peakSteps: number;
+  /** A tick that executes more than this traps with `step-limit`. */
+  stepLimit: number;
 }
 
 /** Per-call extras shared by the scalar bindings. */
@@ -100,7 +119,7 @@ export function readState(
   m: VaultModule,
   globalIndex?: Map<string, number>
 ): VaultState;
-export function enrichTrap(info: TrapClassification, m: VaultModule): TrapEvent;
+export function enrichTrap(info: TrapClassification, m: VaultModule, file?: string): TrapEvent;
 
 /** Callbacks a {@link VaultController} forwards. */
 export interface VaultControllerCallbacks {

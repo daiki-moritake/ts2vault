@@ -40,6 +40,8 @@ test("renders the game on a single canvas with no game-state DOM", async ({ page
   // The canvas mounts — exactly one, and the board is only <canvas>.
   const canvas = page.locator("canvas");
   await expect(canvas).toHaveCount(1);
+  // A canvas says nothing to a screen reader unless it is given a name.
+  await expect(page.getByRole("img", { name: "ブロック崩しの画面" })).toHaveCount(1);
 
   // The core privacy claim: no brick / ball / score lives as DOM, and the
   // shipped page must not contain the plaintext logic identifiers.

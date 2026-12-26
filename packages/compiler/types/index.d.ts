@@ -59,9 +59,13 @@ export interface CompileOptions {
    */
   weave?: boolean;
   /**
-   * Probability of a snippet before any one instruction, in `(0, 1)`; divided by
-   * 8 inside loop bodies. With `flatten` on, nearly all code is inside the
-   * dispatcher's loop. Default `1/16`. Higher costs more steps per tick.
+   * Probability of a snippet before any one instruction, in `(0, 1)`. Default
+   * `1/16`. Higher costs more bytes and more steps per tick.
+   *
+   * This is the rate for code that runs once per tick. In a loop, or in a function
+   * that a loop calls, it is divided by 8; in a function called n times, by n (at
+   * most 8). A module of more than about 32 KB of code gets less outside loops too,
+   * so that a big program still fits.
    */
   weaveRate?: number;
   /**
@@ -75,9 +79,8 @@ export interface CompileOptions {
    */
   fuse?: boolean;
   /**
-   * Probability of fusing an eligible op, in `(0, 1)`; divided by 8 inside loop
-   * bodies. With `flatten` on, nearly all code is inside the dispatcher's loop.
-   * Default `1/2`.
+   * Probability of fusing an eligible op, in `(0, 1)`. Default `1/2`. It is lowered
+   * for loops, repeated calls and big modules as {@link weaveRate} is.
    */
   fuseRate?: number;
   /**
@@ -134,9 +137,9 @@ export interface CompileResult {
   /**
    * A protection report (M54): a tally of the obfuscation actually applied to
    * this module. Always present and computed as a pure side channel — it is
-   * derived from the compile and does NOT influence the emitted bytes. It
-   * measures STRUCTURAL obfuscation strength only; it is not a claim of
-   * unbreakability and asserts no de-obfuscation cost in time or money.
+   * derived from the compile and does NOT influence the emitted bytes. It counts
+   * what was applied. That is not a measure of how hard the result is to break,
+   * and it asserts no de-obfuscation cost in time or money.
    */
   report: ProtectionReport;
 }
@@ -228,9 +231,13 @@ export interface PortableArtifact {
   nonce: number;
   globals: string[];
   globalIndex: Array<[string, number]>;
+  /** Empty unless serialized with `srcMap: true`. */
   srcMap: SourceMapEntry[];
-  wasm: string;
+  /** Where the VM wasm is, relative to the artifact. Absent if it was not copied there. */
+  wasm?: string;
+  /** The bytecode format of the module, i.e. which VM can run it. */
   bytecodeVersion?: number;
+  /** Only with `diagnostics: true`, like the two below. */
   plaintextSize?: number;
   build?: { layoutSeed: number; flattenSeed: number; hashSeed: number };
   report?: ProtectionReport;
@@ -248,17 +255,27 @@ export interface ArtifactLogic {
   globals: string[];
   globalIndex: Map<string, number>;
   srcMap: SourceMapEntry[];
-  wasm: string;
+  /** The artifact's `wasm`, if it has one; `ts2vault compile --copy-wasm` writes it. */
+  wasm?: string;
 }
 
 /**
  * Serialize a {@link compile} result to a JSON-safe {@link PortableArtifact}.
  * Pure data-shuffling — never re-compiles or changes an emitted byte.
- * @param wasmPath relative path/filename a consumer should fetch the VM wasm from.
+ *
+ * An artifact is meant to be served, so what only helps to take the module apart
+ * is left out unless asked for:
+ * @param opts.wasmPath where a consumer finds the VM wasm, relative to the artifact.
+ *   Default `"ts2vault_vm.wasm"`; `null` leaves the field out.
+ * @param opts.srcMap include the table that turns a trap into a `.ts2` line
+ *   (default `false`). It also tells code that came from the source from decoys.
+ * @param opts.diagnostics include `build` (the layout, flatten and hash seeds),
+ *   `report` and `plaintextSize` (default `false`). `flattenSeed` gives the decoys
+ *   away: keep such an artifact private.
  */
 export function serializeArtifact(
   result: CompileResult,
-  opts?: { wasmPath?: string },
+  opts?: { wasmPath?: string | null; srcMap?: boolean; diagnostics?: boolean },
 ): PortableArtifact;
 
 /**

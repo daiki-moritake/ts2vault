@@ -1,99 +1,128 @@
-// M53: De-obfuscation-cost regression gate — "measured, not asserted".
+// M53: the gate on how much arithmetic obfuscation a build really contains.
 //
-// The project's obfuscation strength has always been argued in prose. This test
-// turns the project's own Z3 machinery into an AUTOMATED ANALYST and pins a
-// concrete number: how large an expression an automated simplifier must reduce to
-// recover a bare `a OP b` from the emitted, obfuscated arithmetic. If that number
-// ever falls toward the baseline, the obfuscation silently got easier to strip and
-// this test fails.
+// The first version measured one operation outside any program and presented the result
+// as what a default build ships. It was several times too high: the rates of FUSE and
+// weaving depend on the program around the operation. So the headline here comes from
+// whole programs built by compile() with its default options, and the documents that
+// quote it are checked against the committed baseline.
 //
-// WHAT IT HONESTLY MEASURES (and does not): symbolic expression-tree node count =
-// STATIC structural-simplification resistance (the cost to REACH a clean symbolic
-// form — recover the opcode set, the per-build layout permutation, the FUSE pool
-// semantics, and fold the opaque key). It does NOT measure resistance to a dynamic
-// instruction-level tracer: a full symbolic executor + SMT solver that already has
-// the VM-semantic lift strips the lifted term in ~1ms either way. docs/security.md
-// §7 states dynamic tracing defeats the obfuscation regardless; this gate is about
-// static strippability only. See test-support/symbolic.js and
-// bench/deobf-cost/kernels.mjs for the full rationale and the PoC that set this
-// boundary.
-//
-// Z3 is the z3-solver devDependency, created once (its init is the slow part), the
-// same idiom as mba.smt.test.js.
+// What the numbers are, and what they are not: see bench/deobf-cost/ and
+// docs/design/deobf-cost-metric.md. After an intentional change run
+// `npm run deobf-cost -- --update` and review the diff. A drop means that the modules
+// people ship contain less obfuscation than before.
 
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import test, { before } from "node:test";
+import { readdirSync, readFileSync } from "node:fs";
+import test, { before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createZ3 } from "../test-support/z3.js";
-import { measureAll, KERNEL_OPS, SEEDS } from "../bench/deobf-cost/kernels.mjs";
+import { measureKernels, KERNEL_OPS } from "../bench/deobf-cost/kernels.mjs";
+import { mean, measurePrograms, measureProgram, PROGRAMS } from "../bench/deobf-cost/programs.mjs";
 
-const BASELINE = JSON.parse(
-  readFileSync(
-    fileURLToPath(new URL("../bench/deobf-cost/baseline.json", import.meta.url)),
-    "utf8",
-  ),
-);
+const REPO = new URL("../../../", import.meta.url);
+const read = (path) => readFileSync(new URL(path, REPO), "utf8");
+const BASELINE = JSON.parse(read("packages/compiler/bench/deobf-cost/baseline.json"));
+const UPDATE = "if intentional, run `npm run deobf-cost -- --update` and review the diff";
 
-let Z3;
-before(async () => {
-  Z3 = await createZ3("ts2vault-deobf-cost-test");
+const growthOf = (programs) => mean(Object.values(programs).map((p) => p.growth));
+
+describe("default builds of whole programs", () => {
+  const { meanGrowth, programs: committed } = BASELINE.defaultBuilds;
+  let shipped;
+  before(() => {
+    shipped = measurePrograms();
+  });
+
+  // A tolerance, not equality: the programs are the repository's demos and recipes,
+  // and an edit to one of them is no regression. Half the FUSE rate or half the
+  // weaving rate moves the mean by at least 0.3.
+  test("FUSE and weaving add what the baseline says", () => {
+    assert.deepEqual(Object.keys(shipped), Object.keys(committed));
+    for (const [name, { growth }] of Object.entries(shipped)) {
+      const was = committed[name].growth;
+      assert.ok(Math.abs(growth - was) <= 0.1, `${name}: ${was} -> ${growth}; ${UPDATE}`);
+    }
+    const now = growthOf(shipped);
+    assert.ok(Math.abs(now - meanGrowth) <= 0.04, `mean: ${meanGrowth} -> ${now}; ${UPDATE}`);
+  });
+
+  // These hold whatever the baseline says, so that --update cannot wave a loss through.
+  test("neither layer has all but disappeared", () => {
+    assert.ok(growthOf(shipped) >= 2, `FUSE and weaving add only ${growthOf(shipped)}x`);
+    for (const [layer, options, least] of [
+      ["weaving", { fuse: false }, 1.25],
+      ["FUSE", { weave: false }, 1.5],
+    ]) {
+      const alone = growthOf(measurePrograms({ builds: 30, options }));
+      assert.ok(alone >= least, `${layer} alone adds only ${alone}x`);
+    }
+  });
+
+  // Flattening makes a loop of the whole program. While the two layers took that for a
+  // loop of the program's own, a default build had about 1.2x and only `flatten: false`
+  // had more. Some difference remains, because the dispatcher itself gets little of them.
+  test("flattening does not cost a program most of the two layers", () => {
+    const { growth } = measureProgram(PROGRAMS["license-check"], {
+      builds: 30,
+      options: { flatten: false },
+    });
+    const flattened = shipped["license-check"].growth;
+    assert.ok(flattened > 0.7 * growth, `${flattened}x, but ${growth}x unflattened`);
+  });
+
+  test("the documents quote the committed headline, and not the old one", () => {
+    const figure = meanGrowth.toFixed(1);
+    for (const doc of ["README", "docs/security", "docs/design/deobf-cost-metric"]) {
+      assert.ok(read(`${doc}.md`).includes(`平均 ${figure} 倍`), `${doc}.md: 平均 ${figure} 倍`);
+      assert.ok(read(`${doc}.en.md`).includes(`${figure}× on average`), `${doc}.en.md: ${figure}×`);
+    }
+    // The security document also quotes ranges. Compare numbers, not spelling: each is
+    // rounded there the way it reads best.
+    const { baseline, inLoop, outsideLoops } = BASELINE.isolatedOperation;
+    const ratios = (config) => KERNEL_OPS.map((op) => config[op].mean / baseline[op].mean);
+    const growths = Object.values(committed).map((p) => p.growth);
+    for (const doc of ["docs/security.md", "docs/security.en.md"]) {
+      const quoted = [...read(doc).matchAll(/([\d.]+)(?:× to |〜)([\d.]+)(?:×| 倍)/g)];
+      for (const measured of [growths, ratios(inLoop), ratios(outsideLoops)]) {
+        const [low, high] = [Math.min(...measured), Math.max(...measured)];
+        assert.ok(
+          quoted.some(([, a, b]) => Math.abs(a - low) < 0.05 && Math.abs(b - high) < 0.05),
+          `${doc} does not quote ${low.toFixed(2)} to ${high.toFixed(2)}`,
+        );
+      }
+    }
+    const docs = readdirSync(new URL("docs/", REPO), { recursive: true })
+      .filter((f) => f.endsWith(".md"))
+      .map((f) => `docs/${f}`);
+    for (const doc of ["README.md", "README.en.md", ...docs]) {
+      assert.doesNotMatch(read(doc), /4\.3\s*[x×〜–-]/, `${doc} quotes a figure of one operation`);
+    }
+  });
 });
 
-test("M53: the committed baseline matches the shipping obfuscation (deterministic)", async () => {
-  // The measurement is deterministic (fixed seeds; the only Z3 call is a constant
-  // fold of the FUSE key), so it must reproduce the committed baseline EXACTLY.
-  // A mismatch means an obfuscation change moved the numbers: regenerate with
-  // `node bench/deobf-cost/run.mjs --update` and REVIEW the diff — a drop in the
-  // obfuscated node-count is a regression in strippability resistance.
-  const all = await measureAll(Z3);
-  for (const op of KERNEL_OPS) {
-    const want = BASELINE.ops[op];
-    const base = all.baseline[op];
-    const obf = all.obfuscated[op];
-    assert.equal(
-      Math.round(base.meanNodes * 10) / 10,
-      want.baselineMean,
-      `${op}: baseline mean node-count drifted from the committed baseline`,
-    );
-    assert.equal(
-      Math.round(obf.meanNodes * 10) / 10,
-      want.obfuscatedMean,
-      `${op}: obfuscated mean node-count drifted — if intentional, run ` +
-        `bench/deobf-cost/run.mjs --update and review the diff (a DROP is a regression)`,
-    );
-    assert.equal(obf.maxNodes, want.obfuscatedMax, `${op}: obfuscated max node-count drifted`);
-  }
-});
+describe("one operation on its own", () => {
+  let measured;
+  before(async () => {
+    measured = await measureKernels(await createZ3("ts2vault-deobf-cost-test"));
+  });
 
-test("M53: obfuscation keeps arithmetic structurally much harder to strip than baseline", async () => {
-  // The value-floor gate, independent of the exact committed numbers: even after a
-  // deliberate baseline regen, the obfuscated form must stay SUBSTANTIALLY larger
-  // than the bare op. We require the mean obfuscated node-count to be at least 3x
-  // the baseline for every op (the shipping ratios are 4.3x-8x; 3x leaves headroom
-  // for benign drift while still failing if a layer regresses to near-identity).
-  const all = await measureAll(Z3);
-  for (const op of KERNEL_OPS) {
-    const ratio = all.obfuscated[op].meanNodes / all.baseline[op].meanNodes;
-    assert.ok(
-      ratio >= 3,
-      `${op}: obfuscated/baseline node-count ratio ${ratio.toFixed(1)}x fell below 3x — ` +
-        `the arithmetic obfuscation (FUSE / MBA / weave) has weakened`,
-    );
-  }
-});
+  // Exact: the kernels are fixed and the seeds pinned, so any difference is a change of
+  // the obfuscation itself.
+  test("the counts match the committed baseline", () => {
+    for (const config of Object.keys(measured)) {
+      for (const op of KERNEL_OPS) {
+        const now = measured[config][op];
+        const rounded = { ...now, mean: Math.round(now.mean * 100) / 100 };
+        const was = BASELINE.isolatedOperation[config][op];
+        assert.deepEqual(rounded, was, `${config} ${op}: ${UPDATE}`);
+      }
+    }
+  });
 
-test("M53: the measurement is reproducible run-to-run", async () => {
-  // Two independent measurements must agree exactly — the regression gate is only
-  // meaningful if the metric is stable (no Math.random / time dependence).
-  const a = await measureAll(Z3);
-  const b = await measureAll(Z3);
-  for (const op of KERNEL_OPS) {
-    assert.deepEqual(
-      a.obfuscated[op].nodesBySeed,
-      b.obfuscated[op].nodesBySeed,
-      `${op}: per-seed node-counts differ between runs (non-deterministic)`,
-    );
-  }
-  assert.ok(SEEDS.length >= 5, "need a few seeds to average out per-seed variance");
+  test("the layers inflate it, in a loop as well", () => {
+    for (const op of KERNEL_OPS) {
+      const ratio = (config) => measured[config][op].mean / measured.baseline[op].mean;
+      assert.ok(ratio("inLoop") >= 1.3, `${op}: ${ratio("inLoop")}x in a loop`);
+      assert.ok(ratio("outsideLoops") >= 3, `${op}: ${ratio("outsideLoops")}x outside loops`);
+    }
+  });
 });
