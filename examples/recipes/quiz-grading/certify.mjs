@@ -62,8 +62,8 @@ console.log(
     `(a planted miscompile was caught by the same harness — the agreement is real)`,
 );
 console.log(
-  `  SMT: ${cert.smt.proven} arithmetic kernels proven over all inputs ` +
-    `(skipped ${cert.smt.skipped})`,
+  `  SMT: ${cert.smt.proven}/${cert.smt.attempted} arithmetic kernels proven over all inputs ` +
+    `(floor ${cert.smt.minProven}, skipped ${cert.smt.skipped})`,
 );
 console.log(`  --- honest limit ---\n  ${cert.limits}`);
 
