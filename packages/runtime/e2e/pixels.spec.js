@@ -163,10 +163,29 @@ const LINES = [
   },
 ];
 
-/** In the page: paint the ticks, and read the canvas as it looks on each page color. */
-async function paint({ backend, ticks, size }) {
+/**
+ * In the page: paint the ticks, and read the canvas as it looks on each page color.
+ * With `texture`, WebGPU draws on a texture instead of the canvas, for a software
+ * adapter, which may not show a canvas.
+ */
+async function paint({ backend, texture, ticks, size }) {
   const { createBackend } = await import("/src/backends/index.js");
   const canvas = document.body.appendChild(document.createElement("canvas"));
+  let config, target;
+  if (texture)
+    canvas.getContext = () => ({
+      configure: (given) => (config = given),
+      getCurrentTexture() {
+        const { device, format } = config;
+        const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+        return (target = device.createTexture({
+          size: [canvas.width, canvas.height],
+          format,
+          usage,
+        }));
+      },
+      unconfigure() {},
+    });
   const renderer = await createBackend(canvas, { prefer: backend });
   renderer.resize(...size);
   for (const commands of ticks) renderer.render(new Int32Array(commands));
@@ -178,8 +197,28 @@ async function paint({ backend, ticks, size }) {
     copy.drawImage(canvas, 0, 0);
     return [...copy.getImageData(0, 0, width, height).data];
   };
+  /** The same from the texture, whose colors are already multiplied by their alpha. */
+  const readTexture = async () => {
+    const { device, format } = config;
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
+    const buffer = device.createBuffer({ size: bytesPerRow * height, usage });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow }, [width, height]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(buffer.getMappedRange());
+    const order = format === "bgra8unorm" ? [2, 1, 0] : [0, 1, 2];
+    const on = (page) =>
+      Array.from({ length: width * height }, (_, i) => {
+        const at = Math.floor(i / width) * bytesPerRow + (i % width) * 4;
+        const through = page * (1 - bytes[at + 3] / 255);
+        return [...order.map((c) => Math.round(bytes[at + c] + through)), 255];
+      }).flat();
+    return { onWhite: on(255), onBlack: on(0) };
+  };
   // In the same task as the drawing: a WebGPU canvas is empty after the next frame.
-  const seen = { onWhite: read("#fff"), onBlack: read("#000") };
+  const seen = texture ? await readTexture() : { onWhite: read("#fff"), onBlack: read("#000") };
   const { name } = renderer;
   renderer.destroy();
   return { name, canvas: [width, height], ...seen };
@@ -205,15 +244,18 @@ function differences(pixels, [width, height], areas) {
   return wrong.length ? [`${wrong.length} pixels`, ...wrong.slice(0, 5)] : [];
 }
 
-for (const backend of ["2d", "webgl", "webgpu"]) {
+// "auto" is what an app gets without asking. Whichever renderer it picks has to show
+// the picture on the canvas.
+for (const backend of ["auto", "2d", "webgl", "webgpu"]) {
+  const name = backend === "auto" ? /^(webgpu|webgl|2d)$/ : new RegExp(`^${backend}$`);
   for (const [title, { ticks, onAny, onWhite = onAny, onBlack = onAny }] of Object.entries(
     PICTURES,
   )) {
     test(`${backend}: ${title}`, async ({ page }) => {
-      if (backend === "webgpu") await skipWithoutGpu(page);
+      const texture = backend === "webgpu" && (await skipWithoutGpu(page));
       for (const scale of SCALES) {
-        const seen = await page.evaluate(paint, { backend, ticks, size: [W, H, scale] });
-        expect(seen.name).toBe(backend);
+        const seen = await page.evaluate(paint, { backend, texture, ticks, size: [W, H, scale] });
+        expect(seen.name).toMatch(name);
         expect(seen.canvas).toEqual([W * scale, H * scale]);
         const wrong = (pixels, areas) => differences(pixels, seen.canvas, scaled(areas, scale));
         expect.soft(wrong(seen.onWhite, onWhite), `on a white page, times ${scale}`).toEqual([]);
@@ -223,9 +265,9 @@ for (const backend of ["2d", "webgl", "webgpu"]) {
   }
   for (const { title, size, ticks, canvas, areas } of LINES) {
     test(`${backend}: ${title}`, async ({ page }) => {
-      if (backend === "webgpu") await skipWithoutGpu(page);
-      const seen = await page.evaluate(paint, { backend, ticks, size });
-      expect(seen.name).toBe(backend);
+      const texture = backend === "webgpu" && (await skipWithoutGpu(page));
+      const seen = await page.evaluate(paint, { backend, texture, ticks, size });
+      expect(seen.name).toMatch(name);
       expect(seen.canvas).toEqual(canvas);
       expect(differences(seen.onBlack, canvas, areas)).toEqual([]);
     });

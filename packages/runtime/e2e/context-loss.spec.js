@@ -3,7 +3,7 @@
 
 import { expect } from "@playwright/test";
 import { compile } from "../../compiler/src/index.js";
-import { skipWithoutGpu, test } from "../test-support/page.js";
+import { skipUnless, skipWithoutGpu, test } from "../test-support/page.js";
 
 const PROGRAM = `
 let n: i32;
@@ -79,7 +79,8 @@ test.use({ deviceScaleFactor: 2 }); // the 2d context has a transform to lose
 
 for (const backend of ["2d", "webgl", "webgpu"]) {
   test(`${backend}: the picture returns after the context was lost`, async ({ page }) => {
-    if (backend === "webgpu") await skipWithoutGpu(page);
+    if (backend === "webgpu")
+      skipUnless(!(await skipWithoutGpu(page)), "a software adapter may not show a canvas");
     await mount(page, backend);
     const canvas = page.locator("canvas");
     const look = async () => (await canvas.screenshot()).toString("base64");

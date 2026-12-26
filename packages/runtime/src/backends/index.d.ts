@@ -25,9 +25,9 @@ export interface Backend {
 
 export interface CreateBackendOptions {
   /**
-   * `"auto"` (default): WebGPU, else WebGL2, else Canvas 2D. `"webgpu"`,
-   * `"webgl"` or `"2d"` force one (and throw if unavailable, except `"2d"`,
-   * which is universal).
+   * `"auto"` (default): WebGPU, else WebGL2, else Canvas 2D. It leaves WebGPU out
+   * where only a software adapter provides it. `"webgpu"`, `"webgl"` or `"2d"` force
+   * one (and throw if unavailable, except `"2d"`, which is universal).
    */
   prefer?: "auto" | "webgpu" | "webgl" | "2d";
   /**

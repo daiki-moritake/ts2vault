@@ -27,11 +27,23 @@ export const test = base.extend({
   },
 });
 
-/** Skip a WebGPU test, and say so, where the browser has no adapter to run it on. */
-export async function skipWithoutGpu(page) {
-  const found = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
-  const why = "this browser has no WebGPU adapter";
+/** Skip the test, and say so, unless `ok`. */
+export function skipUnless(ok, why) {
   // The reporters used in CI name a skipped test but not the reason.
-  if (!found) console.warn(`NOT CHECKED: "${test.info().title}": ${why}`);
-  test.skip(!found, why);
+  if (!ok) console.warn(`NOT CHECKED: "${test.info().title}": ${why}`);
+  test.skip(!ok, why);
+}
+
+/**
+ * Skip a WebGPU test where the browser has no adapter to run it on. Returns whether the
+ * adapter is software. Chromium's draws correctly, but on Linux, as in CI, a canvas
+ * stays empty with it, and using one can end the browser's GPU process.
+ */
+export async function skipWithoutGpu(page) {
+  const found = await page.evaluate(async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    return adapter && { software: adapter.info.isFallbackAdapter };
+  });
+  skipUnless(found, "this browser has no WebGPU adapter");
+  return found.software;
 }

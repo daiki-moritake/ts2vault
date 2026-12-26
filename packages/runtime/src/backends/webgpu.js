@@ -54,13 +54,20 @@ export class WebGPUBackend {
    * Async factory. Resolves to a ready backend, or throws if WebGPU is
    * unavailable / no adapter — so the caller can fall back.
    * @param {HTMLCanvasElement} canvas
+   * @param {{ software?: boolean }} [opts]
+   *   `software: false` also refuses an adapter that runs on the CPU. Chromium on
+   *   Linux offers one that draws, but whose canvas stays empty without any error.
    */
-  static async create(canvas) {
+  static async create(canvas, { software = true } = {}) {
     if (typeof navigator === "undefined" || !navigator.gpu) {
       throw new Error("ts2vault: WebGPU unavailable");
     }
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error("ts2vault: no WebGPU adapter");
+    // Older browsers have the flag on the adapter itself.
+    if (!software && (adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter)) {
+      throw new Error("ts2vault: WebGPU has only a software adapter here");
+    }
     const device = await adapter.requestDevice();
 
     const be = new WebGPUBackend(canvas);
