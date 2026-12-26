@@ -14,20 +14,25 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
 
 | Workflow | Runner | Trigger | Runs |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e (the packages in Chromium, Firefox and WebKit) / install (follows the quickstart and the CLI page) |
+| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e (the packages in Chromium, Firefox and WebKit) / install (follows the quickstart and the CLI page) / package (`release-artifacts.yml`, below). On main, once all have passed: release (creates the tag and the GitHub Release of a new version) |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes, then runs the runtime suite and the search for decrypted code in memory on it |
 | **`pages.yml`** | ubuntu | push to main, on demand | publishes the playground |
-| **`release-artifacts.yml`** | ubuntu | `v*` tags, on demand | packs the npm tarballs; does not publish |
+| **`release-artifacts.yml`** | ubuntu | every `ci.yml` run, on demand | prepares a release: the tarballs and the text of the Release, for a version that has no tag yet; takes seconds if it has one; does not publish |
 
-- **`ci.yml` runs the same five jobs for a push and for a fork PR.** There is no
-  reduced version for forks.
-- `ci.yml` reads **no secrets**. Its only permission is `contents: read`, and the
-  trigger is `pull_request` (not `pull_request_target`, which runs with the base
-  repository's privileges).
+- **`ci.yml` runs the same six jobs for a push and for a fork PR.** There is no
+  reduced version for forks. Only `release` is for pushes to main; on a PR it shows as
+  skipped.
+- **Merging a new version into main publishes it, once CI has passed there.** See
+  [releasing.en.md](releasing.en.md).
+- `ci.yml` reads **no secrets**. The trigger is `pull_request` (not
+  `pull_request_target`, which runs with the base repository's privileges). The only
+  permission is `contents: read`. The exception is the `release` job, which has
+  `contents: write` to create the tag and the Release. It runs no code of the repository
+  or of its dependencies.
 - A new push to a PR cancels that PR's older run. Runs for pushes to main and
   develop are never cancelled, so every push there keeps its own result.
 - **GitHub does not currently enforce a green CI before merging** (main has no
-  branch protection). Check that all five jobs passed before you merge.
+  branch protection). Check that all six jobs passed before you merge.
 - **The install job follows [quickstart.en.md](quickstart.en.md), [cli.en.md](cli.en.md) and
   their Japanese originals word for word.** It takes the commands and the code out of the
   pages, so to change the instructions you edit only the page. The apps are created with
@@ -187,7 +192,7 @@ run keeps its run number, so it covers the same seeds again.
 
 ## 6. Contributing from a fork
 
-- **All five `ci.yml` jobs run on a fork PR**, exactly as they do for a push.
+- **All six `ci.yml` jobs run on a fork PR**, exactly as they do for a push.
 - On a first contribution, CI may not start until a maintainer approves the run (a
   GitHub setting). A waiting run is not a failure.
 - Running `npm test` and `npm run lint` locally first saves a round trip.

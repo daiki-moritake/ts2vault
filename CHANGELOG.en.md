@@ -32,7 +32,7 @@ compiles `.ts2` (a strict TypeScript subset) to custom bytecode and runs it on a
 Rust→wasm32 custom VM. It protects client-side logic with obfuscation
 (encryption, polymorphism, control-flow flattening, tamper detection, key
 rotation), and the repository includes tools that measure and check that
-protection. This consolidates milestones M1–M81; the full implementation history
+protection. This consolidates milestones M1–M82; the full implementation history
 is in [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 Bytecode VERSION: **9** (7 with M40's `MULFP`/`DIVFP`, 8 with M45's `FUSE`, 9 with
@@ -244,16 +244,16 @@ M47's `ISQRT`).
 - Public-facing hardening: a production build fails closed if `keyB` is left at
   the public default (`allowDefaultKeyB` to opt out; dev only warns). Passing the
   default explicitly counts as no key, and a malformed key is an error. (M39, M72)
-- **All CI runs on GitHub-hosted runners**. Pull requests from forks get the same five
+- **All CI runs on GitHub-hosted runners**. Pull requests from forks get the same
   jobs as every other change: lint, tests, a 2,000-seed fuzz run, browser E2E, and the
   install steps. (M68, M71, M75)
 - **CI runs the code in the documentation** (`npm run test:install`). It takes the
   commands and the code from the quickstart and the CLI page, in Japanese and English,
   installs into fresh apps, and checks them in a real browser. (M75)
 - The LLVM-obfuscated VM is checked weekly and on demand. (M71, M80)
-- **Release artifacts workflow**. On a `v*` tag or by hand, it packs the three
-  packages, checks that the VM wasm is included, and stores the tarballs. It does not
-  publish to npm. (M70)
+- **Automatic releases**. Once a new version is merged into `main` and CI has passed,
+  the tag and the GitHub Release appear. The Release has the tarballs of the three
+  packages, checked to contain the VM wasm. Nothing is published to npm. (M70, M82)
 
 ### Added — diagnostics & documentation
 

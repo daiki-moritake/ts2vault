@@ -243,7 +243,7 @@ production, but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 <details>
-<summary>Implemented milestones (M1–M81)</summary>
+<summary>Implemented milestones (M1–M82)</summary>
 
 VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
 CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a
@@ -260,8 +260,8 @@ helpers, M47 integer square root `isqrt` (bytecode v9), M48–M50 playground pol
 (M53 de-obfuscation cost metric, M54 protection report, M55 equivalence
 certificate) that turns obfuscation from asserted to measured & proven. Since then
 the work has been about getting ready for a release: the `ts2vault compile` CLI for use
-without Vite (M65), more recipes (M66), CI on GitHub-hosted runners and a release
-workflow (M68–M71), a more robust runtime and compiler (M72, M73), protection claims
+without Vite (M65), more recipes (M66), CI on GitHub-hosted runners and automatic
+releases (M68–M71, M82), a more robust runtime and compiler (M72, M73), protection claims
 that match what a default build really ships (M74), a quickstart that CI runs and
 checks (M75), denser obfuscation by default (M76), and fixes for problems found in real
 apps (M77, M78).

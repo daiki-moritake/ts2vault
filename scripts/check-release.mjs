@@ -1,6 +1,6 @@
 // Checks that a release is what its tag says. A tag cannot be moved once people
-// have it, and an npm version can never be replaced, so this runs in
-// release-artifacts.yml before the tarballs are uploaded.
+// have it, and an npm version can never be replaced, so release-artifacts.yml runs
+// this before there is a release.
 //
 //   node scripts/check-release.mjs [--tag v0.1.0] [--tarballs <folder>]
 //
