@@ -196,6 +196,7 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | [language.en.md](docs/language.en.md)               | `.ts2` language reference (source of truth for allowed syntax)    |
 | [bytecode.en.md](docs/bytecode.en.md)               | Custom bytecode / VM specification                                |
 | [architecture.en.md](docs/architecture.en.md)       | Internal structure (roles, pipeline, boundary)                    |
+| [ci.en.md](docs/ci.en.md)                           | CI & headless execution (commands, env vars, fork CI)             |
 | [ROADMAP.en.md](docs/ROADMAP.en.md)                 | Implementation history (milestones)                               |
 | [CHANGELOG.en.md](CHANGELOG.en.md)                  | Per-release changes (Keep a Changelog)                            |
 | [design/](docs/design/)                             | Design notes (GO/NO-GO evaluations, rejection rationale)          |

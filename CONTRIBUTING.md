@@ -76,11 +76,15 @@ Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
 5. Open a PR against `main`. CI (self-hosted) runs gate / lint / test / fuzz /
    browser jobs; all must pass before merge.
 
-> **CI on fork PRs:** CI runs on a self-hosted machine, so for safety it **does
-> not run on pull requests from a fork** — those jobs are skipped entirely, and
-> a maintainer re-runs CI from a branch in this repo before merging. If you are
-> contributing from a fork, run `npm test` and `npm run lint` locally and paste
-> the results in the PR; a skipped CI run is expected, not a failure.
+> **CI on fork PRs:** the primary CI (`ci.yml`) runs on a self-hosted machine, so
+> for safety it **does not run on pull requests from a fork** — those jobs are
+> skipped entirely, and a maintainer re-runs it from a branch in this repo before
+> merging. A skipped `ci.yml` run is expected, not a failure. Fork PRs instead get
+> **`ci-public.yml`**, which runs the deterministic suite (test / lint / a fuzz
+> smoke) on GitHub-hosted runners — get that green first. Also run `npm test` and
+> `npm run lint` locally and paste the results in the PR.
+>
+> Running the suite in CI / headless / a container: see [docs/ci.md](docs/ci.md).
 
 ### Obfuscation changes
 
