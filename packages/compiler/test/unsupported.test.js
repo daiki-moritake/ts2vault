@@ -31,6 +31,12 @@ const TOP = [
   ["exported function", "@export function f(): i32 { return 1; }"],
   ["number[] table", "const @Q: number[] = [1, 2];"],
   ["asserted const", "const Q: i32 = 1 as @any;"],
+  ["type arguments on a state type", "let q: i32<@number>;"],
+  ["type arguments on an array type", "let q: i32<@number>[3];"],
+  ["type arguments on a const type", "const Q: i32<@number> = 1;"],
+  ["type arguments on a table type", "const Q: i32<@number>[] = [1, 2];"],
+  ["type arguments on a parameter type", "function f(a: i32<@any>): i32 { return a; }"],
+  ["type arguments on a return type", "function f(a: i32): i32<@any> { return a; }"],
 ];
 const IN_TICK = [
   ["optional index", "x = arr@?.[1];"],
@@ -44,6 +50,14 @@ const IN_TICK = [
   ["optional enum member", "x = E@?.A;"],
   ["type arguments", "x = g<@i32>(3);"],
   ["type arguments on a built-in", "x = max<@i32>(3, 4);"],
+  ["type arguments on a local's type", "let q: i32<@string, 3> = 1; x = q;"],
+  ["type arguments on a loop variable's type", "for (let i: i32<@any> = 0; i < 2; i++) { x = i; }"],
+  ["type arguments in an assertion", "x = x as i32<@any>;"],
+  ["a loop variable of another type", "for (let @i: string = 0; i < 2; i++) { x = i; }"],
+  [
+    "a second loop variable of another type",
+    "for (let i = 0, @j: number = 9; i < j; i++) { x = i; }",
+  ],
   ["as any", "x = x as @any;"],
   ["as a union", "x = x as @(i32 | string);"],
   ["as const", "x = 3 as @const;"],

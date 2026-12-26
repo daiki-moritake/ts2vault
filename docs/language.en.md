@@ -439,7 +439,7 @@ would put the protected constants into the wasm in plaintext, breaking obfuscati
 **Execution model (unsupportable at the core)**: closures, higher-order functions, arrow functions
 `=>`, `class`/`this`/`new`, `async`/`await`/`Promise`, `try`/`catch`/`throw`, generators,
 destructuring, spread, optional chaining `?.` (also on an index or a call), type arguments
-(`f<i32>(x)`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
+(`f<i32>(x)`, `i32<number>`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
 
 **Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
 `**`** (constant expression only; `x ** 2` is not allowed), `??` (nullish), the comma expression as

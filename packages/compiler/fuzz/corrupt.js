@@ -75,6 +75,7 @@ const EXPRESSIONS = [
   "Dir?.Up",
   "f<i32>(1)",
   "((@) as any)",
+  "((@) as i32<any>)",
   "((@) as const)",
   "((@) satisfies number)",
 ];
@@ -103,6 +104,7 @@ const STATEMENTS = [
   "var zz: i32 = 1;",
   "let zz: i32;",
   "let zz: number = 1;",
+  "let zz: i32<number> = 1;",
   "let [zz] = arr;",
   "const zz: i32 = 1; zz = 2;",
   "{ let zz: i32 = 1; let zz: i32 = 2; }",
@@ -114,6 +116,7 @@ const STATEMENTS = [
   "for (const zz in arr) { f(1); }",
   "for (const zz of KH) { f(1); }",
   "for (var zz: i32 = 0; zz < 1; zz++) { f(1); }",
+  "for (let zz: number = 0; zz < 1; zz++) { f(1); }",
   "break Nowhere;",
   "continue Nowhere;",
   "zz: f(1);",

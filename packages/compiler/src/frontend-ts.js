@@ -486,7 +486,7 @@ class Builder {
       if (p.questionToken) {
         throw this.err(p, "optional parameters are not supported; every argument is required");
       }
-      if (!p.type || !isI32Type(p.type)) {
+      if (!p.type || !this.isI32Type(p.type)) {
         throw this.err(p, `parameter '${p.name.getText(this.sf)}' must be typed i32`);
       }
       if (p.initializer) {
@@ -503,7 +503,7 @@ class Builder {
       throw this.err(fn, `function '${name}' must declare a return type: ): i32 or ): void`);
     }
     const isVoid = fn.type.kind === ts.SyntaxKind.VoidKeyword;
-    if (!isVoid && !isI32Type(fn.type)) {
+    if (!isVoid && !this.isI32Type(fn.type)) {
       throw this.err(fn.type, `function '${name}' must return i32 or void`);
     }
     this.sigs.set(name, { nparams: fn.parameters.length, node: fn, isVoid });
@@ -690,7 +690,7 @@ class Builder {
     ) {
       return false;
     }
-    if (!isI32Type(node.type)) {
+    if (!this.isI32Type(node.type)) {
       throw this.err(
         node.type,
         `a type assertion may only name i32 (every value is i32)${typeHint(node.type)}`,
@@ -717,12 +717,57 @@ class Builder {
 
   checkCallSyntax(node) {
     this.checkNoOptionalChain(node);
+    this.checkNoTypeArguments(node);
+  }
+
+  checkNoTypeArguments(node) {
     if (node.typeArguments) {
       throw this.err(
         node.typeArguments[0],
         "type arguments (generics) are not supported; every value is i32",
       );
     }
+  }
+
+  isI32Type(typeNode) {
+    if (
+      !ts.isTypeReferenceNode(typeNode) ||
+      !ts.isIdentifier(typeNode.typeName) ||
+      typeNode.typeName.text !== "i32"
+    ) {
+      return false;
+    }
+    this.checkNoTypeArguments(typeNode);
+    return true;
+  }
+
+  // Detect a fixed-size i32 array type `i32[N]`, or a multi-dimensional one
+  // `i32[R][C]` (and deeper). TypeScript parses `i32[9]` as an IndexedAccessType
+  // (objectType `i32`, indexType the literal 9), and `i32[R][C]` as nested
+  // IndexedAccessTypes (the OUTER node carries the LAST dimension `C`, its
+  // objectType carries `i32[R]`). The unsized `i32[]` is an ArrayType, rejected
+  // elsewhere. Returns { dims: number[] } in declaration order [R, C, ...] on a
+  // match, else null. A bad literal size yields NaN in `dims` so the caller can
+  // report a precise error.
+  arrayI32(typeNode) {
+    if (typeNode.kind !== ts.SyntaxKind.IndexedAccessType) return null;
+    // Read the size literal on this level.
+    const idx = typeNode.indexType;
+    let size = NaN;
+    if (idx.kind === ts.SyntaxKind.LiteralType && idx.literal && ts.isNumericLiteral(idx.literal)) {
+      const n = Number(idx.literal.text);
+      size = Number.isInteger(n) ? n : NaN;
+    }
+    const obj = typeNode.objectType;
+    if (this.isI32Type(obj)) {
+      // Innermost: `i32[size]`.
+      return { dims: [size] };
+    }
+    // Deeper: the object type must itself be an i32 array; prepend our (outer,
+    // i.e. later-declared) dimension after the inner dims.
+    const inner = this.arrayI32(obj);
+    if (!inner) return null;
+    return { dims: [...inner.dims, size] };
   }
 
   // `const NAME: i32 = <constexpr>;` — a module-level compile-time constant.
@@ -750,10 +795,10 @@ class Builder {
       }
       // A non-array const must be typed i32 (or untyped). (An i32[] type with a
       // non-array initializer is caught here as a normal type/eval mismatch.)
-      if (decl.type && !isI32Type(decl.type)) {
+      if (decl.type && !this.isI32Type(decl.type)) {
         // A declared array type with a non-array-literal initializer: guide the
         // user to the literal form rather than the generic "must be typed i32".
-        if (ts.isArrayTypeNode(decl.type) || arrayI32(decl.type)) {
+        if (ts.isArrayTypeNode(decl.type) || this.arrayI32(decl.type)) {
           throw this.err(
             decl,
             `const array '${name}' must be initialized with an array literal, e.g. const ${name}: i32[] = [1, 2, 3];`,
@@ -784,7 +829,7 @@ class Builder {
     });
     // If the type is written as `i32[N]`, N must match the literal's length.
     if (decl.type) {
-      const arr = arrayI32(decl.type);
+      const arr = this.arrayI32(decl.type);
       if (arr) {
         if (arr.dims.length !== 1) {
           throw this.err(decl, `const array '${name}' must be 1-D (e.g. i32[${values.length}])`);
@@ -796,7 +841,7 @@ class Builder {
             `const array '${name}' is typed i32[${n}] but has ${values.length} element(s)`,
           );
         }
-      } else if (!ts.isArrayTypeNode(decl.type) || !isI32Type(decl.type.elementType)) {
+      } else if (!ts.isArrayTypeNode(decl.type) || !this.isI32Type(decl.type.elementType)) {
         // e.g. `const K: i32 = [1,2,3]` — scalar type, array initializer — or an
         // array of something else (`number[]`).
         const elem = ts.isArrayTypeNode(decl.type) ? decl.type.elementType : undefined;
@@ -1000,7 +1045,7 @@ class Builder {
         );
       }
       // Fixed-size array: `let board: i32[N];` or multi-dim `let g: i32[R][C];`
-      const arr = decl.type && arrayI32(decl.type);
+      const arr = decl.type && this.arrayI32(decl.type);
       if (arr) {
         const dims = this.arrayDims(decl, arr);
         const len = dims.reduce((a, b) => a * b, 1);
@@ -1026,7 +1071,7 @@ class Builder {
       }
 
       // Scalar: `let hp: i32;`
-      if (!decl.type || !isI32Type(decl.type)) {
+      if (!decl.type || !this.isI32Type(decl.type)) {
         throw this.err(
           decl,
           `state '${name}' must be typed as i32 or i32[N]${typeHint(decl.type)}`,
@@ -1381,7 +1426,7 @@ class Builder {
       if (!ts.isIdentifier(decl.name)) {
         throw this.err(decl, "local name must be a plain identifier");
       }
-      if (decl.type && !isI32Type(decl.type)) {
+      if (decl.type && !this.isI32Type(decl.type)) {
         throw this.err(decl, `locals must be typed i32 (or untyped)${typeHint(decl.type)}`);
       }
       if (!decl.initializer) {
@@ -1459,6 +1504,12 @@ class Builder {
           for (const decl of list.declarations) {
             if (!ts.isIdentifier(decl.name)) {
               throw this.err(decl, "for-init variable must be a plain identifier");
+            }
+            if (decl.type && !this.isI32Type(decl.type)) {
+              throw this.err(
+                decl,
+                `for-init variable must be typed i32 (or untyped)${typeHint(decl.type)}`,
+              );
             }
             if (!decl.initializer) {
               throw this.err(decl, "for-init variable needs an initializer");
@@ -1542,7 +1593,7 @@ class Builder {
         "`for..of` loop variable must be a plain identifier (no destructuring)",
       );
     }
-    if (decl.type && !isI32Type(decl.type)) {
+    if (decl.type && !this.isI32Type(decl.type)) {
       throw this.err(decl, "`for..of` loop variable must be typed i32 (or untyped)");
     }
     const elemName = decl.name.text;
@@ -2601,14 +2652,6 @@ class Builder {
   }
 }
 
-function isI32Type(typeNode) {
-  return (
-    ts.isTypeReferenceNode(typeNode) &&
-    ts.isIdentifier(typeNode.typeName) &&
-    typeNode.typeName.text === "i32"
-  );
-}
-
 // M42: a short, actionable hint for a non-i32 type a user wrote while porting
 // TS. `.ts2` is i32-only; the goal is to say WHAT to write instead, not just
 // "no". Returns "" when nothing specific applies (the caller appends it, so an
@@ -2741,35 +2784,6 @@ function foldIr(node) {
   // returns undefined — both map to "not a constant" here.
   const v = foldI32Bin(node.op, a, b);
   return typeof v === "number" ? v : undefined;
-}
-
-// Detect a fixed-size i32 array type `i32[N]`, or a multi-dimensional one
-// `i32[R][C]` (and deeper). TypeScript parses `i32[9]` as an IndexedAccessType
-// (objectType `i32`, indexType the literal 9), and `i32[R][C]` as nested
-// IndexedAccessTypes (the OUTER node carries the LAST dimension `C`, its
-// objectType carries `i32[R]`). The unsized `i32[]` is an ArrayType, rejected
-// elsewhere. Returns { dims: number[] } in declaration order [R, C, ...] on a
-// match, else null. A bad literal size yields NaN in `dims` so the caller can
-// report a precise error.
-function arrayI32(typeNode) {
-  if (typeNode.kind !== ts.SyntaxKind.IndexedAccessType) return null;
-  // Read the size literal on this level.
-  const idx = typeNode.indexType;
-  let size = NaN;
-  if (idx.kind === ts.SyntaxKind.LiteralType && idx.literal && ts.isNumericLiteral(idx.literal)) {
-    const n = Number(idx.literal.text);
-    size = Number.isInteger(n) ? n : NaN;
-  }
-  const obj = typeNode.objectType;
-  if (isI32Type(obj)) {
-    // Innermost: `i32[size]`.
-    return { dims: [size] };
-  }
-  // Deeper: the object type must itself be an i32 array; prepend our (outer,
-  // i.e. later-declared) dimension after the inner dims.
-  const inner = arrayI32(obj);
-  if (!inner) return null;
-  return { dims: [...inner.dims, size] };
 }
 
 // The element of a const array at `index` (a slot read known to be in range), as
