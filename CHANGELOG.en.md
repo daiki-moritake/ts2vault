@@ -61,11 +61,13 @@ M47's `ISQRT`).
 - **`const` array literals** `const K: i32[] = [...]` (length inferred;
   `const K: i32[N] = [...]` also works) = compile-time lookup tables. A constant
   index folds; a dynamic index lowers to a bounds-checked selection (no runtime
-  slot, no new VM op). A TS `const [...]` table ports as-is. (M42)
+  slot, no new VM op). A TS `const [...]` table ports as-is, and
+  `for (const v of TABLE)` walks it. (M42, M73)
 - **`hash()` built-in** (FNV-1a + triple32). Reduce a secret string to an i32 and
   test `hash(input) === hash("literal")`, so no plaintext stays in the bundle or
   VM memory. `hash("literal")` folds at compile time; `hash(buf, N)` lowers to
-  existing MUL/XOR/SHR. (M43)
+  existing MUL/XOR/SHR. It hashes UTF-16 code units (the values `charCodeAt()`
+  gives), so non-ASCII text matches too. (M43, M73)
 - **i32 / fixed-point helpers `avg` / `tofp` / `fromfp` / `lerp`** (M46).
   `avg(a,b)` = overflow-safe floor mean; `tofp`/`fromfp` = integer⇔Q(shift)
   fixed-point conversion (`shift` a constant 0..31; `fromfp` rounds to nearest);
@@ -79,6 +81,12 @@ M47's `ISQRT`).
   `ISQRT`** (append-only, slot 43). Const-folds; its argument is evaluated once,
   so a function call is allowed. **Bytecode VERSION 8→9.** `isqrt` is also
   a reserved built-in.
+- A function call written inside a built-in's argument runs exactly once, in source
+  order. (M73)
+- Unsupported syntax (`async`, generics, `?.` and so on) and programs over a VM limit
+  (64 KB of code, 992 stack slots and others) are compile errors with a position. They
+  are not ignored or left to fail at run time. The limits are listed in
+  [docs/language.en.md](docs/language.en.md). (M73)
 
 ### Added — obfuscation & protection
 
@@ -87,8 +95,9 @@ M47's `ISQRT`).
   transitions "live". (M3, M26)
 - Split-key decryption `K = key_schedule(seedA, seedB)` (`seedB` baked into the
   wasm) + per-session key rotation (nonce). (M7, M12)
-- Always-encrypted memory, runtime re-verification (every 240 ticks), tamper-
-  detection digest. (M4, M12)
+- Masked code in memory, runtime re-verification (every 240 ticks), tamper-detection
+  digest. Decrypted code is in memory only while a module loads and while a tick runs.
+  (M4, M12, M73)
 - Data obfuscation: numeric-literal constant-pool interning with a per-index XOR
   keystream, and constant arithmetic splitting. (M27, M30)
 - Instruction substitution / MBA: add/sub, XOR, multiply, and divide/modulo
@@ -145,13 +154,19 @@ M47's `ISQRT`).
 
 ### Added — runtime & rendering
 
-- `@ts2vault/runtime`: `loadVm` + `VaultModule` (the framework-agnostic core).
+- `@ts2vault/runtime`: `loadVm` + `VaultModule` / `VaultController` (the
+  framework-agnostic core). The compiled VM is reused, so one `.ts2` can be loaded any
+  number of times and from several places. One VM holds one module. (M72)
+- When a module fails to load, the error says why (for example `bad-version` or
+  `bad-digest`). A wrong key or seed cannot be told apart from bytes that are not a
+  module. (M73)
 - Three-tier render fallback (WebGPU → WebGL2 → Canvas 2D). (M4–M5)
 - Trap recovery and observability: `classifyTrap`, `onTrap`/`onError`/`getStats`,
   backend-fallback notification. (M4, M23)
 - **Official framework bindings**: React (`useVault`/`useVaultCanvas`), Vue
   (composables), Svelte (store + action), all over one shared core
-  (`VaultController`).
+  (`VaultController`). They work under React StrictMode and across remounts, and the
+  canvas loop can be paused and resumed. (M72)
 - `.d.ts` types for all three published packages (verified with `tsc --noEmit`).
   (M8, M25)
 
@@ -159,6 +174,10 @@ M47's `ISQRT`).
 
 - `@ts2vault/vite` as a standalone package, shipping the VM plain wasm (works
   without a crate build). (M4, M24)
+- Importing a `?vault` module fetches nothing by itself, so it is safe on a server
+  (SSR). Types for `*.ts2?vault` are in `@ts2vault/vite/client`. (M72)
+- **VM check at build time**. The build opens its modules with the VM it ships. If the
+  keys differ or the VM is stale, it stops and names the cause and the fix. (M72)
 - Compile errors surfaced as structured Vite/Rollup errors (file:line:column +
   code frame). (M35)
 - Runtime traps' faulting pc resolved to a `.ts2` line/column (pc→source table +
@@ -167,8 +186,7 @@ M47's `ISQRT`).
 - Per-tick real step count exposed (`lastTickSteps` / VM `k()`) + a benchmark. (M38)
 - **Seven practical recipes** in `examples/recipes/`: license-check, quiz-grading,
   secret-code, rate-limit, fixed-point, pricing-rules, and ab-bucketing. Each has a
-  `verify.mjs`; the first five are also checked on the real VM in CI. (M66 and
-  earlier)
+  `verify.mjs`, and all seven are checked on the real VM in CI. (M66, M71 and earlier)
 - **In-browser playground** `examples/playground/`: compile and run `.ts2` live,
   with nothing to install, on
   [GitHub Pages](https://daiki-moritake.github.io/ts2vault/). It has share links that
@@ -181,7 +199,9 @@ M47's `ISQRT`).
   key. The secret `keyB` is never written to the artifact
   ([docs/cli.en.md](docs/cli.en.md)). (M65)
 - `@ts2vault/compiler` exports `serializeArtifact` / `deserializeArtifact` for reading
-  and writing that artifact, and the bytecode `VERSION`. (M48, M65)
+  and writing that artifact, and the bytecode `VERSION`. To only read an artifact in
+  the browser, use `@ts2vault/compiler/artifact`, which leaves the compiler itself out.
+  (M48, M65, M72)
 
 ### Added — quality & CI
 
@@ -192,9 +212,12 @@ M47's `ISQRT`).
 - Lint CI (JS: Prettier + ESLint; Rust: fmt + clippy `-D warnings`) and
   repo-wide Prettier formatting. (quality track)
 - Public-facing hardening: a production build fails closed if `keyB` is left at
-  the public default (`allowDefaultKeyB` to opt out; dev only warns). (M39)
-- **Public CI** on GitHub-hosted runners. Pull requests from forks get the VM and JS
-  tests, lint, and a short fuzz run. The self-hosted CI does not run fork code. (M68)
+  the public default (`allowDefaultKeyB` to opt out; dev only warns). Passing the
+  default explicitly counts as no key, and a malformed key is an error. (M39, M72)
+- **All CI runs on GitHub-hosted runners**. Pull requests from forks get the same four
+  jobs as every other change: lint, tests, a 2,000-seed fuzz run, and browser E2E.
+  (M68, M71)
+- The LLVM-obfuscated VM is checked weekly and on demand. (M71)
 - **Release artifacts workflow**. On a `v*` tag or by hand, it packs the three
   packages, checks that the VM wasm is included, and stores the tarballs. It does not
   publish to npm. (M70)
@@ -214,6 +237,22 @@ M47's `ISQRT`).
   release procedure ([docs/releasing.en.md](docs/releasing.en.md)). (M59, M69–M70)
 - The README now leads with the three measurement tools and describes the project as
   stable and tested, but pre-1.0. (M56, M61, M67)
+
+### If you used the source before this release
+
+These changes need action if you used `main` before the first tag.
+
+- `logic.wasm` of a `?vault` module is a function that returns a URL, not a fetch
+  promise. `loadVm(logic.wasm)` and the framework bindings work unchanged. (M72)
+- Creating a new `VaultModule` on a VM makes the earlier one throw. Call `loadVm()` once
+  per module. (M72)
+- The `rotateSeed` ledger no longer contains `keyB`. If you used it with your own key,
+  delete old `ts2vault-build-manifest.json` files, and change the key if one was
+  committed or deployed. (M72)
+- `hash("...")`, `hashString`, and `hashBytes` give different values for non-ASCII text.
+  Recompute stored values. (M73)
+- Unsupported syntax that used to be ignored, and two top-level declarations with the
+  same name, are now errors. (M73)
 
 ### Notes
 

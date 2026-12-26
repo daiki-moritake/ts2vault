@@ -57,11 +57,12 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 - **`const` 配列リテラル** `const K: i32[] = [...]`（長さ推論、`const K: i32[N] = [...]`
   も可）＝コンパイル時ルックアップ表。定数添字は畳み込み、動的添字は境界チェック付き
   選択に lower（実行時スロット不要・新 VM 命令なし）。TS の `const [...]` 表をそのまま
-  移植できます。(M42)
+  移植でき、`for (const v of TABLE)` で走査できます。(M42, M73)
 - **`hash()` 組み込み**（FNV-1a + triple32）。秘密文字列を i32 へ還元し
   `hash(input) === hash("リテラル")` で判定 → 平文がバンドル／VM メモリに残りません。
   `hash("リテラル")` はコンパイル時畳み込み、`hash(buf, N)` は既存 MUL/XOR/SHR へ脱糖。
-  (M43)
+  UTF-16 コード単位（`charCodeAt()` の値）で計算するので、日本語なども一致します。
+  (M43, M73)
 - **i32 / 固定小数点ヘルパ `avg` / `tofp` / `fromfp` / `lerp`**（M46）。`avg(a,b)` =
   オーバーフロー安全な床平均、`tofp`/`fromfp` = 整数⇔Q(shift) 固定小数点変換（`shift` は
   定数 0..31、`fromfp` は四捨五入）、`lerp(a,b,t,shift)` = 固定小数点線形補間（`mulfp` の
@@ -71,6 +72,11 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   トラップしない）。M46 のヘルパと違いビット法は有限の式ツリーに展開できない（指数的膨張）ため
   **専用 VM 命令 `ISQRT`**（append-only、slot 43）へ lower する。定数畳み込み可・引数 1 回評価なので
   関数呼び出し可。**バイトコード VERSION 8→9**。`isqrt` も組み込みの予約語です。
+- 組み込みの引数に書いた関数呼び出しは、必ず 1 回、書いた順に実行されます。(M73)
+- 未対応の構文（`async`・ジェネリクス・`?.` など）や、VM の上限（コード 64 KB・スタック
+  992 スロットなど）を超えるプログラムは、無視したり実行時に失敗したりせず、位置付きの
+  コンパイルエラーになります。上限の一覧は [docs/language.md](docs/language.md) にあります。
+  (M73)
 
 ### Added — 難読化・保護
 
@@ -79,7 +85,8 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   (M3, M26)
 - 分割鍵復号 `K = key_schedule(seedA, seedB)`（`seedB` は wasm に焼き込み）＋
   セッション別鍵ローテーション（nonce）。(M7, M12)
-- 常時メモリ暗号化・実行時再検証（240 tick ごと）・改ざん検知ダイジェスト。(M4, M12)
+- メモリ上のコードのマスク・実行時再検証（240 tick ごと）・改ざん検知ダイジェスト。復号済みの
+  コードがメモリにあるのは、ロード中と tick の実行中だけです。(M4, M12, M73)
 - データ難読化: 数値リテラルの定数プール interning＋インデックス別キーストリーム XOR・
   定数の算術分割。(M27, M30)
 - 命令置換 / MBA: 加減算・XOR・乗算・除算/剰余を恒等式へ書き換え（オペコードから演算
@@ -124,18 +131,27 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 
 ### Added — ランタイム・描画
 
-- `@ts2vault/runtime`: `loadVm` + `VaultModule`（フレームワーク非依存コア）。
+- `@ts2vault/runtime`: `loadVm` + `VaultModule` / `VaultController`（フレームワーク非依存
+  コア）。VM のコンパイル結果は使い回すので、同じ `.ts2` を何度でも、複数の場所からでも
+  読み込めます。1 つの VM が持つモジュールは 1 つです。(M72)
+- 読み込みに失敗すると、理由（`bad-version` や `bad-digest` など）がエラーに入ります。鍵や
+  シードの誤りと、モジュールではないデータは区別できません。(M73)
 - 描画バックエンド 3 段フォールバック（WebGPU → WebGL2 → Canvas 2D）。(M4–M5)
 - trap 回復・観測性: `classifyTrap`・`onTrap`/`onError`/`getStats`・バックエンド
   フォールバック通知。(M4, M23)
 - **公式フレームワークバインディング**: React（`useVault`/`useVaultCanvas`）・Vue
-  （composables）・Svelte（store + action）。1 つのコア (`VaultController`) を共有。
+  （composables）・Svelte（store + action）。1 つのコア (`VaultController`) を共有。React の
+  StrictMode と再マウントに対応し、canvas のループは一時停止・再開できます。(M72)
 - 公開 3 パッケージの `.d.ts` 型定義（`tsc --noEmit` で検証）。(M8, M25)
 
 ### Added — DX・ツール・配布
 
 - `@ts2vault/vite` の独立パッケージ化＋ VM plain wasm 同梱（crate ビルドなしで動作）。
   (M4, M24)
+- `?vault` の import は、その時点では何も取得しません。サーバー側（SSR）で import しても
+  安全です。`*.ts2?vault` の型は `@ts2vault/vite/client` にあります。(M72)
+- **ビルド時の VM 検査**。出荷する VM でモジュールを実際に開けるかを確かめ、鍵の不一致や古い
+  VM なら、原因と直し方を示してビルドを止めます。(M72)
 - コンパイルエラーを Vite/Rollup 構造化エラー（file:line:column + コードフレーム）で
   表面化。(M35)
 - 実行時トラップの faulting pc を `.ts2` 行・桁へ解決（pc→source 表 + VM `j()` +
@@ -144,7 +160,7 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 - tick あたりの実ステップ数公開 (`lastTickSteps` / VM `k()`) ＋ベンチ。(M38)
 - **実用レシピ集** `examples/recipes/`: license-check・quiz-grading・secret-code・
   rate-limit・fixed-point・pricing-rules・ab-bucketing の 7 本。各 `verify.mjs` で動作を
-  確認でき、最初の 5 本は CI の実 VM テストでも検証しています。(M66 ほか)
+  確認でき、7 本とも CI の実 VM テストで検証しています。(M66, M71 ほか)
 - **ブラウザ内プレイグラウンド** `examples/playground/`: `.ts2` をその場でコンパイル＆
   実行。[GitHub Pages](https://daiki-moritake.github.io/ts2vault/) で公開しており、
   インストール不要です。ソースを URL に埋め込む共有リンク（サーバー送信なし）、適用
@@ -156,7 +172,8 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   使えます。`--seed` で再現可能なビルド、`--require-key-b` で既定鍵の使用を拒否。
   秘密の `keyB` は成果物に書き込みません（[docs/cli.md](docs/cli.md)）。(M65)
 - 成果物を読み書きする `serializeArtifact` / `deserializeArtifact` と、バイトコードの
-  `VERSION` を `@ts2vault/compiler` から公開。(M48, M65)
+  `VERSION` を `@ts2vault/compiler` から公開。ブラウザで成果物を読むだけなら、コンパイラ
+  本体を含まない `@ts2vault/compiler/artifact` を使えます。(M48, M65, M72)
 
 ### Added — 品質・CI
 
@@ -166,9 +183,11 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 - lint CI（JS: Prettier + ESLint、Rust: fmt + clippy `-D warnings`）・コードベース全体の
   Prettier 整形。(品質トラック)
 - 公開向けハードニング: 本番ビルドで `keyB` が公開既定値のままだと fail-closed
-  （`allowDefaultKeyB` で opt-out、dev は警告）。(M39)
-- **公開 CI**（GitHub ホストの runner）。fork からの PR でも VM・JS テスト、lint、短い
-  ファジングが走ります。self-hosted の CI は fork のコードを実行しません。(M68)
+  （`allowDefaultKeyB` で opt-out、dev は警告）。既定値を明示しても同じ扱いで、不正な形式の
+  鍵はエラーになります。(M39, M72)
+- **CI はすべて GitHub ホストの runner** で動きます。fork からの PR でも、lint・テスト・
+  2,000 シードのファジング・ブラウザ E2E の全 4 ジョブが同じように走ります。(M68, M71)
+- LLVM で難読化した VM を、週 1 回と手動で検証します。(M71)
 - **リリース成果物の workflow**。`v*` タグまたは手動で 3 パッケージの tarball を作り、
   VM wasm の同梱を確認して保存します。npm への公開は行いません。(M70)
 
@@ -185,6 +204,21 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
   (M59, M69–M70)
 - README を測定・検証の 3 機能中心に再構成し、状態の表記を「安定・テスト済み、ただし
   1.0 前」に改めました。(M56, M61, M67)
+
+### ソースから先に使っていた方へ
+
+タグを付ける前の `main` を使っていた場合に、対応が必要な変更です。
+
+- `?vault` モジュールの `logic.wasm` は、fetch の Promise ではなく、URL を返す関数です。
+  `loadVm(logic.wasm)` と各フレームワークでの使い方は変わりません。(M72)
+- 同じ VM で新しい `VaultModule` を作ると、前のモジュールの操作はエラーになります。
+  モジュールごとに `loadVm()` を呼んでください。(M72)
+- `rotateSeed` の記録ファイルに `keyB` を書かなくなりました。自分の鍵で使っていた場合は、
+  古い `ts2vault-build-manifest.json` を削除し、コミットや公開をしていたら鍵を変えて
+  ください。(M72)
+- 非 ASCII の文字列では、`hash("...")`・`hashString`・`hashBytes` の値が変わります。保存した
+  値は計算し直してください。(M73)
+- これまで無視されていた未対応の構文と、同名のトップレベル宣言はエラーになります。(M73)
 
 ### Notes
 
