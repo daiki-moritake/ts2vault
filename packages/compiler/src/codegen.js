@@ -20,6 +20,30 @@ let exprLabelSeq = 0;
 const exprLabel = (p) => `x$${p}${exprLabelSeq++}`;
 
 /**
+ * Does this IR expression call a user function (and so possibly write state)?
+ * Walks every field, so a node kind added later cannot be forgotten here.
+ */
+export function irHasCall(node) {
+  if (!node || typeof node !== "object") return false;
+  if (node.kind === "call") return true;
+  for (const v of Object.values(node)) {
+    if (Array.isArray(v) ? v.some(irHasCall) : irHasCall(v)) return true;
+  }
+  return false;
+}
+
+/**
+ * Is this IR expression a bare literal or slot read? Such an operand is one
+ * instruction, so emitting it twice is as cheap as copying the value and cannot
+ * repeat an effect. Anything larger must be emitted ONCE and duplicated on the
+ * operand stack (DUP/OVER): emitting the subtree twice doubles the code at every
+ * nesting level, and would run a call inside it twice.
+ */
+export function isLeafOperand(node) {
+  return node.kind === "num" || node.kind === "load" || node.kind === "local-load";
+}
+
+/**
  * Can evaluating this IR expression trap or have a side effect? True for a
  * user-function call, a bounds-checked subscript, a division/modulo whose
  * divisor is not a nonzero constant, and a fixed-point DIVFP whose divisor is
@@ -45,6 +69,12 @@ export function mayTrapOrEffect(node) {
   // seq (M42, dynamic const-array read): writes a temp slot (an effect) and
   // carries a bounds check that can trap. Always treat as trap/effect.
   if (node.kind === "seq") return true;
+  if (node.kind === "lerp") {
+    return ["a", "b", "t", "shift"].some((k) => mayTrapOrEffect(node[k]));
+  }
+  if (node.kind === "pipe") {
+    if (node.steps.some((s) => s.arg && mayTrapOrEffect(s.arg))) return true;
+  }
   for (const k of ["expr", "left", "right", "index", "cond", "whenTrue", "whenFalse"]) {
     if (node[k] && mayTrapOrEffect(node[k])) return true;
   }
@@ -208,6 +238,76 @@ export function emitExpr(instrs, node) {
       emitExpr(instrs, node.right);
       instrs.push({ op: node.op }); // ADD/SUB/.../MIN/MAX/EQ/...
       break;
+    case "pipe":
+      // A long left-to-right chain over one running value: `expr`, then each
+      // step in turn. The same code a left-nested tree of binops would give,
+      // but flat, so a thousand-element hash() or table is a loop here rather
+      // than a thousand levels of recursion.
+      //   { op, arg }   v OP arg
+      //   { xorshr: k } v ^ (v >>> k), reading v through a DUP so that the
+      //                 chain below is emitted once however many steps follow
+      emitExpr(instrs, node.expr);
+      for (const step of node.steps) {
+        if (step.xorshr !== undefined) {
+          instrs.push({ op: "DUP" });
+          instrs.push({ op: "PUSHI", i: step.xorshr });
+          instrs.push({ op: "USHR" });
+          instrs.push({ op: "BXOR" });
+        } else {
+          emitExpr(instrs, step.arg);
+          instrs.push({ op: step.op });
+        }
+      }
+      break;
+    // The built-ins below read an operand more than once. Each operand is
+    // emitted once, in source order, and re-read through DUP/OVER.
+    case "abs":
+      // |x| = max(x, -x)
+      emitExpr(instrs, node.expr); // x
+      instrs.push({ op: "DUP" }); // x x
+      instrs.push({ op: "NEG" }); // x -x
+      instrs.push({ op: "MAX" });
+      break;
+    case "sign":
+      // sign(x) = (x > 0) - (x < 0)
+      emitExpr(instrs, node.expr); // x
+      instrs.push({ op: "DUP" }); // x x
+      instrs.push({ op: "PUSHI", i: 0 });
+      instrs.push({ op: "GT" }); // x gt
+      instrs.push({ op: "SWAP" }); // gt x
+      instrs.push({ op: "PUSHI", i: 0 });
+      instrs.push({ op: "LT" }); // gt lt
+      instrs.push({ op: "SUB" });
+      break;
+    case "avg":
+      // floor((a + b) / 2) = (a & b) + ((a ^ b) >> 1). With d = a ^ b, a & b is
+      // a - (a & d), so the sum is a - ((a & d) - (d >> 1)): exact modulo 2^32,
+      // and it needs `b` only once.
+      emitExpr(instrs, node.left); // a
+      emitExpr(instrs, node.right); // a b
+      instrs.push({ op: "OVER" });
+      instrs.push({ op: "BXOR" }); // a d
+      instrs.push({ op: "OVER" });
+      instrs.push({ op: "OVER" }); // a d a d
+      instrs.push({ op: "BAND" }); // a d (a&d)
+      instrs.push({ op: "SWAP" }); // a (a&d) d
+      instrs.push({ op: "PUSHI", i: 1 });
+      instrs.push({ op: "SHR" }); // a (a&d) (d>>1)
+      instrs.push({ op: "SUB" });
+      instrs.push({ op: "SUB" });
+      break;
+    case "lerp":
+      // a + mulfp(b - a, t, shift)
+      emitExpr(instrs, node.a); // a
+      instrs.push({ op: "DUP" }); // a a
+      emitExpr(instrs, node.b); // a a b
+      instrs.push({ op: "SWAP" }); // a b a
+      instrs.push({ op: "SUB" }); // a (b-a)
+      emitExpr(instrs, node.t);
+      emitExpr(instrs, node.shift);
+      instrs.push({ op: "MULFP" });
+      instrs.push({ op: "ADD" });
+      break;
     case "fpop":
       // Fixed-point mulfp/divfp (M40): push a, b, shift, then the single
       // MULFP/DIVFP opcode (it pops shift, b, a and uses a 64-bit intermediate).
@@ -234,18 +334,48 @@ export function emitExpr(instrs, node) {
         instrs.push({ label: end });
         break;
       }
-      // Both arms pure and trap-free: branch-free as  bool(cond) * (a - b) + b.
-      // Evaluating b twice and a once is then observably identical to `?:` —
-      // provided the condition runs FIRST, as in TS: a call in it may write
-      // state an arm reads (`h() > 0 ? 1 : e` where h() does `e++` must see
-      // the new e in both reads of b). M19, found by the fuzzer.
-      emitBool(instrs, node.cond); // t            (t in {0,1})
-      emitExpr(instrs, node.whenTrue); // t a
-      emitExpr(instrs, node.whenFalse); // t a b
-      instrs.push({ op: "SUB" }); // t (a-b)
-      instrs.push({ op: "MUL" }); // t*(a-b)
-      emitExpr(instrs, node.whenFalse); // t*(a-b) b
-      instrs.push({ op: "ADD" }); // t*(a-b) + b
+      // Both arms pure and trap-free: branch-free. Three shapes, because the
+      // arm that is read twice must not be emitted twice unless it is a leaf —
+      // in a chain `c1 ? v1 : c2 ? v2 : ...` every further arm sits in
+      // whenFalse, so a second copy would double the code at each level.
+      if (isLeafOperand(node.whenFalse)) {
+        // bool(cond) * (a - b) + b. The condition runs FIRST, as in TS: a call
+        // in it may write state an arm reads (`h() > 0 ? 1 : e` where h() does
+        // `e++` must see the new e in both reads of b). M19, found by the
+        // fuzzer.
+        emitBool(instrs, node.cond); // t            (t in {0,1})
+        emitExpr(instrs, node.whenTrue); // t a
+        emitExpr(instrs, node.whenFalse); // t a b
+        instrs.push({ op: "SUB" }); // t (a-b)
+        instrs.push({ op: "MUL" }); // t*(a-b)
+        emitExpr(instrs, node.whenFalse); // t*(a-b) b
+        instrs.push({ op: "ADD" }); // t*(a-b) + b
+      } else if (!irHasCall(node.cond)) {
+        // b + (a - b) * bool(cond), arms first. Nothing the condition does can
+        // change what a pure arm reads, so the order is unobservable, and a
+        // chain in whenFalse is finished before anything else is pushed: the
+        // stack depth does not grow with the number of arms.
+        emitExpr(instrs, node.whenFalse); // b
+        emitExpr(instrs, node.whenTrue); // b a
+        instrs.push({ op: "OVER" });
+        instrs.push({ op: "SUB" }); // b (a-b)
+        emitBool(instrs, node.cond); // b (a-b) t
+        instrs.push({ op: "MUL" });
+        instrs.push({ op: "ADD" });
+      } else {
+        // a * t + b * (1 - t), the condition first: it calls a function, which
+        // may write what the arms read.
+        emitBool(instrs, node.cond); // t
+        emitExpr(instrs, node.whenTrue); // t a
+        instrs.push({ op: "OVER" });
+        instrs.push({ op: "MUL" }); // t a*t
+        instrs.push({ op: "SWAP" }); // a*t t
+        emitExpr(instrs, node.whenFalse); // a*t t b
+        instrs.push({ op: "SWAP" });
+        instrs.push({ op: "NOT" }); // a*t b (1-t)
+        instrs.push({ op: "MUL" });
+        instrs.push({ op: "ADD" });
+      }
       break;
     }
     default:
