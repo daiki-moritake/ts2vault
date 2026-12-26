@@ -177,6 +177,7 @@ ts2vault: only integer literals are allowed (no floats) (line 4:22)
 | [language.md](docs/language.md)               | `.ts2` 言語リファレンス（許容構文の source of truth）  |
 | [bytecode.md](docs/bytecode.md)               | 独自バイトコード／VM 仕様                              |
 | [architecture.md](docs/architecture.md)       | 内部構成（役割分担・パイプライン・境界）               |
+| [ci.md](docs/ci.md)                           | CI・ヘッドレス実行（コマンド・環境変数・fork CI）      |
 | [ROADMAP.md](docs/ROADMAP.md)                 | 実装履歴（マイルストーン）                             |
 | [CHANGELOG.md](CHANGELOG.md)                  | リリースごとの変更（Keep a Changelog）                 |
 | [design/](docs/design/)                       | 設計メモ（機能拡張の GO/NO-GO 評価・却下理由の記録）    |
