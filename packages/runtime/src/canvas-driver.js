@@ -29,13 +29,47 @@ function inTurn(canvas, job) {
   return run;
 }
 
-// What is known about a canvas across drivers: the size its markup asked for
-// (read before the first resize overwrites it with device pixels), and the
-// backend that claimed it, because a canvas keeps its first context type.
+// What is known about a canvas across drivers: the size its markup asks for, and
+// the backend that claimed it, because a canvas keeps its first context type.
+//
+// A backend overwrites the markup's size with device pixels, so that size is read
+// before the first resize. If the app changes the attributes later, the browser
+// clears the canvas and resets its context, whatever the new value is, so
+// comparing sizes would not be enough to notice. An observer sees every write;
+// the backend's own are taken out of its queue by `resizing`.
 const facts = new WeakMap();
 function factsOf(canvas) {
   let f = facts.get(canvas);
-  if (!f) facts.set(canvas, (f = { width: canvas.width, height: canvas.height, backend: null }));
+  if (f) return f;
+  let observer = null;
+  const note = (records) => {
+    for (const { attributeName } of records) f[attributeName] = canvas[attributeName];
+    return records.length > 0;
+  };
+  f = {
+    width: canvas.width,
+    height: canvas.height,
+    backend: null,
+    /** set by the driver that is painting: the app has changed the markup */
+    onMarkup: null,
+    /** Take in changes not reported yet. Returns whether there were any. */
+    refresh: () => (observer ? note(observer.takeRecords()) : false),
+    /** Run a backend's resize without mistaking it for a change by the app. */
+    resizing(job) {
+      try {
+        job();
+      } finally {
+        observer?.takeRecords();
+      }
+    },
+  };
+  if (typeof MutationObserver === "function") {
+    observer = new MutationObserver((records) => {
+      if (note(records)) f.onMarkup?.();
+    });
+    observer.observe(canvas, { attributeFilter: ["width", "height"] });
+  }
+  facts.set(canvas, f);
   return f;
 }
 
@@ -83,8 +117,10 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
     raf = 0;
     fps.last = 0; // a pause must not count as one very slow frame
   };
+  // After a trap or an error only recover() or a new canvas starts the loop
+  // again, not whatever else happens to call this (setLoop() on a params update).
   const schedule = () => {
-    if (alive && be && loop && !raf && !ctl.trap) raf = requestAnimationFrame(frame);
+    if (alive && be && loop && !raf && !ctl.trap && !view.error) raf = requestAnimationFrame(frame);
   };
 
   const remember = (cmds) => {
@@ -97,15 +133,25 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
   };
   const fit = () => {
     const natural = factsOf(canvas);
+    if (natural.refresh()) size = null; // the backing store is no longer ours
     const next = {
       w: width ?? natural.width,
       h: height ?? natural.height,
       dpr: (typeof window !== "undefined" && window.devicePixelRatio) || 1,
     };
     if (size && size.w === next.w && size.h === next.h && size.dpr === next.dpr) return;
-    be.resize(next.w, next.h, next.dpr);
+    natural.resizing(() => be.resize(next.w, next.h, next.dpr));
     size = next;
     paint();
+  };
+
+  const refit = () => {
+    if (!be) return;
+    try {
+      fit();
+    } catch (e) {
+      fail(e);
+    }
   };
 
   // Advance the logic once and paint the result (if there is a canvas).
@@ -180,6 +226,10 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
         known.backend = made.name;
         be = made;
         size = null;
+        known.onMarkup = () => {
+          size = null;
+          refit();
+        };
         fit();
         update({ ready: true, error: null, trap: ctl.trap, backendName: made.name });
         on.attached?.(made.name);
@@ -206,7 +256,10 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
 
   const release = () => {
     pause();
-    if (be) be.destroy();
+    if (be) {
+      factsOf(canvas).onMarkup = null;
+      be.destroy();
+    }
     be = null;
     size = null;
   };
@@ -214,8 +267,8 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
   const detach = () => {
     if (!canvas) return;
     attachment = null;
-    canvas = null;
     release();
+    canvas = null;
     // With the logic loaded, only a canvas is missing (see `loading`).
     update({ ready: view.ready || Boolean(ctl && !view.error), backendName: null });
   };
@@ -234,16 +287,11 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
       begin();
     },
     detach,
-    /** Logical size; null or undefined means the canvas's own width/height. */
+    /** Logical size; null or undefined means the size in the canvas's markup. */
     resize(w, h) {
       width = w;
       height = h;
-      if (!be) return;
-      try {
-        fit();
-      } catch (e) {
-        fail(e);
-      }
+      refit();
     },
     setLoop(running) {
       loop = running;
@@ -266,7 +314,9 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
         if (view.error) begin();
         return "ok";
       }
-      update({ error: null, trap: null });
+      // Without a canvas, "ready" asks the app to render one (see `loading`). It
+      // may have taken the canvas away because the renderer failed on it.
+      update({ ready: true, error: null, trap: null });
       schedule();
       return "ok";
     },
@@ -277,8 +327,8 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
     destroy() {
       alive = false;
       attachment = null;
-      canvas = null;
       release();
+      canvas = null;
       ctl = null;
     },
   };

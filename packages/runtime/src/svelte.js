@@ -53,7 +53,10 @@ function makeStore(initial) {
  * `vault.set(...)` directly in an event handler.
  *
  * During server-side rendering the store stays at its initial, not-ready view:
- * the VM runs in the browser, so nothing is fetched on the server.
+ * the VM runs in the browser, so nothing is fetched on the server. In a web
+ * worker it loads. (For a build that needs Vite's `worker: { format: "es" }`: in
+ * the default format the URL of the wasm cannot be computed there, and `error`
+ * says "document is not defined".)
  *
  * @param {object} logic  the @ts2vault/vite plugin's logic object, OR a legacy
  *   options object (module/seed/globalIndex/wasm + initial).
@@ -97,11 +100,13 @@ export function createVault(logic, extra) {
   };
 
   // A Svelte component's script also runs on the server. There a source that
-  // still has to be fetched has no page to be relative to, and the result would
-  // be thrown away with the request.
+  // still has to be fetched has no address to be relative to, and the result would
+  // be thrown away with the request. (Not a test for `window`: a web worker has
+  // none, but it has a location and can load the VM.)
   const { wasm } = opts;
   const wouldFetch = typeof wasm === "function" || typeof wasm === "string" || wasm instanceof URL;
-  if (typeof window !== "undefined" || !wouldFetch) {
+  const inBrowser = typeof document !== "undefined" || typeof location !== "undefined";
+  if (inBrowser || !wouldFetch) {
     loadVm(wasm)
       .then((vm) => {
         ctl = new VaultController(vm, opts, {
@@ -148,7 +153,8 @@ export function createVault(logic, extra) {
  * values. Without an `onError`, errors go to console.error.
  *
  * When the params change, `width`, `height`, `loop` and the callbacks are applied
- * in place, without resetting the logic. A different `logic` starts over (and
+ * in place, without resetting the logic. A size set with `resize()` holds until
+ * `width` or `height` changes. A different `logic` starts over (and
  * calls `onReady` again). A different `backend` needs a new <canvas>, because a
  * canvas keeps its first context type: wrap it in `{#key backend}`.
  *
@@ -160,9 +166,13 @@ export function createVault(logic, extra) {
  */
 export function vaultCanvas(node, params) {
   let driver = null;
+  // What the driver was last told. Kept apart from `params`, because an app that
+  // changes its params object in place passes the same object to update().
+  let applied = null;
 
   const start = () => {
     const opts = normalize(params.logic, params);
+    applied = { module: opts.module, width: opts.width, height: opts.height };
     const mine = createCanvasDriver(opts, {
       attached: (backendName) =>
         params.onReady?.({
@@ -189,15 +199,18 @@ export function vaultCanvas(node, params) {
 
   return {
     update(next) {
-      const reload = next.logic?.module !== params.logic?.module;
       params = next;
-      if (reload) {
+      const opts = normalize(params.logic, params);
+      const { module, width, height, loop = true, backend = "auto" } = opts;
+      if (module !== applied.module) {
         driver.destroy();
         start();
         return;
       }
-      const { width, height, loop = true, backend = "auto" } = normalize(params.logic, params);
-      driver.resize(width, height);
+      if (width !== applied.width || height !== applied.height) {
+        applied = { module, width, height };
+        driver.resize(width, height);
+      }
       driver.setLoop(loop);
       driver.attach(node, backend);
     },

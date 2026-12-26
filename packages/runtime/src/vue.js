@@ -110,9 +110,9 @@ export function useVault(logic, extra) {
  *
  * `width`, `height` and `loop` may be refs or getters (or `extra` may be a
  * reactive object); changing them resizes or pauses in place, without resetting
- * the logic. `resize(width, height)` does the same by hand. While `loop` is
- * false, `tick()` advances and paints one step. `backend` is read once, when the
- * component mounts.
+ * the logic. `resize(width, height)` does the same by hand, and holds until
+ * `width` or `height` changes. While `loop` is false, `tick()` advances and paints
+ * one step. `backend` is read once, when the component mounts.
  *
  * `ready` becomes true once the first frame can be painted, or, if no <canvas>
  * is rendered yet, as soon as the logic is loaded.
@@ -136,16 +136,17 @@ export function useVaultCanvas(logic, extra) {
 
   const read = (v) => (typeof v === "function" ? v() : unref(v));
   // Read again on every use, so that refs, getters and reactive props are both
-  // current and tracked by the watcher below.
-  const live = () => {
-    const o = normalize(logic, extra);
-    return { width: read(o.width), height: read(o.height), loop: read(o.loop) ?? true };
+  // current and tracked by the watchers below.
+  const live = {
+    width: () => read(normalize(logic, extra).width),
+    height: () => read(normalize(logic, extra).height),
+    loop: () => read(normalize(logic, extra).loop) ?? true,
   };
 
   onMounted(() => {
     const opts = normalize(logic, extra);
     driver = createCanvasDriver(
-      { ...opts, ...live() },
+      { ...opts, width: live.width(), height: live.height(), loop: live.loop() },
       {
         change: (v) => {
           ready.value = v.ready;
@@ -162,10 +163,9 @@ export function useVaultCanvas(logic, extra) {
   });
   // The canvas may be rendered later than the component, or be replaced (v-if).
   watch(canvasRef, (el) => driver?.attach(el), { flush: "post" });
-  watch(live, (o) => {
-    driver?.resize(o.width, o.height);
-    driver?.setLoop(o.loop);
-  });
+  // Apart, so that pausing does not undo a resize() made by hand.
+  watch([live.width, live.height], ([width, height]) => driver?.resize(width, height));
+  watch(live.loop, (loop) => driver?.setLoop(loop));
   onUnmounted(() => {
     driver?.destroy();
     driver = null;

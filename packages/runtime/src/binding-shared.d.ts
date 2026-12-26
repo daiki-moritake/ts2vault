@@ -82,9 +82,12 @@ export interface VaultOptions {
 
 /** Per-call extras shared by the canvas bindings. */
 export interface VaultCanvasOptions extends VaultOptions {
-  /** Logical width in pixels. Default: the canvas element's own `width`. */
+  /**
+   * Logical width in pixels. Default: the `width` in the canvas's markup,
+   * followed when it changes.
+   */
   width?: number;
-  /** Logical height in pixels. Default: the canvas element's own `height`. */
+  /** Logical height in pixels. Default: the `height` in the canvas's markup. */
   height?: number;
   /** Run the requestAnimationFrame loop (default `true`); `false` pauses it. */
   loop?: boolean;

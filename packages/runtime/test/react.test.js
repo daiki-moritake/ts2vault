@@ -268,14 +268,99 @@ test("useVaultCanvas: a still picture stays painted, also after a resize", async
 
 test("useVaultCanvas: without width/height the canvas keeps the size of its markup", async () => {
   await withReact(async ({ h, mount, useVaultCanvas }) => {
-    const logic = logicOf(GAME);
+    const logic = logicOf(GAME, WASM_BYTES);
+    let api;
     const C = () => {
-      const v = useVaultCanvas(logic, { initial: GAME_INITIAL, backend: "2d" });
-      return h("canvas", { ref: v.canvasRef, width: 64, height: 48 });
+      api = useVaultCanvas(logic, { initial: GAME_INITIAL, backend: "2d" });
+      return h("canvas", { ref: api.canvasRef, width: 64, height: 48 });
     };
     const { host } = await mount(h(C), { strict: true });
+    // The size also survives if nothing ever paints, so make sure something did.
+    assert.deepEqual([api.error, api.backendName], [null, "2d"]);
     const el = host.querySelector("canvas");
     assert.deepEqual([el.width, el.height], [64, 48]);
+  });
+});
+
+test("useVaultCanvas: without width/height a later change of the markup's size is followed", async () => {
+  await withReact(async ({ h, mount, window, canvas, useVaultCanvas }) => {
+    const { devicePixelRatio } = window;
+    window.devicePixelRatio = 2;
+    try {
+      const logic = logicOf(GAME);
+      let api;
+      const C = ({ width, fixed }) => {
+        const options = { initial: GAME_INITIAL, backend: "2d", loop: false, width: fixed };
+        api = useVaultCanvas(logic, options);
+        return h("canvas", { ref: api.canvasRef, width, height: 48 });
+      };
+      const m = await mount(h(C, { width: 64 }), { strict: true });
+      const el = m.host.querySelector("canvas");
+      const size = () => [el.width, el.height, el.style.width, el.style.height];
+      assert.deepEqual(size(), [128, 96, "64px", "48px"]);
+
+      // The second one equals the current device-pixel width: the value stays the
+      // same, but the write clears the canvas and resets its transform.
+      for (const width of [100, 200, 64]) {
+        canvas.log.length = 0;
+        await m.render(h(C, { width }));
+        assert.deepEqual(size(), [2 * width, 96, `${width}px`, "48px"]);
+        assert.deepEqual([...new Set(canvas.log)], ["resize", "paint"], "scaled and repainted");
+      }
+      assert.equal(api.getStats().ticks, 1, "without advancing the logic");
+
+      // An explicit size wins over the markup, and stays in force when that changes.
+      await m.render(h(C, { width: 64, fixed: 30 }));
+      await m.render(h(C, { width: 77, fixed: 30 }));
+      assert.deepEqual(size(), [60, 96, "30px", "48px"]);
+      assert.equal(canvas.log.at(-1), "paint");
+    } finally {
+      window.devicePixelRatio = devicePixelRatio;
+    }
+  });
+});
+
+test("useVaultCanvas: canvasRef can be combined with another ref by assigning or by calling it", async () => {
+  await withReact(async ({ h, mount, raf, canvas, useVaultCanvas }) => {
+    const logic = logicOf(GAME, WASM_BYTES);
+    const ways = {
+      assign: (ref, el) => (ref.current = el),
+      call: (ref, el) => ref(el),
+    };
+    for (const [name, give] of Object.entries(ways)) {
+      const mine = { current: null };
+      let api;
+      let renders = 0;
+      const C = () => {
+        renders++;
+        api = useVaultCanvas(logic, {
+          width: 20,
+          height: 10,
+          initial: GAME_INITIAL,
+          backend: "2d",
+        });
+        // Inline, so React clears and sets it again whenever this renders.
+        const both = (el) => {
+          give(api.canvasRef, el);
+          mine.current = el;
+        };
+        return h("canvas", { ref: both });
+      };
+      const m = await mount(h(C), { strict: true });
+      const el = m.host.querySelector("canvas");
+      assert.deepEqual([api.error, api.ready, api.backendName], [null, true, "2d"], name);
+      assert.deepEqual([el.width, el.height], [20, 10]);
+      assert.ok(api.canvasRef.current === el && mine.current === el, "both hold the element");
+      assert.equal(raf.pending, 1);
+      const { created } = canvas;
+      const before = renders;
+      await m.render(h(C, { again: true }));
+      assert.equal(canvas.created, created, "a render does not start the renderer again");
+      assert.ok(renders - before <= 4, `${renders - before} renders`);
+      await m.unmount();
+      assert.equal(raf.pending, 0);
+      assert.equal(canvas.created, canvas.destroyed);
+    }
   });
 });
 
@@ -294,6 +379,34 @@ test("useVaultCanvas: a canvas rendered only once ready is picked up", async () 
     assert.equal(api.backendName, "2d");
     assert.equal(raf.pending, 1);
     assert.equal(canvas.created - canvas.destroyed, 1);
+  });
+});
+
+test("useVaultCanvas: recover() after a renderer failure brings a canvas gated on ready back", async () => {
+  await withReact(async ({ h, mount, run, raf, window, useVaultCanvas }) => {
+    const { prototype } = window.HTMLCanvasElement;
+    const { getContext } = prototype;
+    const logic = logicOf(GAME);
+    let api;
+    const C = () => {
+      api = useVaultCanvas(logic, { width: 20, height: 10, initial: GAME_INITIAL, backend: "2d" });
+      if (!api.ready) return h("p", null, api.error ? "failed" : "loading");
+      return h("canvas", { ref: api.canvasRef });
+    };
+    prototype.getContext = () => null;
+    let m;
+    try {
+      m = await mount(h(C));
+    } finally {
+      prototype.getContext = getContext;
+    }
+    assert.equal(m.host.textContent, "failed");
+    assert.match(api.error.message, /2d context unavailable/);
+
+    await run(() => assert.equal(api.recover(), "ok"));
+    assert.ok(m.host.querySelector("canvas"), "the app is asked to render a canvas again");
+    assert.deepEqual([api.ready, api.error, api.backendName], [true, null, "2d"]);
+    assert.equal(raf.pending, 1);
   });
 });
 

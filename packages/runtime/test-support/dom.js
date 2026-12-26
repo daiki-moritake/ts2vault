@@ -124,7 +124,15 @@ export async function withBrowser(fn) {
   };
   assign("window", window);
   assign("document", window.document);
-  for (const k of ["SVGElement", "HTMLElement", "HTMLIFrameElement", "Element", "Node", "Event"]) {
+  for (const k of [
+    "SVGElement",
+    "HTMLElement",
+    "HTMLIFrameElement",
+    "Element",
+    "Node",
+    "Event",
+    "MutationObserver",
+  ]) {
     assign(k, window[k]);
   }
   assign("requestAnimationFrame", (cb) => {

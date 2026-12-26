@@ -130,12 +130,17 @@ test("Vue useVaultCanvas: size and loop follow refs, a late canvas is picked up"
     props.paused = true;
     await vue.nextTick();
     assert.equal(raf.pending, 0);
+    assert.deepEqual([el.width, el.height], [30, 40], "pausing leaves the size alone");
     const before = api.getStats().ticks;
     assert.equal(api.tick(), "ok");
     assert.equal(api.getStats().ticks, before + 1);
     props.paused = false;
     await vue.nextTick();
     assert.equal(raf.pending, 1);
+    assert.deepEqual([el.width, el.height], [30, 40]);
+    width.value = 12;
+    await vue.nextTick();
+    assert.deepEqual([el.width, el.height], [12, 24], "a new configured size applies again");
     m.unmount();
   });
 });
@@ -231,6 +236,35 @@ test("Svelte createVault on a server stays empty and requests nothing", async ()
   }
 });
 
+test("Svelte createVault loads in a web worker, which has a location but no window", async () => {
+  const own = (k) => Object.getOwnPropertyDescriptor(globalThis, k);
+  const saved = { fetch: own("fetch"), location: own("location") };
+  const requested = [];
+  const define = (k, value) =>
+    Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  define("location", { href: "https://app.test/assets/worker.js" });
+  define("fetch", async (url) => {
+    requested.push(url);
+    return new Response(WASM_BYTES, { headers: { "content-type": "application/wasm" } });
+  });
+  try {
+    assert.equal(typeof window, "undefined");
+    const vault = createVault(
+      logicOf(GAME, () => "vm-in-worker.wasm"),
+      { initial },
+    );
+    await settle();
+    assert.deepEqual([viewOf(vault).ready, viewOf(vault).error], [true, null]);
+    assert.equal(vault.tick(), "ok");
+    assert.deepEqual(requested, ["https://app.test/assets/vm-in-worker.wasm"]);
+  } finally {
+    for (const [k, d] of Object.entries(saved)) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+  }
+});
+
 test("Svelte vaultCanvas: remounts, updates in place, and reports a trap once", async () => {
   await withBrowser(async ({ raf, canvas }) => {
     const logic = logicOf(GAME);
@@ -257,12 +291,18 @@ test("Svelte vaultCanvas: remounts, updates in place, and reports a trap once", 
       assert.equal(el.width, 99);
       handle.resize(50, 10);
       assert.equal(el.width, 50);
-      action.update({ ...params, loop: false });
+      action.update({ ...params, width: 99, loop: false });
       assert.equal(raf.pending, 0);
+      assert.equal(el.width, 50, "pausing leaves the size alone");
       assert.equal(handle.tick(), "ok");
       assert.equal(handle.getStats().ticks, 6, "an update does not restart the logic");
       action.update(params);
       assert.equal(raf.pending, 1);
+      assert.equal(el.width, 10, "a new configured size applies again");
+      // An app may also change the object it passed and pass that again.
+      params.height = 33;
+      action.update(params);
+      assert.equal(el.height, 33);
 
       handle.set("divisor", 0);
       await frames(raf, 1);
@@ -281,6 +321,46 @@ test("Svelte vaultCanvas: remounts, updates in place, and reports a trap once", 
       assert.equal(raf.pending, 0);
       assert.deepEqual([canvas.created, canvas.destroyed], [2 * round, 2 * round]);
     }
+  });
+});
+
+test("Svelte vaultCanvas: after a failed draw only recover() starts the loop again", async () => {
+  await withBrowser(async ({ raf }) => {
+    const { Canvas2DBackend } = await import("../src/backends/canvas2d.js");
+    const { render } = Canvas2DBackend.prototype;
+    const errors = [];
+    let handle;
+    const params = {
+      logic: logicOf(GAME),
+      width: 10,
+      height: 10,
+      initial,
+      backend: "2d",
+      onReady: (h) => (handle = h),
+      onError: (e) => errors.push(e.message),
+    };
+    const action = vaultCanvas(document.createElement("canvas"), params);
+    await settle();
+    Canvas2DBackend.prototype.render = () => {
+      throw new Error("draw failed");
+    };
+    try {
+      await frames(raf, 1);
+      assert.deepEqual(errors, ["draw failed"]);
+      const { ticks } = handle.getStats();
+      for (const change of [{}, { onTrap() {} }, { loop: false }, { loop: true }]) {
+        action.update({ ...params, ...change });
+        assert.equal(raf.pending, 0);
+        await frames(raf, 1);
+      }
+      assert.deepEqual(errors, ["draw failed"], "reported once");
+      assert.equal(handle.getStats().ticks, ticks);
+    } finally {
+      Canvas2DBackend.prototype.render = render;
+    }
+    assert.equal(handle.recover(), "ok");
+    assert.equal(raf.pending, 1);
+    action.destroy();
   });
 });
 

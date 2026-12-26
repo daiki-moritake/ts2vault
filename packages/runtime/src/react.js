@@ -161,14 +161,16 @@ export function useVault(logic, extra) {
 
 // A ref that works both ways: React calls it when the <canvas> appears or goes
 // away (so the hook notices a canvas that is rendered later than the hook, or
-// replaced), and `canvasRef.current` still holds the element for the app.
+// replaced), and `canvasRef.current` still holds the element for the app. An app
+// that combines two refs often assigns `canvasRef.current` itself, as it would
+// with a ref object, so assigning has to have the same effect as calling.
 function makeCanvasRef(onChange) {
+  let current = null;
   const ref = (el) => {
-    ref.current = el;
+    current = el;
     onChange(el);
   };
-  ref.current = null;
-  return ref;
+  return Object.defineProperty(ref, "current", { get: () => current, set: ref, enumerable: true });
 }
 
 const NO_VIEW = { ready: false, error: null, trap: null, backendName: null };

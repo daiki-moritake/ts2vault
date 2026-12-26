@@ -72,10 +72,11 @@ export type UseVaultCanvasOptions = VaultCanvasOptions;
 
 /**
  * What {@link useVaultCanvas} returns as `canvasRef`: pass it to a `<canvas>` as
- * its `ref`; `canvasRef.current` holds the element.
+ * its `ref`; `canvasRef.current` holds the element. To combine it with a ref of
+ * your own, either call it or assign `canvasRef.current` in your ref callback.
  */
 export type VaultCanvasRef = RefCallback<HTMLCanvasElement> & {
-  readonly current: HTMLCanvasElement | null;
+  current: HTMLCanvasElement | null;
 };
 
 /** The return value of {@link useVaultCanvas}. */

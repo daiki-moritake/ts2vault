@@ -72,7 +72,7 @@ export interface VaultCanvasHandle {
   tick: () => string;
   set: (name: string, v: number) => void;
   recover: (initial?: Record<string, number>) => string;
-  /** Change the logical size in place. */
+  /** Change the logical size in place, until `width` or `height` changes. */
   resize: (width?: number, height?: number) => void;
   getStats: () => VaultStats;
 }
