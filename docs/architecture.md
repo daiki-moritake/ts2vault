@@ -105,9 +105,10 @@ pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fp
   する（両コード生成・全 `flattenChunk`、trap 後はホストの `recover` と同じく VM を作り直して継続）。
   push ごとに回る専用ジョブ（`test`/`browser` と並列）で、`FUZZ_START` を GitHub のラン番号由来に
   して **seed 窓をローテーション**し、累積カバレッジを稼ぐ。ミスマッチ時は再現 seed を出力する。
-- **ビルドの決定性。** 全難読化層は seed 駆動でアンビエントな乱数を使わない。同一 source に同一
-  seed（`seed`・`layoutSeed`・`flattenSeed`・`flattenChunk`・`keyB`・`nonce`）を与えれば
-  `compile()` は**バイト完全一致**の module を返す（再現ビルドの土台）。テストは、難読化の全層に
+- **ビルドの決定性。** 全難読化層は seed 駆動でアンビエントな乱数を使わない。同一 source に同一の
+  seed と鍵（`seed`・`layoutSeed`・`flattenSeed`・`hashSeed`・`keyB`・`nonce`）、同一のオプション
+  （`flattenChunk` など）を与えれば、`compile()` は**バイト完全一致**の module を返す（再現ビルドの
+  土台）。4 つの seed は、指定しなければそれぞれ乱数になる。テストは、難読化の全層に
   触れるプログラムをピン留め seed で 2 回コンパイルしてバイト一致を確認し、かつ各 seed を 1 つ
   動かすと必ずバイトが変わる（固定出力ではなく入力の関数である）ことも確認する。
 - **シュリンク検知。** 生成が happy path だけに縮むのを防ぐため、観測した trap を種別集計

@@ -115,9 +115,10 @@ continuously verifying the invariant "preserve the meaning, change only the shap
   parallel with `test`/`browser`), rotating the **seed window** via `FUZZ_START` derived from the
   GitHub run number to accumulate coverage. On a mismatch it prints a reproducing seed.
 - **Build determinism.** Every obfuscation layer is seed-driven and uses no ambient randomness. Given
-  the same source and the same seeds (`seed`, `layoutSeed`, `flattenSeed`, `flattenChunk`, `keyB`,
-  `nonce`), `compile()` returns a **byte-identical** module (the basis for reproducible builds). Tests
-  compile a program that touches every obfuscation layer twice with pinned seeds and confirm byte
+  the same source, the same seeds and keys (`seed`, `layoutSeed`, `flattenSeed`, `hashSeed`, `keyB`,
+  `nonce`) and the same options (such as `flattenChunk`), `compile()` returns a **byte-identical**
+  module (the basis for reproducible builds). Each of the four seeds is random unless it is given.
+  Tests compile programs that touch every obfuscation layer twice with pinned seeds and confirm byte
   identity, and also confirm that moving any one seed always changes the bytes (so the output is a
   function of the input, not fixed).
 - **Shrink detection.** To prevent generation from shrinking to the happy path only, observed traps
