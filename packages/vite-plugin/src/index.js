@@ -139,9 +139,9 @@ function rnd() {
  *   MBA, FUSE, const splits, pool size, surviving plaintext immediates) to
  *   stderr, and an aggregated JSON file is written to `reportFile` in buildEnd.
  *   It is a pure side channel — enabling it does NOT change the emitted bytes —
- *   and it reports STRUCTURAL obfuscation strength only: not a claim of
- *   unbreakability, no asserted de-obfuscation cost, and dynamic per-instruction
- *   tracing is not prevented.
+ *   and it counts what was applied: not a measure of how hard the result is to
+ *   break, no asserted de-obfuscation cost, and dynamic per-instruction tracing is
+ *   not prevented.
  *   `reportFile` (default "ts2vault-protection-report.json"): where the
  *   aggregated report JSON is written (relative to the project root) when
  *   `report` is on.

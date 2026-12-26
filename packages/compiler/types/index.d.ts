@@ -134,9 +134,9 @@ export interface CompileResult {
   /**
    * A protection report (M54): a tally of the obfuscation actually applied to
    * this module. Always present and computed as a pure side channel — it is
-   * derived from the compile and does NOT influence the emitted bytes. It
-   * measures STRUCTURAL obfuscation strength only; it is not a claim of
-   * unbreakability and asserts no de-obfuscation cost in time or money.
+   * derived from the compile and does NOT influence the emitted bytes. It counts
+   * what was applied. That is not a measure of how hard the result is to break,
+   * and it asserts no de-obfuscation cost in time or money.
    */
   report: ProtectionReport;
 }

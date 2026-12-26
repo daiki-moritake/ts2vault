@@ -95,9 +95,9 @@ export interface Ts2VaultOptions {
    * size, surviving plaintext immediates) to stderr during the build, and a
    * machine-readable JSON file aggregating all modules is written at
    * {@link reportFile} in `buildEnd`. The report is a pure side channel:
-   * enabling it does NOT change the emitted module bytes. It reports STRUCTURAL
-   * obfuscation strength only — it is NOT a claim that the protected code is
-   * unbreakable, and it never asserts a de-obfuscation cost in time or money.
+   * enabling it does NOT change the emitted module bytes. It counts what was
+   * applied. That is NOT a measure of how hard the protected code is to break, and
+   * it never asserts a de-obfuscation cost in time or money.
    * Dynamic per-instruction tracing is not prevented. Default `false`.
    */
   report?: boolean;

@@ -71,6 +71,21 @@ describe("default builds of whole programs", () => {
       assert.ok(read(`${doc}.md`).includes(`平均 ${figure} 倍`), `${doc}.md: 平均 ${figure} 倍`);
       assert.ok(read(`${doc}.en.md`).includes(`${figure}× on average`), `${doc}.en.md: ${figure}×`);
     }
+    // The security document also quotes ranges. Compare numbers, not spelling: each is
+    // rounded there the way it reads best.
+    const { baseline, default: atDefault, unflattened } = BASELINE.isolatedOperation;
+    const ratios = (config) => KERNEL_OPS.map((op) => config[op].mean / baseline[op].mean);
+    const growths = Object.values(committed).map((p) => p.growth);
+    for (const doc of ["docs/security.md", "docs/security.en.md"]) {
+      const quoted = [...read(doc).matchAll(/([\d.]+)(?:× to |〜)([\d.]+)(?:×| 倍)/g)];
+      for (const measured of [growths, ratios(atDefault), ratios(unflattened)]) {
+        const [low, high] = [Math.min(...measured), Math.max(...measured)];
+        assert.ok(
+          quoted.some(([, a, b]) => Math.abs(a - low) < 0.05 && Math.abs(b - high) < 0.05),
+          `${doc} does not quote ${low.toFixed(2)} to ${high.toFixed(2)}`,
+        );
+      }
+    }
     const docs = readdirSync(new URL("docs/", REPO), { recursive: true })
       .filter((f) => f.endsWith(".md"))
       .map((f) => `docs/${f}`);

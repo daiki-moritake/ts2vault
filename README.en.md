@@ -8,8 +8,8 @@ no install. Write `.ts2`, compile and run it live, and inspect the obfuscated
 bytecode (Japanese / English toggle; locally, `npm run playground`).
 
 **A TypeScript toolchain that seals client-side logic inside an obfuscated
-custom bytecode + a homegrown wasm VM — and measures & proves how strong that
-protection is.**
+custom bytecode + a homegrown wasm VM — then measures how much obfuscation it
+added and checks that it did not break your logic.**
 
 Write the logic you want to protect in a subset of TypeScript (`.ts2`). At build
 time it compiles to a custom bytecode that is encrypted, polymorphized, and

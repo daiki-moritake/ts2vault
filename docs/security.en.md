@@ -269,18 +269,20 @@ two layers.
 
 - A module becomes **1.2× on average** as long: 1.15× to 1.24× depending on the program,
   and about 1.0× to 1.4× for nine in ten single builds.
-- A single arithmetic operation becomes 1.4× to 1.75× as long on average, but unevenly:
-  only about one in 16 is fused, and most are touched by neither layer.
-- With flattening switched off the same operation becomes 4.7× to 7.8× as long. A default
-  build does not get there, because flattening turns the program into a loop, and inside
-  loops the two layers are applied at an eighth of the rate: there, every added
-  instruction costs time on every pass.
+- For a single arithmetic operation the tool counts something else: the values that have to
+  be computed to get its result (loads, constants and operators, dead filler included).
+  That count grows 1.4× to 1.75× on average, but unevenly: only about one operation in 16
+  is fused, and most are touched by neither layer.
+- With flattening switched off, the same count grows 4.7× to 7.8×. A default build does not
+  get there, because flattening turns the program into a loop, and inside loops the two
+  layers are applied at an eighth of the rate: there, every added instruction costs time on
+  every pass.
 
-The number is an **amount of code**. It is not a difficulty, a time or a price, and it
-does not cover flattening, the shuffled instruction bytes or the encryption. It does not weaken the §7 stance either: whoever has rebuilt the
-VM's semantics removes the added arithmetic automatically, and dynamic tracing is not
-prevented. CI fails if the number drops. Method and limits:
-[design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
+These numbers are **amounts of code**. They are not a difficulty, a time or a price, and
+they do not cover flattening, the shuffled instruction bytes or the encryption. They do not
+weaken the §7 stance either: whoever has rebuilt the VM's semantics removes the added
+arithmetic automatically, and dynamic tracing is not prevented. CI fails if they drop.
+Method and limits: [design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
 
 ## 9. Equivalence certificate (did obfuscation break the logic?)
 
