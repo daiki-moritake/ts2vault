@@ -206,7 +206,13 @@ principle in cryptography). Even with the algorithm in the README, what an attac
 must recover from an artifact is **that build's seeds/keys**. Not all of them are
 equally hidden: `seedA` and `nonce` are in the JS bundle in plain text, `seedB` is a
 constant in the wasm, `layout_seed` is inside the encrypted module, and `flatten_seed`
-is not shipped at all (unless you ask the CLI for `--diagnostics`).
+is not shipped at all.
+
+The CLI has two options that give that up. `--diagnostics` writes the seeds into the
+artifact. `--seed` derives them all from the one number that the artifact has to carry in
+plain text, so anyone who has the file can compute them, `flatten_seed` included. Use
+neither for a public build ([cli.en.md](cli.en.md#rebuilding-a-public-artifact) has a way
+to rebuild one).
 
 | Element | Easier to break if public? | Secret it depends on |
 | --- | --- | --- |

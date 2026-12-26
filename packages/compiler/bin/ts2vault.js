@@ -42,8 +42,10 @@ OPTIONS
       --no-flatten       Disable control-flow flattening (smaller, less obfuscated).
       --seed <n>         Fix the build (decimal or 0x-hex): derives ALL obfuscation
                          seeds (at-rest, layout, flatten, hash) deterministically,
-                         so the artifact is byte-reproducible. Default: random
-                         (a unique polymorphic build each run).
+                         so the artifact is byte-reproducible. For tests, not for
+                         a release: the seed is in the artifact, and the others can
+                         be computed from it. Default: random (a unique polymorphic
+                         build each run).
       --key-b <n>        Split-key secret (must match the VM wasm's embedded keyB).
                          Default: TS2VAULT_KEY_B env, else the public DEFAULT_KEY_B.
       --require-key-b    Fail closed if keyB would be the public default (M39), the
@@ -217,7 +219,14 @@ function cmdCompile(argv) {
   // A fixed --seed must make the WHOLE build reproducible, so derive all of
   // compile()'s independent seeds (at-rest, layout, flatten, hash) from it. With
   // no --seed, compile() picks each at random (a unique polymorphic build).
+  //
+  // The artifact has to carry the at-rest seed, so anyone who has it can repeat this
+  // derivation. Mixing the seed first would not help: 32 bits are searched in seconds.
   if (opts.seed !== undefined) {
+    process.stderr.write(
+      `${PROG}: warning: --seed is for tests. The seed is in the artifact, and the layout, ` +
+        "flatten and hash seeds can be computed from it. Leave --seed out of a public build.\n",
+    );
     const nextSeed = splitmix32(opts.seed);
     compileOpts.seed = opts.seed >>> 0;
     compileOpts.layoutSeed = nextSeed();

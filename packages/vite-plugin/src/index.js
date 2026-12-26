@@ -320,9 +320,9 @@ export default function ts2vault(opts = {}) {
           ...seeds,
           flatten,
           nonce: usedNonce >>> 0,
-          // Not the key itself: the seeds are in the bundle anyway, and keyB is
-          // the one value that must not lie in a file next to them. (No hash of
-          // it either; all 32-bit values are tried in seconds.)
+          // Not the key itself: together with `seed`, which is in the bundle, it
+          // decrypts the module. (No hash of it either; all 32-bit values are tried
+          // in seconds.)
           defaultKeyB: usesDefaultKeyB,
         });
       }

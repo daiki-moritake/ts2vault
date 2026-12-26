@@ -238,8 +238,9 @@ that points at the construct responsible.
   or a `hash()` there holds only about 480 elements.
 - The obfuscation passes are randomized, so the size of the same source changes from build to build.
   Near the limit it moved by up to about 10% either way in those measurements. A program just under
-  the limit can fit in one build and not in the next. Leave some room, or fix the seeds (`--seed` on
-  the CLI, or `layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`).
+  the limit can fit in one build and not in the next. Leave some room, or fix the seeds
+  (`layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`; `--seed` on the CLI fixes them too, but
+  [not for a public build](cli.en.md#rebuilding-a-public-artifact)).
 
 ## Statements
 

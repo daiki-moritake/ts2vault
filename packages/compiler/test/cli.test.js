@@ -108,6 +108,32 @@ test("the artifact holds no source positions and no build seeds unless asked", a
   });
 });
 
+// --seed derives the other seeds from the one value the artifact must carry, so the
+// public file is enough to compute them. The user has to be told; docs/security.md
+// counts these seeds among what an analyst has to work out.
+test("--seed warns that the artifact gives the other seeds away; a random build does not", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    await writeFile(input, SRC);
+    const out = join(dir, "calc.vault.json");
+    const build = (...flags) => {
+      const r = runBin(["compile", input, "-o", out, "--key-b", "0x1", ...flags]);
+      assert.equal(r.status, 0, r.stderr);
+      return { stderr: r.stderr, artifact: JSON.parse(readFileSync(out, "utf8")) };
+    };
+    // What anyone can do with a published artifact: feed its seed back to the CLI.
+    const repeated = ({ seed }) => build("--seed", String(seed), "--diagnostics").artifact;
+
+    const seeded = build("--seed", "1234");
+    assert.equal(repeated(seeded.artifact).module, seeded.artifact.module);
+    assert.match(seeded.stderr, /warning: --seed .*can be computed from it/);
+
+    const random = build();
+    assert.notEqual(repeated(random.artifact).module, random.artifact.module);
+    assert.doesNotMatch(random.stderr, /warning/);
+  });
+});
+
 test("the artifact round-trips: deserialize -> load -> run -> correct results", async (t) => {
   if (!HAVE_WASM) {
     t.skip("VM wasm not built (run `npm run build:vm`)");
