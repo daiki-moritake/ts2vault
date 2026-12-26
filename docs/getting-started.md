@@ -91,6 +91,7 @@ export default defineConfig({
 | `manifest` | `ts2vault-build-manifest.json` | 台帳の出力先。公開フォルダには置かないこと |
 | `report` | `false` | `true` なら、適用した難読化の集計（保護レポート）を出力する |
 | `reportFile` | `ts2vault-protection-report.json` | 保護レポートの出力先 |
+| `srcMap` | 開発時は `true`、本番ビルドは `false` | trap が起きた `.ts2` の行を引く表を出力するかどうか。本番でも `true` にする前に、[security.md の 7](security.md#7-限界正直に) を読んでください（解析の手がかりになります） |
 | `flatten` | `true` | `false` なら制御フローの平坦化をやめる（デバッグ用。保護は弱くなる） |
 | `wasm` | `"plain"` | `"obfuscated"` で、難読化ビルドした VM を使う（Docker が必要。→ [tools/README.md](../tools/README.md)） |
 
@@ -140,9 +141,10 @@ totalOf(15000).then((total) => console.log(total)); // 13800
   `initial` の値（省略時は最初に渡した `initial`）に戻ります。canvas の描画ループも再開します。
 - **見せる**: React / Vue / Svelte では、`trap` に名前が入ります。「最初から」ボタンを出す例が
   [quickstart.md の 4-b](quickstart.md#4-b-usevaultcanvas--canvas-に描く) にあります。
-- **記録する**: `onTrap(info)` に、名前・説明・起きた `.ts2` の行と桁・`recoverable` が渡されます。
-  `recoverable` が `false` なら、モジュールが壊れているか VM と合っていないので、`recover()`
-  しても直りません。
+- **記録する**: `onTrap(info)` に、名前・説明・`recoverable` と、コード上の位置（`pc`）が
+  渡されます。開発サーバでは、起きた `.ts2` の行と桁も付きます。本番ビルドでは、`srcMap: true` を
+  指定したときだけ付きます。`recoverable` が `false` なら、モジュールが壊れているか VM と合って
+  いないので、`recover()` しても直りません。
 - **数える**: `getStats()` が `{ ticks, traps, lastTrap, fps }` を返します。呼んでも再描画は
   起きません。
 

@@ -47,7 +47,8 @@ export const SCENARIOS = {
   // the VM of a production build, as it does for a reader who comes from the quickstart.
   cli: [
     ...["cli-install", "cli-logic", "cli-compile", "cli-node", "cli-check"],
-    ...["cli-release", "cli-check", "deploy", "cli-check"],
+    ...["cli-release", "cli-check", "cli-rebuild", "cli-rebuild-run", "cli-check"],
+    ...["deploy", "cli-check"],
   ],
 };
 

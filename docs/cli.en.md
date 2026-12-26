@@ -81,12 +81,15 @@ These are the main options. For all of them, run `npx ts2vault compile --help`.
 | `--require-key-b` | fail if the key is still the public default |
 | `--seed <n>` | produce the same bytes every time. **For tests only** (see below) |
 | `--no-flatten` | turn control-flow flattening off: a smaller module with weaker protection |
+| `--src-map` | include the table that turns a trap into a `.ts2` line. It also helps to tell real code from decoys, so **leave it out of a public build** ([why](security.en.md#7-limits-stated-honestly)) |
+| `--diagnostics` | include the other seeds, the protection report and the size before encryption. The seeds undo much of the obfuscation, so **do not publish such an artifact** |
 | `--pretty` | format the JSON for reading |
 
 > **Do not use `--seed` for a production build.** Without it, the random numbers of the obfuscation
-> are different every time. With it, all of them are calculated from that one value. The value is
-> written into the artifact, so anybody can then calculate the random numbers that would otherwise
-> not be published.
+> (the seeds) are different every time. With it, all of them are calculated from that one value. The
+> value is written into the artifact, so anybody can then calculate the seeds that would otherwise not
+> be published. The CLI warns about it. To make the same artifact again later, there is
+> [another way](#rebuilding-a-public-artifact).
 
 ## Running it
 
@@ -152,19 +155,59 @@ The React, Vue and Svelte bindings take `logic` as well. Before you pass it to t
   "nonce": 0,
   "globals": ["a", "b", "sum"],
   "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
-  "srcMap": [{ "pc": 261, "line": 7, "col": 9 }],
+  "srcMap": [],
   "wasm": "ts2vault_vm.wasm",
   "bytecodeVersion": 9
 }
 ```
 
-- It holds only what is needed to load the module. Like the plugin's output, it does not contain the
-  other random numbers of the obfuscation or the summary of what was applied.
+- It holds only what is needed to load the module, plus `bytecodeVersion`, which says which VM it
+  needs. Like a production build of the plugin, it does not list the other seeds of the obfuscation
+  or what was applied.
 - **The key (`keyB`) is never written into it.** The key exists only inside the VM's wasm.
-- `srcMap` is the table that says at which line and column of the `.ts2` file a trap happened (only
-  its first entry is shown). It contains no source code.
+- `srcMap` is empty unless you pass `--src-map`. On a trap, `onTrap` still receives the name and the
+  position in the code (`pc`). With the option you also learn the line and column in the `.ts2` file
+  (the table contains no source code).
+- `--diagnostics` adds `plaintextSize` (the size before encryption), `build` (the other seeds) and
+  `report` (the protection report).
 - `wasm` is the file name of the VM as seen from the artifact. If the VM is not in the artifact's
   folder or below it, this field is left out, and you pass the URL of the VM to `loadVm()` yourself.
+
+## Rebuilding a public artifact
+
+You may want to make the exact bytes you shipped again later. Do not use `--seed` for that either
+([why](#usage)). Instead, choose four independent random numbers, keep a record of them, and build with
+a small script.
+
+<!-- smoke: cli-rebuild -->
+```js
+// rebuild.mjs
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { compile, serializeArtifact } from "@ts2vault/compiler";
+import { parseU32 } from "@ts2vault/compiler/keys";
+
+// The first run chooses the seeds and records them; later runs use the record
+const RECORD = "build-seeds.json";
+if (!existsSync(RECORD)) {
+  const [seed, layoutSeed, flattenSeed, hashSeed] = crypto.getRandomValues(new Uint32Array(4));
+  writeFileSync(RECORD, JSON.stringify({ seed, layoutSeed, flattenSeed, hashSeed }));
+}
+
+const seeds = JSON.parse(readFileSync(RECORD, "utf8"));
+const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
+const result = compile(readFileSync("src/logic.ts2", "utf8"), { ...seeds, keyB });
+writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result)));
+```
+
+<!-- smoke: cli-rebuild-run -->
+```bash
+node rebuild.mjs                # copy the VM's wasm next to it with --copy-wasm first
+```
+
+The same record, key, source and ts2vault version give the same bytes. Of the four seeds, only `seed`
+can be read in the artifact. **Do not publish or commit `build-seeds.json`.** The Vite plugin keeps a
+ledger that does the same job for you with `rotateSeed: true`
+([security.en.md](security.en.md#5-key-rotation)).
 
 ## Limits
 

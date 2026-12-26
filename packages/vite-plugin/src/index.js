@@ -33,6 +33,10 @@
 //               is private build output: the seeds in it help an analyst.
 //   flatten     Passed through to the compiler (default true). false emits
 //               straight-line bytecode for debugging.
+//   srcMap      Whether the module carries the table that turns a trap into a
+//               .ts2 line. Default: in dev only. The table tells the code that
+//               came from the source apart from the decoys, so a production
+//               build leaves it empty unless this is true.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve, isAbsolute, basename } from "node:path";
@@ -99,6 +103,7 @@ function rnd() {
  *   rotateSeed?: boolean,
  *   manifest?: string,
  *   flatten?: boolean,
+ *   srcMap?: boolean,
  *   keyB?: number|string,
  *   nonce?: number|string,
  *   allowDefaultKeyB?: boolean,
@@ -123,14 +128,20 @@ function rnd() {
  *   server that re-encrypts per session; this build-time option supports a
  *   per-build/per-release nonce. Resolution: this option, else
  *   `process.env.TS2VAULT_NONCE` (decimal or 0x-hex), else 0.
+ *   `srcMap` (default: true in dev, false in a production build): emit the table
+ *   from VM code offsets to `.ts2` line and column. It lists only code that came
+ *   from the source, never decoys or woven filler, so whoever has decoded the
+ *   bytecode can use it to separate the two. Without it a trap still reports its
+ *   name and VM offset (`pc`), but no line. `true` ships positions in production
+ *   too (never source text); `false` leaves the table out in dev as well.
  *   `report` (default false): emit a protection report. When on, each compiled
- *   module logs a summary of the obfuscation actually applied to it (real ops,
+ *   module logs a summary of the obfuscation actually applied to it (VM ops,
  *   MBA, FUSE, const splits, pool size, surviving plaintext immediates) to
  *   stderr, and an aggregated JSON file is written to `reportFile` in buildEnd.
  *   It is a pure side channel — enabling it does NOT change the emitted bytes —
- *   and it reports STRUCTURAL obfuscation strength only: not a claim of
- *   unbreakability, no asserted de-obfuscation cost, and dynamic per-instruction
- *   tracing is not prevented.
+ *   and it counts what was applied: not a measure of how hard the result is to
+ *   break, no asserted de-obfuscation cost, and dynamic per-instruction tracing is
+ *   not prevented.
  *   `reportFile` (default "ts2vault-protection-report.json"): where the
  *   aggregated report JSON is written (relative to the project root) when
  *   `report` is on.
@@ -142,6 +153,7 @@ export default function ts2vault(opts = {}) {
     rotateSeed = false,
     manifest = "ts2vault-build-manifest.json",
     flatten = true,
+    srcMap: wantSrcMap,
     keyB,
     nonce,
     allowDefaultKeyB = false,
@@ -293,15 +305,13 @@ export default function ts2vault(opts = {}) {
         });
       }
 
-      // M37: in DEV only, attach the source line of each srcMap entry so the
-      // runtime can render a code frame (line text + caret) on a trap, mirroring
-      // the M35 compile-error overlay. This is STRICTLY a dev convenience: in a
-      // production build (`isBuild`) we never emit any source text — the shipped
-      // srcMap stays `{pc, line, col}` exactly as M36 decided, so build bytes and
-      // behavior are unchanged. The attached `text` is the raw .ts2 line (1-based
-      // `line` indexes into the source's physical lines); it is TRIMMED of a
-      // trailing CR so a CRLF source frames cleanly.
-      const outSrcMap = emitSrcMap(srcMap, source, isBuild);
+      // The pc→source table is a development aid, so a production build leaves it
+      // empty unless asked: only instructions lowered from the source have an
+      // entry, which makes the table a list of what is NOT a decoy arm or woven
+      // filler. In dev each entry also gets the text of its source line, so that a
+      // trap can be shown as a code frame like a compile error (M37); a production
+      // build never contains source text, even with `srcMap: true`.
+      const outSrcMap = (wantSrcMap ?? !isBuild) ? emitSrcMap(srcMap, source, isBuild) : [];
 
       if (rotateSeed) {
         // Named like compile()'s options, so that an entry can be passed to it.
@@ -310,9 +320,9 @@ export default function ts2vault(opts = {}) {
           ...seeds,
           flatten,
           nonce: usedNonce >>> 0,
-          // Not the key itself: the seeds are in the bundle anyway, and keyB is
-          // the one value that must not lie in a file next to them. (No hash of
-          // it either; all 32-bit values are tried in seconds.)
+          // Not the key itself: together with `seed`, which is in the bundle, it
+          // decrypts the module. (No hash of it either; all 32-bit values are tried
+          // in seconds.)
           defaultKeyB: usesDefaultKeyB,
         });
       }
@@ -362,14 +372,8 @@ export const seed = ${seed >>> 0};
 export const nonce = ${usedNonce >>> 0};
 export const globals = ${JSON.stringify(globals)};
 export const globalIndex = new Map(${JSON.stringify(indexEntries)});
-// M36: the pc→source table for runtime trap reporting (line+col only; the VM
-// code offset of each span and the 1-based .ts2 position it came from). This is
-// a plain JS array — it is NEVER encrypted into \`module\` and never crosses into
-// wasm. The runtime hooks pass it to VaultModule.create() so a trap's onTrap
-// info carries the faulting source position. Empty when the build disabled it.
-// M37: in DEV (not a production build) each entry also carries \`text\`, the
-// source line, so the runtime can render a code frame; a production build emits
-// line+col only (no source text ever ships).
+// VM code offset -> .ts2 position, for trap reports. Empty in a production build
+// unless the plugin was given { srcMap: true }.
 export const srcMap = ${JSON.stringify(outSrcMap)};
 // Where the VM wasm is, as a function: nothing is fetched or even resolved until
 // loadVm() calls it, so importing this module is safe on a server, and it can be
@@ -451,9 +455,9 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
   };
 }
 
-// M37: produce the srcMap to emit into the virtual module. In a production
-// build the table is passed through verbatim (`{pc, line, col}` only — no source
-// text ever ships). In DEV, each entry is augmented with `text`: the raw .ts2
+// M37: produce the srcMap to emit into the virtual module, once it has been
+// decided that there is one. In a production build the table is passed through
+// verbatim (`{pc, line, col}` only — no source text ever ships). In DEV, each entry is augmented with `text`: the raw .ts2
 // source line it points at, so the runtime can render a code frame (line + caret)
 // on a trap, the way the M35 overlay shows compile errors. `line` is 1-based and
 // indexes into the physical source lines; a trailing CR (CRLF source) is dropped
@@ -481,7 +485,8 @@ export function formatReport(file, r) {
   // Fixed-width labels so the colons line up in a terminal.
   const row = (label, value) => `  ${label.padEnd(24)}: ${value}`;
   const lines = [
-    `[ts2vault] ${name} — protection report (${r.realOps} real ops protected)`,
+    // With flattening on, realOps includes the dispatcher and the decoy arms.
+    `[ts2vault] ${name} — protection report (${r.realOps} VM ops${r.flattenEnabled ? ", dispatcher and decoys included" : ""})`,
     row("control-flow flattening", on(r.flattenEnabled)),
     row("MBA substitutions", String(r.mbaRewrites)),
     row("handler fusion (FUSE)", String(r.fuseEmitted) + (r.fuseEnabled ? "" : " (disabled)")),

@@ -80,11 +80,15 @@ npx ts2vault compile src/logic.ts2 -o public/logic.vault.json --copy-wasm --wasm
 | `--require-key-b` | 鍵が公開の既定値のままなら失敗する |
 | `--seed <n>` | 毎回同じバイト列を出力する。**テスト専用**（下記） |
 | `--no-flatten` | 制御フローの平坦化をやめる。小さくなるが、保護は弱くなる |
+| `--src-map` | trap が起きた `.ts2` の行を引く表を含める。本物のコードとデコイ（偽の経路）を見分ける手がかりにもなるので、**公開するビルドでは付けない**（[理由](security.md#7-限界正直に)） |
+| `--diagnostics` | 残りのシード・保護レポート・暗号化する前のサイズを含める。シードがあると難読化の多くを元に戻せるので、**この成果物は公開しない** |
 | `--pretty` | JSON を読みやすく整形する |
 
-> **`--seed` を本番ビルドに使わないでください。** 何も指定しなければ、難読化に使う乱数は毎回
-> 変わります。`--seed` を付けると、そのすべてが 1 つの値から計算されます。その値は成果物に
-> 書かれるので、本来は公開されない乱数まで、誰でも計算できるようになります。
+> **`--seed` を本番ビルドに使わないでください。** 何も指定しなければ、難読化に使う乱数（シード）は
+> 毎回変わります。`--seed` を付けると、そのすべてが 1 つの値から計算されます。その値は成果物に
+> 書かれるので、本来は公開されないシードまで、誰でも計算できるようになります。使うと CLI が警告を
+> 出します。同じ成果物を後から作り直したいときは、
+> [別の方法](#公開した成果物を再現する)を使ってください。
 
 ## 動かす
 
@@ -150,19 +154,58 @@ React・Vue・Svelte のバインディングにも、`logic` をそのまま渡
   "nonce": 0,
   "globals": ["a", "b", "sum"],
   "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
-  "srcMap": [{ "pc": 261, "line": 7, "col": 9 }],
+  "srcMap": [],
   "wasm": "ts2vault_vm.wasm",
   "bytecodeVersion": 9
 }
 ```
 
-- 入っているのは、読み込みに必要なものだけです。プラグインの出力と同じく、難読化に使った残りの
-  乱数や、適用した難読化の集計は含みません。
+- 入っているのは、読み込みに必要なものと、どの VM が必要かを示す `bytecodeVersion` だけです。
+  プラグインの本番ビルドと同じく、難読化に使った残りのシードや、適用した難読化の集計は書かれません。
 - **鍵（`keyB`）は決して書き込まれません。** 鍵は VM の wasm の中にだけあります。
-- `srcMap` は、trap が起きた `.ts2` の行と桁を示すための表です（上は先頭の 1 件だけ）。ソース
-  コードは含みません。
+- `srcMap` は、`--src-map` を付けなければ空です。trap が起きても、`onTrap` には名前とコード上の
+  位置（`pc`）が渡されます。付けると、`.ts2` の行と桁も分かるようになります（ソースコードは
+  含みません）。
+- `--diagnostics` を付けると、`plaintextSize`（暗号化する前のサイズ）・`build`（残りのシード）・
+  `report`（保護レポート）が加わります。
 - `wasm` は、成果物から見た VM のファイル名です。VM が成果物と同じフォルダ（か、その下）に
   ないときは、この項目は書かれません。その場合は、VM の URL を自分で `loadVm()` に渡してください。
+
+## 公開した成果物を再現する
+
+出荷したものと同じバイト列を後から作り直したいときも、`--seed` は使わないでください（理由は
+[上記](#使い方)）。代わりに、互いに無関係な乱数を 4 つ選んで記録しておき、短いスクリプトで
+ビルドします。
+
+<!-- smoke: cli-rebuild -->
+```js
+// rebuild.mjs
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { compile, serializeArtifact } from "@ts2vault/compiler";
+import { parseU32 } from "@ts2vault/compiler/keys";
+
+// 1 回目はシードを選んで記録し、2 回目からは同じ記録を使う
+const RECORD = "build-seeds.json";
+if (!existsSync(RECORD)) {
+  const [seed, layoutSeed, flattenSeed, hashSeed] = crypto.getRandomValues(new Uint32Array(4));
+  writeFileSync(RECORD, JSON.stringify({ seed, layoutSeed, flattenSeed, hashSeed }));
+}
+
+const seeds = JSON.parse(readFileSync(RECORD, "utf8"));
+const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
+const result = compile(readFileSync("src/logic.ts2", "utf8"), { ...seeds, keyB });
+writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result)));
+```
+
+<!-- smoke: cli-rebuild-run -->
+```bash
+node rebuild.mjs                # VM の wasm は、先に --copy-wasm で隣にコピーしておく
+```
+
+記録・鍵・ソース・ts2vault のバージョンが同じなら、同じバイト列になります。4 つのシードのうち、
+成果物から直接読めるのは `seed` だけです。**`build-seeds.json` は公開もコミットもしないでください。** Vite
+プラグインでは、`rotateSeed: true` を指定すると、同じ役割の台帳が自動で残ります
+（[security.md](security.md#5-鍵ローテーション)）。
 
 ## 限界
 

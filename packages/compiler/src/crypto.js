@@ -73,9 +73,9 @@ export function keySchedule3(seedA, seedB, nonce) {
 /**
  * Constant-pool obfuscation seed (M27), derived from the module's `layout_seed`
  * with a distinct avalanche so it is not simply the layout seed. Like
- * `code_mask_seed_from` in the VM, this keeps the derivation inside the
- * obfuscated wasm (it is NOT the at-rest file key). MUST stay byte-identical to
- * `const_mask_seed_from` in the VM (crypto.rs).
+ * `code_mask_seed_from` in the VM, this ships the derivation in the wasm rather
+ * than in the JS bundle (it is NOT the at-rest file key). MUST stay
+ * byte-identical to `const_mask_seed_from` in the VM (crypto.rs).
  * @param {number} layoutSeed unsigned 32-bit
  * @returns {number} unsigned 32-bit
  */

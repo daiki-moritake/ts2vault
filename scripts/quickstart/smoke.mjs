@@ -160,6 +160,12 @@ async function runScenario(label, shell, steps, answer) {
       if (step === "cli-check" && next.output.trim() !== "13")
         throw new Error(`${name}: printed ${next.output}`);
       shell = next;
+      if (step === "cli-rebuild-run") {
+        const artifact = () => readFile(join(shell.cwd, "public/logic.vault.json"), "utf8");
+        const first = await artifact();
+        shell = await run(shell, block, `${name}, again`, { rust });
+        if ((await artifact()) !== first) throw new Error(`${name}: the bytes are not the same`);
+      }
     }
   }
 }

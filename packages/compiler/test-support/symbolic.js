@@ -3,10 +3,10 @@
 // Z3 machinery the correctness proof uses (mba.js symEvalOps / mba.smt.test.js):
 // instead of proving a rewrite equivalent, it reconstructs the single value an
 // arithmetic kernel computes over SYMBOLIC inputs, and reports how large the
-// resulting expression tree is before any solver simplification.
+// arithmetic was emitted for it.
 //
-// WHY node-count, and WHAT IT HONESTLY MEASURES
-// ---------------------------------------------
+// HOW IT WORKS
+// ------------
 // This is a sibling of test-support/decode.js `evalStream` (which runs concrete
 // i32) and src/mba.js `symEvalOps` (which builds Z3 terms for the proof). The lift
 // walks the decoded op stream exactly like those, but:
@@ -15,21 +15,13 @@
 //   - FUSE       -> the key sub-expression is pure arithmetic over build
 //                   constants, so it folds to a literal; its low 3 bits pick the
 //                   pool op (exactly the VM's h_fuse `k & 7`).
-// The `nodes` counter is the number of operator/leaf nodes in the built term —
-// the size of the expression an automated simplifier (or an analyst's tooling)
-// must chew through to recover the original `a OP b`.
-//
-// A PoC established the honest boundary of this metric (recorded in the M53
-// design): node-count DISCRIMINATES obfuscation cleanly and monotonically (a bare
-// `a + b` is ~3 nodes; the same op under the default obfuscation is tens to 100+
-// nodes, with the FUSE opaque-key chain the dominant contributor). But Z3
-// solver-TIME does NOT discriminate — once the kernel is lifted to a bitvector
-// term, Z3's decision procedure strips the whole MBA/FUSE chain in ~1ms whether
-// obfuscated or not. So this measures STATIC structural-simplification resistance
-// (the cost to REACH a clean symbolic form: recover the opcode set, the per-build
-// layout permutation, the FUSE pool semantics, and fold the opaque key) — it does
-// NOT, and must not be read to, measure resistance to a dynamic instruction-level
-// tracer, which docs/security.md §7 states defeats the obfuscation regardless.
+// The `nodes` counter is the number of values the walk computed: loads, constants
+// and operators, those of the FUSE key and of dead filler included. It is the amount
+// of arithmetic that was emitted, NOT the size of the returned term. FUSE keys fold to
+// constants and filler is dropped on the way, so the term is no larger than without
+// those layers. Do not read the count as a difficulty: once a kernel is lifted, Z3
+// proves it equal to the plain operation (bench/equivalence-cert), and a dynamic
+// instruction-level tracer is not affected at all (docs/security.md §7).
 
 import { FUSE_POOL } from "../src/mba.js";
 
@@ -45,7 +37,7 @@ export class NotModelableError extends Error {
 
 /**
  * Lift a decoded op `stream` (+ unmasked `pool`) into a Z3 BitVec(32) term over
- * the given symbolic input variables, counting the expression-tree size.
+ * the given symbolic input variables, counting the values computed on the way.
  *
  * @param {Array<{name:string, operand:number|null}>} stream  from decodeModule
  * @param {number[]} pool  the unmasked constant pool from decodeModule
@@ -53,7 +45,7 @@ export class NotModelableError extends Error {
  * @param {object} Z3  a z3-solver Context API object (BitVec + simplify)
  * @returns {Promise<{ term: object|null, nodes: number }>}
  *   `term` is the value the kernel computes (the first STOREG's operand, else the
- *   final top of stack); `nodes` is the built expression-tree node count.
+ *   final top of stack); `nodes` is the number of values computed (see above).
  *
  * `Z3.simplify` is async in z3-solver, so the FUSE key fold is awaited and this
  * function returns a Promise. Throws NotModelableError on an op it cannot model

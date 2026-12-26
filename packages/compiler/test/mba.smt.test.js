@@ -165,6 +165,32 @@ test("M45-D: the FUSE SMT gate is sound — a mis-keyed selection is caught", as
   );
 });
 
+test("the number-theoretic opaque predicates are constant for every i32", async () => {
+  // The guards flatten.js puts on real arms (emitOpaqueConsume). If one could ever take
+  // its dead edge, the program would jump into a decoy. This is also why the docs do not
+  // claim that they resist a solver: Z3 settles each of them well within the deadline.
+  const s = Z3.BitVec.const("s", 32);
+  const k = (n) => Z3.BitVec.val(n, 32);
+  const square = s.mul(s);
+  const r = square.and(k(7));
+  const never = {
+    "(s*s & 3) == 2": square.and(k(3)).eq(k(2)),
+    "(s*s & 7) == 5": r.eq(k(5)),
+    "product of (r - b) == 0": [2, 3, 5, 6, 7].reduce((p, b) => p.mul(r.sub(k(b))), k(1)).eq(k(0)),
+    "(7*s*s + 3) & 3 == 0": square.mul(k(7)).add(k(3)).and(k(3)).eq(k(0)),
+    "(s*s & 15) == 8": square.and(k(15)).eq(k(8)),
+    "(3*s*s + 2) & 3 == 0": square.mul(k(3)).add(k(2)).and(k(3)).eq(k(0)),
+  };
+  for (const [claim, term] of Object.entries(never)) {
+    const solver = new Z3.Solver();
+    solver.add(term);
+    assert.equal(await solver.check(), "unsat", claim);
+  }
+  const sound = new Z3.Solver();
+  sound.add(r.eq(k(4)));
+  assert.equal(await sound.check(), "sat", "a residue that does occur is found");
+});
+
 test("M45-D: symEvalOps rejects a FUSE with a symbolic (non-constant) key", () => {
   // A sound symbolic model needs a CONCRETE key (a symbolic k makes the selected
   // index symbolic, so the result isn't one bitvector term). The compiler always

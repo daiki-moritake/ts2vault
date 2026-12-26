@@ -192,7 +192,7 @@ test("the Protection pane shows the obfuscation report with the honest-limit cav
   await page.getByRole("button", { name: "Protection" }).click();
   const pane = page.locator("#tab-protection");
   await expect(pane).toBeVisible();
-  await expect(pane).toContainText(/real ops protected/i);
+  await expect(pane).toContainText(/VM ops/);
   await expect(pane).toContainText(/MBA substitutions/i);
   await expect(pane).toContainText(/handler fusion \(FUSE\)/i);
   await expect(pane).toContainText(/plaintext immediates surviving/i);

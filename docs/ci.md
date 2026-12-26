@@ -137,7 +137,7 @@ npm run test:install -- --keep en vue     # 作ったアプリを消さずに残
 
 # 測定三部作（手元で 1 コマンド再現できる検証）
 npm run certify           # 等価性証明書（独立オラクル差分 + Z3 SMT）。要 build:vm
-npm run deobf-cost        # 解析コスト指標（式ノード数の回帰）
+npm run deobf-cost        # 解析コスト指標（難読化が既定ビルドに加える命令数）
 npm run protection-report # 保護レポート（適用難読化の集計）
 ```
 

@@ -96,6 +96,7 @@ All options can be left out.
 | `manifest` | `ts2vault-build-manifest.json` | where the ledger goes. Do not put it in a public folder |
 | `report` | `false` | `true` writes a summary of the obfuscation that was applied (the protection report) |
 | `reportFile` | `ts2vault-protection-report.json` | where the protection report goes |
+| `srcMap` | `true` in dev, `false` in a production build | whether to emit the table that turns a trap into a `.ts2` line. Read [security.en.md, section 7](security.en.md#7-limits-stated-honestly) before you set it to `true` for production: the table helps an analyst |
 | `flatten` | `true` | `false` turns control-flow flattening off (for debugging; the protection gets weaker) |
 | `wasm` | `"plain"` | `"obfuscated"` uses the VM from the obfuscated build (needs Docker, see [tools/README.md](../tools/README.md)) |
 
@@ -148,9 +149,10 @@ affected.
 - **Show it**: in React, Vue and Svelte, `trap` holds the name.
   [quickstart.en.md, 4-b](quickstart.en.md#4-b-usevaultcanvas--draw-on-a-canvas) has an example with
   a "Restart" button.
-- **Log it**: `onTrap(info)` receives the name, a description, the line and column in the `.ts2` file,
-  and `recoverable`. If `recoverable` is `false`, the module is damaged or does not match the VM, and
-  `recover()` will not help.
+- **Log it**: `onTrap(info)` receives the name, a description, `recoverable` and the position in the
+  code (`pc`). On the dev server it also has the line and column in the `.ts2` file; in a production
+  build only with `srcMap: true`. If `recoverable` is `false`, the module is damaged or does not match
+  the VM, and `recover()` will not help.
 - **Count it**: `getStats()` returns `{ ticks, traps, lastTrap, fps }`. Calling it does not cause a
   re-render.
 

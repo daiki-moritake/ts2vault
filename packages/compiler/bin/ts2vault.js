@@ -60,15 +60,22 @@ OPTIONS
                          Default: TS2VAULT_KEY_B env, else the public DEFAULT_KEY_B.
       --require-key-b    Fail closed if keyB would be the public default (M39), the
                          same hardening the Vite plugin applies to a prod build.
+      --src-map          Include the table that turns a trap into a .ts2 line. It
+                         also tells real code from decoys: not for public builds.
+      --diagnostics      Include the layout/flatten/hash seeds, the protection
+                         report and the size before encryption. The seeds undo much
+                         of the obfuscation: for your own records only, never deploy
+                         such an artifact.
       --pretty           Pretty-print the JSON artifact.
   -h, --help             Show this help.
   -v, --version          Print the bytecode wire VERSION and exit.
 
 OUTPUT
   A JSON artifact: { format, module(base64), seed, nonce, globals, globalIndex,
-  srcMap, wasm, bytecodeVersion }. "wasm" is there only if the VM is next to the
-  artifact. Load it with deserializeArtifact() from @ts2vault/compiler/artifact and
-  loadVm() + VaultController from @ts2vault/runtime (docs/cli.md has the code).
+  srcMap (empty without --src-map), wasm, bytecodeVersion }. "wasm" is there only if
+  the VM is next to the artifact. Load it with deserializeArtifact() from
+  @ts2vault/compiler/artifact and loadVm() + VaultController from @ts2vault/runtime
+  (docs/cli.md has the code).
 `);
 }
 
@@ -127,6 +134,8 @@ function parseArgs(argv) {
     seed: undefined,
     keyB: undefined,
     requireKeyB: false,
+    srcMap: false,
+    diagnostics: false,
     pretty: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -163,6 +172,12 @@ function parseArgs(argv) {
         break;
       case "--require-key-b":
         opts.requireKeyB = true;
+        break;
+      case "--src-map":
+        opts.srcMap = true;
+        break;
+      case "--diagnostics":
+        opts.diagnostics = true;
         break;
       case "--pretty":
         opts.pretty = true;
@@ -201,12 +216,19 @@ function cmdCompile(argv) {
 
   const source = attempt(`cannot read ${inPath}`, () => readFileSync(inPath, "utf8"));
 
-  const compileOpts = { srcMap: true, flatten: opts.flatten };
+  const compileOpts = { srcMap: opts.srcMap, flatten: opts.flatten };
   if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
   // A fixed --seed must make the WHOLE build reproducible, so derive all of
   // compile()'s independent seeds (at-rest, layout, flatten, hash) from it. With
   // no --seed, compile() picks each at random (a unique polymorphic build).
+  //
+  // The artifact has to carry the at-rest seed, so anyone who has it can repeat this
+  // derivation. Mixing the seed first would not help: 32 bits are searched in seconds.
   if (opts.seed !== undefined) {
+    process.stderr.write(
+      `${PROG}: warning: --seed is for tests. The seed is in the artifact, and the layout, ` +
+        "flatten and hash seeds can be computed from it. Leave --seed out of a public build.\n",
+    );
     const nextSeed = splitmix32(opts.seed);
     compileOpts.seed = opts.seed >>> 0;
     compileOpts.layoutSeed = nextSeed();
@@ -257,7 +279,8 @@ function cmdCompile(argv) {
     }
   }
 
-  const artifact = serializeArtifact(result, { wasmPath });
+  const { srcMap, diagnostics } = opts;
+  const artifact = serializeArtifact(result, { wasmPath, srcMap, diagnostics });
   const json = opts.pretty ? JSON.stringify(artifact, null, 2) : JSON.stringify(artifact);
   attempt(`cannot write ${outPath}`, () => writeFileSync(outPath, json + "\n"));
 

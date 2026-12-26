@@ -50,14 +50,25 @@ test("the secret keyB is never serialized", () => {
 
 // The artifact is served to the public. docs/security.md counts these seeds among
 // what an analyst has to work out.
-test("the seeds that undo the scrambling are not serialized", () => {
+test("what only helps to take the module apart is left out unless asked for", () => {
   const seeds = { layoutSeed: 0xa1b2c3d4, flattenSeed: 0xb2c3d4e5, hashSeed: 0xc3d4e5f6 };
   const r = compile(SRC, { seed: 1, ...seeds });
-  assert.equal(r.report.layoutSeed, seeds.layoutSeed, "the report does carry one");
-  const text = JSON.stringify(serializeArtifact(r));
+  assert.ok(r.srcMap.length > 0, "compile() itself returns the table");
+  assert.equal(r.report.layoutSeed, seeds.layoutSeed, "the report does carry a seed");
+
+  const art = serializeArtifact(r);
+  assert.deepEqual(art.srcMap, []);
+  for (const field of ["build", "report", "plaintextSize"]) assert.ok(!(field in art), field);
+  const json = JSON.stringify(art);
   for (const [name, value] of Object.entries(seeds)) {
-    assert.ok(!text.includes(name) && !text.includes(String(value)), name);
+    assert.ok(!json.includes(name) && !json.includes(String(value)), name);
   }
+
+  assert.deepEqual(serializeArtifact(r, { srcMap: true }).srcMap, r.srcMap);
+  const { build, report, plaintextSize } = serializeArtifact(r, { diagnostics: true });
+  assert.deepEqual(build, seeds);
+  assert.equal(report, r.report);
+  assert.equal(plaintextSize, r.plaintextSize);
 });
 
 test("deserialize rejects an unknown artifact format", () => {

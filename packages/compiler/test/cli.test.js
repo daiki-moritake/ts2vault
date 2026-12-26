@@ -104,6 +104,55 @@ test("compile emits a well-formed artifact with the expected state index", async
   });
 });
 
+test("the artifact holds no source positions and no build seeds unless asked", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    await writeFile(input, SRC);
+    const artifact = async (...flags) => {
+      const out = join(dir, "calc.vault.json");
+      const r = runBin(["compile", input, "-o", out, "--key-b", "0x1", ...flags]);
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(await readFile(out, "utf8"));
+    };
+
+    const plain = await artifact();
+    assert.deepEqual(plain.srcMap, []);
+    const own = ["plaintextSize", "build", "report"];
+    for (const field of own) assert.ok(!(field in plain), field);
+
+    assert.ok((await artifact("--src-map")).srcMap.some((e) => e.line === 6));
+    const full = await artifact("--diagnostics");
+    for (const field of own) assert.ok(field in full, field);
+    assert.deepEqual(Object.keys(full.build), ["layoutSeed", "flattenSeed", "hashSeed"]);
+  });
+});
+
+// --seed derives the other seeds from the one value the artifact must carry, so the
+// public file is enough to compute them. The user has to be told; docs/security.md
+// counts these seeds among what an analyst has to work out.
+test("--seed warns that the artifact gives the other seeds away; a random build does not", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    await writeFile(input, SRC);
+    const out = join(dir, "calc.vault.json");
+    const build = (...flags) => {
+      const r = runBin(["compile", input, "-o", out, "--key-b", "0x1", ...flags]);
+      assert.equal(r.status, 0, r.stderr);
+      return { stderr: r.stderr, artifact: JSON.parse(readFileSync(out, "utf8")) };
+    };
+    // What anyone can do with a published artifact: feed its seed back to the CLI.
+    const repeated = ({ seed }) => build("--seed", String(seed), "--diagnostics").artifact;
+
+    const seeded = build("--seed", "1234");
+    assert.equal(repeated(seeded.artifact).module, seeded.artifact.module);
+    assert.match(seeded.stderr, /warning: --seed .*can be computed from it/);
+
+    const random = build();
+    assert.notEqual(repeated(random.artifact).module, random.artifact.module);
+    assert.doesNotMatch(random.stderr, /warning/);
+  });
+});
+
 test("the artifact round-trips: deserialize -> load -> run -> correct results", async (t) => {
   if (!HAVE_WASM) {
     t.skip("VM wasm not built (run `npm run build:vm`)");
@@ -161,14 +210,17 @@ test("--no-flatten turns control-flow flattening off", async () => {
   await withTmp(async (dir) => {
     const input = join(dir, "calc.ts2");
     await writeFile(input, SRC);
-    const size = (...flags) => {
+    const build = (...flags) => {
       const out = join(dir, "out.json");
       const r = runBin(["compile", input, "-o", out, "--seed", "5", "--key-b", "0x1", ...flags]);
       assert.equal(r.status, 0, r.stderr);
-      return deserializeArtifact(readFileSync(out, "utf8")).module.length;
+      return JSON.parse(readFileSync(out, "utf8"));
     };
-    const [flat, straight] = [size(), size("--no-flatten")];
-    assert.ok(flat > 1.5 * straight, `${flat} bytes flattened, ${straight} without`);
+    const [flat, straight] = [build("--diagnostics"), build("--diagnostics", "--no-flatten")];
+    assert.equal(flat.report.flattenEnabled, true);
+    assert.equal(straight.report.flattenEnabled, false);
+    const [a, b] = [flat, straight].map((x) => deserializeArtifact(x).module.length);
+    assert.ok(a > 1.5 * b, `${a} bytes flattened, ${b} without`);
   });
 });
 
@@ -306,6 +358,9 @@ test("compile --help and -h print the help", () => {
     const r = runBin(args);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /USAGE\n {2}ts2vault compile/);
+    for (const option of ["--seed", "--src-map", "--diagnostics"]) {
+      assert.ok(r.stdout.includes(option), option);
+    }
   }
 });
 

@@ -134,9 +134,9 @@ export interface CompileResult {
   /**
    * A protection report (M54): a tally of the obfuscation actually applied to
    * this module. Always present and computed as a pure side channel — it is
-   * derived from the compile and does NOT influence the emitted bytes. It
-   * measures STRUCTURAL obfuscation strength only; it is not a claim of
-   * unbreakability and asserts no de-obfuscation cost in time or money.
+   * derived from the compile and does NOT influence the emitted bytes. It counts
+   * what was applied. That is not a measure of how hard the result is to break,
+   * and it asserts no de-obfuscation cost in time or money.
    */
   report: ProtectionReport;
 }
@@ -219,8 +219,7 @@ export const ARTIFACT_FORMAT: number;
  * A JSON-safe, bundler-agnostic representation of a {@link CompileResult} — the
  * shape written by the `ts2vault compile` CLI and read by {@link deserializeArtifact}.
  * The `module` bytes are base64 and `globalIndex` is an entries array so the whole
- * thing survives `JSON.stringify`. The secret split-key half (`keyB`) and the
- * build's layout, flatten and hash seeds are NOT included.
+ * thing survives `JSON.stringify`. The secret split-key half (`keyB`) is NOT included.
  */
 export interface PortableArtifact {
   format: number;
@@ -229,11 +228,16 @@ export interface PortableArtifact {
   nonce: number;
   globals: string[];
   globalIndex: Array<[string, number]>;
+  /** Empty unless serialized with `srcMap: true`. */
   srcMap: SourceMapEntry[];
   /** Where the VM wasm is, relative to the artifact. Absent if it was not copied there. */
   wasm?: string;
   /** The bytecode format of the module, i.e. which VM can run it. */
   bytecodeVersion?: number;
+  /** Only with `diagnostics: true`, like the two below. */
+  plaintextSize?: number;
+  build?: { layoutSeed: number; flattenSeed: number; hashSeed: number };
+  report?: ProtectionReport;
 }
 
 /**
@@ -255,12 +259,20 @@ export interface ArtifactLogic {
 /**
  * Serialize a {@link compile} result to a JSON-safe {@link PortableArtifact}.
  * Pure data-shuffling — never re-compiles or changes an emitted byte.
- * @param wasmPath where a consumer finds the VM wasm, relative to the artifact.
+ *
+ * An artifact is meant to be served, so what only helps to take the module apart
+ * is left out unless asked for:
+ * @param opts.wasmPath where a consumer finds the VM wasm, relative to the artifact.
  *   Default `"ts2vault_vm.wasm"`; `null` leaves the field out.
+ * @param opts.srcMap include the table that turns a trap into a `.ts2` line
+ *   (default `false`). It also tells code that came from the source from decoys.
+ * @param opts.diagnostics include `build` (the layout, flatten and hash seeds),
+ *   `report` and `plaintextSize` (default `false`). `flattenSeed` gives the decoys
+ *   away: keep such an artifact private.
  */
 export function serializeArtifact(
   result: CompileResult,
-  opts?: { wasmPath?: string | null },
+  opts?: { wasmPath?: string | null; srcMap?: boolean; diagnostics?: boolean },
 ): PortableArtifact;
 
 /**

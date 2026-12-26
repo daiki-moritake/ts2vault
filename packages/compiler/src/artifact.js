@@ -37,25 +37,46 @@ function base64ToBytes(b64) {
  * Pass `null` if the wasm is not deployed next to it: the field is then left out,
  * because a path that cannot be fetched is worse than none.
  *
- * The artifact is meant to be served to the public, so it holds what the runtime
- * needs to load the module and nothing else about the build. Left out on purpose:
- * `keyB`, the secret half of the split key, which lives in the VM wasm; the
- * layout, flatten and hash seeds, which undo the opcode and control-flow
- * scrambling without any analysis; and the protection report, which repeats one of
- * them. `bytecodeVersion` says which VM the module needs.
+ * The secret split-key half (`keyB`) is deliberately NOT serialized: it lives in
+ * the VM wasm, not in the shippable bundle, and writing it to a plaintext JSON
+ * next to the module would undo the split-key design.
+ *
+ * An artifact is made to be served to visitors, so it holds what loading the module
+ * takes, and `bytecodeVersion`, which says which VM the module needs. Two more
+ * things are added only if asked for. Neither is needed to run the module, and both
+ * help whoever takes it apart:
+ *   `srcMap: true`       the table from code offsets to `.ts2` lines. It lists only
+ *                        code that came from the source, never the decoys.
+ *   `diagnostics: true`  the other build seeds, the protection report and the size of
+ *                        the module before encryption. From `flattenSeed` one can
+ *                        compute which dispatcher arms are decoys and the order of
+ *                        the real ones.
  */
-export function serializeArtifact(result, { wasmPath = "ts2vault_vm.wasm" } = {}) {
-  return {
+export function serializeArtifact(
+  result,
+  { wasmPath = "ts2vault_vm.wasm", srcMap = false, diagnostics = false } = {},
+) {
+  const artifact = {
     format: ARTIFACT_FORMAT,
     module: bytesToBase64(result.module),
     seed: result.seed >>> 0,
     nonce: (result.nonce || 0) >>> 0,
     globals: result.globals,
     globalIndex: [...result.globalIndex.entries()],
-    srcMap: result.srcMap || [],
+    srcMap: (srcMap && result.srcMap) || [],
     ...(wasmPath === null ? {} : { wasm: wasmPath }),
     bytecodeVersion: result.report?.bytecodeVersion,
   };
+  if (diagnostics) {
+    artifact.plaintextSize = result.plaintextSize;
+    artifact.build = {
+      layoutSeed: (result.layoutSeed || 0) >>> 0,
+      flattenSeed: (result.flattenSeed || 0) >>> 0,
+      hashSeed: (result.hashSeed || 0) >>> 0,
+    };
+    artifact.report = result.report;
+  }
+  return artifact;
 }
 
 /**

@@ -87,12 +87,9 @@ test("docs: the CLI page shows the artifact as it is", () => {
     const shown = JSON.parse(code("cli-artifact"));
     const real = serializeArtifact(compile(code("cli-logic"), { seed: shown.seed }));
     assert.deepEqual(Object.keys(shown), Object.keys(real), path);
-    for (const field of ["format", "seed", "nonce", "globals", "globalIndex", "bytecodeVersion"])
+    // The page describes the module instead of showing one, which is long and random.
+    for (const field of Object.keys(real).filter((name) => name !== "module"))
       assert.deepEqual(shown[field], real[field], `${path}: ${field}`);
-    assert.equal(shown.wasm, real.wasm);
-    // The first entry only, and `pc` moves with every build.
-    const [{ line, col }] = real.srcMap;
-    assert.deepEqual({ line: shown.srcMap[0].line, col: shown.srcMap[0].col }, { line, col });
   }
 });
 
@@ -178,8 +175,7 @@ test("docs: a Japanese page and its English pair have the same sections and exam
     const headings = text.replace(/^```.*?^```/gms, "").match(/^#{1,6} /gm);
     return { headings, blocks: parsePage(text, path).map((b) => b.lang) };
   };
-  // The Japanese architecture page has three more sections than the English one.
-  const pairs = PAGES.filter((path) => path.endsWith(".en.md") && !path.includes("architecture"));
+  const pairs = PAGES.filter((path) => path.endsWith(".en.md"));
   assert.ok(pairs.length >= 10, `${pairs.length} pairs found`);
   for (const en of pairs) {
     const ja = en.replace(".en.md", ".md");
