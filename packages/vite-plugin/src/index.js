@@ -16,10 +16,12 @@
 //   wasm        "plain" | "obfuscated" | "<absolute-or-cwd-relative path>"
 //               Which VM wasm to ship. "plain" (default) uses the prebuilt wasm
 //               SHIPPED inside this package (resolved relative to the package,
-//               so it works with no crate checkout; in this monorepo it falls
-//               back to the crate build if the bundled copy isn't there yet).
-//               "obfuscated" uses the crate/Docker build output. A string path
-//               uses that file verbatim. Default: "plain".
+//               so it works with no crate checkout; in this monorepo it uses
+//               the crate build if the bundled copy isn't there or was built
+//               with another key). "obfuscated" uses the crate/Docker build
+//               output. A string path uses that file verbatim. Default: "plain".
+//               Whichever it is, the build loads what it compiled into it and
+//               fails if that does not work (see vm.js).
 //   wasmPath    Explicit override for where to find the wasm, regardless of the
 //               `wasm` mode's default location. Useful for custom build dirs.
 //   rotateSeed  If true, pick fresh random seeds PER BUILD (crypto + layout +
@@ -27,19 +29,15 @@
 //               and a manifest of the seeds is written (see `manifest`). If
 //               false (default), the compiler still randomizes per invocation.
 //   manifest    Path to write a JSON seed ledger to when rotateSeed is on.
-//               Default: "ts2vault-build-manifest.json" in the project root.
+//               Default: "ts2vault-build-manifest.json" in the project root. It
+//               is private build output: the seeds in it help an analyst.
 //   flatten     Passed through to the compiler (default true). false emits
 //               straight-line bytecode for debugging.
 
-import { readFile, writeFile, access } from "node:fs/promises";
-import { constants as FS, existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve, isAbsolute, basename } from "node:path";
-import { fileURLToPath } from "node:url";
-// The compiler is a sibling package. We import it by relative path so the
-// plugin works in this monorepo without a root npm workspace / symlink; when
-// published, "@ts2vault/compiler" (declared in package.json deps) resolves
-// normally. Prefer the package specifier, fall back to the relative path.
-import { compile } from "./compiler.js";
+import { compile, parseU32, DEFAULT_KEY_B } from "./compiler.js";
+import { selectVm, opens } from "./vm.js";
 
 // Match the `vault` query flag anywhere in the id's query string. Vite reorders
 // and augments queries (e.g. a bare `?vault` import becomes `?import&vault`), so
@@ -90,29 +88,8 @@ function errorFromCompile(ctx, e, file) {
   return out;
 }
 
-// Where the crate build writes the VM wasm. The obfuscated Docker build writes
-// back to the SAME path, so "obfuscated" and the monorepo-dev fallback share
-// this location; `wasmPath` or a string `wasm` lets you point elsewhere.
-const DEFAULT_WASM_REL =
-  "crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm";
-
-// The plain VM wasm SHIPPED inside this package (copied from the crate build at
-// pack time; see scripts/copy-wasm.mjs). Resolved relative to THIS file, so an
-// installed `@ts2vault/vite` finds its VM regardless of the app's cwd — the
-// default `wasm: "plain"` works out of the box with no crate checkout (M24).
-const BUNDLED_WASM = fileURLToPath(new URL("../wasm/ts2vault_vm.wasm", import.meta.url));
-
 function rnd() {
   return (Math.random() * 0xffffffff) >>> 0;
-}
-
-// Parse a keyB from an env string (decimal or 0x-hex). Returns undefined when
-// unset/invalid, so the compiler applies its shared default.
-function parseKeyB(s) {
-  if (s === undefined || s === null || s === "") return undefined;
-  const t = String(s).trim();
-  const n = /^0[xX]/.test(t) ? parseInt(t, 16) : parseInt(t, 10);
-  return Number.isFinite(n) ? n >>> 0 : undefined;
 }
 
 /**
@@ -122,8 +99,8 @@ function parseKeyB(s) {
  *   rotateSeed?: boolean,
  *   manifest?: string,
  *   flatten?: boolean,
- *   keyB?: number,
- *   nonce?: number,
+ *   keyB?: number|string,
+ *   nonce?: number|string,
  *   allowDefaultKeyB?: boolean,
  *   report?: boolean,
  *   reportFile?: string,
@@ -132,12 +109,14 @@ function parseKeyB(s) {
  *   the VM wasm (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option,
  *   else `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
  *   shared default. For a hardened release, set the SAME value in the env for
- *   both the wasm build and this plugin.
+ *   both the wasm build and this plugin; the build fails if they differ. A value
+ *   that is not a whole u32 is an error, never rounded or truncated.
  *   `allowDefaultKeyB` (default false): the built-in default keyB is PUBLIC, so
- *   a production build that leaves keyB at the default fails closed (M39) — the
- *   split-key protection would otherwise be disabled. Set this to `true` to
- *   acknowledge the default is fine for a demo / CI / learning build. In dev
- *   (serve) the default keyB only warns, never blocks, regardless of this flag.
+ *   a production build that leaves keyB at the default, or sets it to that same
+ *   value, fails closed (M39) — the split-key protection would otherwise be
+ *   disabled. Set this to `true` to acknowledge the default is fine for a demo /
+ *   CI / learning build. In dev (serve) the default keyB only warns, never
+ *   blocks, regardless of this flag.
  *   `nonce` is the per-session key rotation (M12); it is baked into the module
  *   here and emitted on the `logic` object so the runtime applies it
  *   automatically. Default 0 (no rotation). A true per-session scheme needs a
@@ -170,29 +149,19 @@ export default function ts2vault(opts = {}) {
     reportFile = "ts2vault-protection-report.json",
   } = opts;
 
-  // Resolve keyB once: explicit option > env > compiler default (undefined lets
-  // compile() apply DEFAULT_KEY_B). Must equal the wasm's embedded keyB.
-  const resolvedKeyB = keyB !== undefined ? keyB >>> 0 : parseKeyB(process.env.TS2VAULT_KEY_B);
-
-  // Resolve nonce: explicit option > env > 0 (no rotation). If TS2VAULT_NONCE is
-  // set but unparseable, warn loudly rather than silently shipping an unrotated
-  // (nonce=0) module — a silent downgrade would defeat the intended hardening.
-  const envNonceRaw = process.env.TS2VAULT_NONCE;
-  const envNonce = parseKeyB(envNonceRaw);
-  if (
-    nonce === undefined &&
-    envNonceRaw !== undefined &&
-    envNonceRaw !== null &&
-    String(envNonceRaw).trim() !== "" &&
-    envNonce === undefined
-  ) {
-    console.warn(
-      `[ts2vault] TS2VAULT_NONCE is set but not a valid u32 (decimal or 0x-hex): ${JSON.stringify(
-        envNonceRaw,
-      )}. Ignoring it — the build will use nonce=0 (NO key rotation). Fix the value to enable per-session/per-build key rotation.`,
-    );
-  }
-  const resolvedNonce = nonce !== undefined ? nonce >>> 0 : (envNonce ?? 0);
+  // Resolve keyB and nonce once: explicit option > env > default. An invalid
+  // value stops the build here. Going on with a mangled key would ship modules
+  // the VM cannot open, and going on with nonce 0 would silently drop the key
+  // rotation somebody asked for.
+  const { TS2VAULT_KEY_B, TS2VAULT_NONCE } = process.env;
+  const optionKeyB = parseU32(keyB, "[ts2vault] the { keyB } option");
+  const resolvedKeyB =
+    optionKeyB ?? parseU32(TS2VAULT_KEY_B, "[ts2vault] TS2VAULT_KEY_B") ?? DEFAULT_KEY_B;
+  const usesDefaultKeyB = resolvedKeyB === DEFAULT_KEY_B;
+  const resolvedNonce =
+    parseU32(nonce, "[ts2vault] the { nonce } option") ??
+    parseU32(TS2VAULT_NONCE, "[ts2vault] TS2VAULT_NONCE") ??
+    0;
 
   let root = process.cwd();
   let isBuild = false;
@@ -200,30 +169,25 @@ export default function ts2vault(opts = {}) {
   const ledger = [];
   /** M54: per-module protection reports, filled as modules compile (report:true) */
   const reports = [];
-  /** cache: resolved absolute wasm path (computed once) */
-  let resolvedWasmPath = null;
-
-  function wasmLocation() {
-    if (resolvedWasmPath) return resolvedWasmPath;
-    let p;
-    if (wasmPath) {
-      p = isAbsolute(wasmPath) ? wasmPath : resolve(root, wasmPath);
-    } else if (wasm === "plain") {
-      // Prefer the wasm shipped inside this package (works for an installed
-      // consumer with no crate checkout). Fall back to the crate build only in
-      // the monorepo, where the bundled copy may be absent before `copy:wasm`.
-      p = existsSync(BUNDLED_WASM) ? BUNDLED_WASM : resolve(root, DEFAULT_WASM_REL);
-    } else if (wasm === "obfuscated") {
-      // The obfuscated build is a crate/Docker artifact, not shipped: use the
-      // crate path (or point `wasmPath` at it).
-      p = resolve(root, DEFAULT_WASM_REL);
-    } else {
-      // treat `wasm` as a path
-      p = isAbsolute(wasm) ? wasm : resolve(root, wasm);
-    }
-    resolvedWasmPath = p;
-    return p;
-  }
+  let notice = (msg) => console.warn(msg);
+  /** the checked VM wasm this build ships, as a promise (chosen once) */
+  let vmP = null;
+  const getVm = () => {
+    vmP ??= selectVm(
+      { wasm, wasmPath, root },
+      {
+        keyB: resolvedKeyB,
+        keySource: usesDefaultKeyB
+          ? "the public default key"
+          : optionKeyB !== undefined
+            ? "the key from the { keyB } option"
+            : "the key from TS2VAULT_KEY_B",
+        notice: (msg) => notice(`[ts2vault] ${msg}`),
+      },
+    );
+    vmP.catch(() => {}); // reported by whoever awaits it
+    return vmP;
+  };
 
   return {
     name: "vite-plugin-ts2vault",
@@ -232,46 +196,39 @@ export default function ts2vault(opts = {}) {
     configResolved(config) {
       root = config.root || root;
       isBuild = config.command === "build";
-      // reset the cache in case root changed
-      resolvedWasmPath = null;
+      if (config.logger) notice = (msg) => config.logger.warn(msg);
+      vmP = null; // the location depends on root
     },
 
     async buildStart() {
-      // Fail early and clearly if the VM wasm can't be found — this is the #1
-      // thing a new user gets wrong (they didn't build the crate / didn't run
-      // the obfuscated build). A cryptic 404 at runtime is far worse.
-      const p = wasmLocation();
+      // Fail early and clearly if the VM wasm can't be found, or can't open what
+      // this build encrypts: the first is what a new user gets wrong, the second
+      // what goes wrong when the key is changed on one side only. An app that
+      // builds fine and then fails for every visitor is far worse. (Again on
+      // each rebuild in watch mode, because the VM may have been rebuilt too.)
+      vmP = null;
       try {
-        await access(p, FS.R_OK);
-      } catch {
-        const how =
-          wasm === "obfuscated"
-            ? "Run the obfuscated build first (see tools/README.md: docker run ... build-obfuscated.sh)."
-            : wasm === "plain"
-              ? "An installed @ts2vault/vite ships this wasm; if you see this in the monorepo, build the VM with `npm run build:vm` from the repo root (or `npm run -w @ts2vault/vite copy:wasm` to copy an already-built one)."
-              : 'Point { wasmPath } / { wasm: "<path>" } at an existing .wasm.';
-        this.error(
-          `[ts2vault] VM wasm not found at:\n    ${p}\n` +
-            `  (wasm mode: "${wasm}"). ${how}\n` +
-            `  Or set { wasmPath } / { wasm: "<path>" } to point at an existing .wasm.`,
-        );
+        await getVm();
+      } catch (e) {
+        this.error(`[ts2vault] ${e.message}`);
       }
 
       // Split-key hardening (M39): `keyB` (M7-A) is the secret half of the key,
       // embedded in the VM wasm. When it is left at the compiler's shared
       // DEFAULT_KEY_B, that value is PUBLIC (it ships in the open-source tree),
       // so the split-key defense is effectively disabled — an attacker who has
-      // the bundle can reconstruct the key. `resolvedKeyB === undefined` means
-      // no explicit keyB and no TS2VAULT_KEY_B env, i.e. the default is in use.
+      // the bundle can reconstruct the key. That is just as true when somebody set
+      // the default value explicitly (say, from a copied .env template).
       //
       // In a PRODUCTION build we fail closed: refuse to emit a release that
       // silently has no split-key secret. `allowDefaultKeyB: true` opts out
       // (CI, demos, learning). In dev (serve) we only warn, so the inner loop is
       // never blocked. Setting TS2VAULT_KEY_B (here AND in the wasm build) or
       // passing { keyB } satisfies the check.
-      if (resolvedKeyB === undefined && !allowDefaultKeyB) {
+      if (usesDefaultKeyB && !allowDefaultKeyB) {
+        const given = optionKeyB !== undefined || TS2VAULT_KEY_B?.trim();
         const msg =
-          `[ts2vault] keyB is left at the built-in default, which is PUBLIC — the split-key\n` +
+          `[ts2vault] keyB is ${given ? "set to" : "left at"} the built-in default, which is PUBLIC — the split-key\n` +
           `  protection (M7-A) is then effectively disabled. Set a secret value via the\n` +
           `  TS2VAULT_KEY_B env var (the SAME value for this plugin AND the VM wasm build), or\n` +
           `  pass { keyB } to ts2vault(). For a demo / CI / learning build where this does not\n` +
@@ -297,9 +254,7 @@ export default function ts2vault(opts = {}) {
       // we let the compiler randomize (still different every build).
       const seeds = rotateSeed ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd() } : {};
 
-      const compileOpts = { ...seeds, flatten };
-      if (resolvedKeyB !== undefined) compileOpts.keyB = resolvedKeyB;
-      if (resolvedNonce) compileOpts.nonce = resolvedNonce;
+      const compileOpts = { ...seeds, flatten, keyB: resolvedKeyB, nonce: resolvedNonce };
       let compiled;
       try {
         compiled = compile(source, compileOpts);
@@ -316,13 +271,25 @@ export default function ts2vault(opts = {}) {
         seed,
         layoutSeed,
         flattenSeed,
-        keyB: usedKeyB,
         nonce: usedNonce,
         globals,
         globalIndex,
         srcMap,
         report: moduleReport,
       } = compiled;
+
+      // The key is known to match by now, so this should never fail. Loading the
+      // module takes a fraction of a millisecond, and it is the difference between
+      // "should work" and "was seen to load".
+      const { path: vmPath, bytes: vmBytes, vm } = await getVm();
+      if (!opens(vm, compiled)) {
+        this.error({
+          message:
+            "[ts2vault] the VM cannot load the module compiled from this file, although it did " +
+            "load a small test module with the same key. That is a bug in ts2vault, please report it.",
+          id: file,
+        });
+      }
 
       // M37: in DEV only, attach the source line of each srcMap entry so the
       // runtime can render a code frame (line text + caret) on a trap, mirroring
@@ -340,8 +307,11 @@ export default function ts2vault(opts = {}) {
           seed: seed >>> 0,
           layoutSeed: layoutSeed >>> 0,
           flattenSeed: flattenSeed >>> 0,
-          keyB: usedKeyB >>> 0,
           nonce: usedNonce >>> 0,
+          // Not the key itself: the seeds are in the bundle anyway, and keyB is
+          // the one value that must not lie in a file next to them. (No hash of
+          // it either; all 32-bit values are tried in seconds.)
+          defaultKeyB: usesDefaultKeyB,
         });
       }
 
@@ -363,17 +333,15 @@ export default function ts2vault(opts = {}) {
       // virtual id resolved in resolveId/load below.
       let wasmRef;
       if (isBuild) {
-        const wasmBytes = await readFile(wasmLocation());
         const refId = this.emitFile({
           type: "asset",
-          name: basename(wasmLocation()),
-          source: wasmBytes,
+          name: basename(vmPath),
+          source: vmBytes, // the very bytes that were checked
         });
         // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL.
         wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
       } else {
-        // dev: the bytes are served by configureServer at a fixed URL (loaded
-        // eagerly at server start, so the fetch never races the first compile).
+        // dev: the bytes are served by configureServer at a fixed URL.
         wasmRef = JSON.stringify(DEV_WASM_URL);
       }
 
@@ -425,7 +393,17 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
         const out = isAbsolute(manifest) ? manifest : resolve(root, manifest);
         await writeFile(
           out,
-          JSON.stringify({ generatedAt: new Date().toISOString(), modules: ledger }, null, 2),
+          JSON.stringify(
+            {
+              generatedAt: new Date().toISOString(),
+              note:
+                "Private build output: do not deploy it. The split key (keyB) is not recorded; " +
+                "to reproduce a module, pass these seeds and your own TS2VAULT_KEY_B to the compiler.",
+              modules: ledger,
+            },
+            null,
+            2,
+          ),
         );
       }
       // M54: write the protection report (what obfuscation was applied per
@@ -454,28 +432,17 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
     },
 
     configureServer(server) {
-      // Load the VM wasm once at server start so it is ready before the first
-      // ?vault module's fetch fires (no race, no 404-until-compiled window).
-      const readyP = readFile(wasmLocation())
-        .then((b) => (devWasmBytes = b))
-        .catch((e) => {
-          server.config.logger.error(
-            `[ts2vault] could not read VM wasm at ${wasmLocation()}: ${e.message}`,
-          );
-        });
       server.middlewares.use(async (req, res, next) => {
-        if (req.url && req.url.split("?")[0] === DEV_WASM_URL) {
-          await readyP;
-          if (!devWasmBytes) {
-            res.statusCode = 404;
-            res.end("ts2vault: wasm not available");
-            return;
-          }
+        if (!req.url || req.url.split("?")[0] !== DEV_WASM_URL) return next();
+        try {
+          const { bytes } = await getVm();
           res.setHeader("Content-Type", "application/wasm");
-          res.end(devWasmBytes);
-          return;
+          res.end(bytes);
+        } catch (e) {
+          server.config.logger.error(`[ts2vault] ${e.message}`);
+          res.statusCode = 404;
+          res.end("ts2vault: wasm not available");
         }
-        next();
       });
     },
   };
@@ -538,4 +505,3 @@ export function formatReport(file, r) {
 // Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the
 // bytes are served from memory by configureServer.
 const DEV_WASM_URL = "/@ts2vault/vm.wasm";
-let devWasmBytes = null;
