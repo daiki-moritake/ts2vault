@@ -6,9 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
-import { Assembler, FLATTENED_DENSE_OPS } from "../src/assembler.js";
-import { flatten } from "../src/flatten.js";
-import { compileSource } from "../src/frontend-ts.js";
+import { Assembler } from "../src/assembler.js";
 import { load, runTick, CODEGENS } from "../fuzz/vm.js";
 
 const rejects = (src, line, reason, opts) =>
@@ -174,14 +172,32 @@ test("limits: whether a program fits does not depend on where a big statement is
   }
 });
 
-test("limits: a small program is obfuscated at the full rates wherever it is laid out", () => {
-  // The cap that evens out the sizes must not reach code of ordinary size.
-  const src = `let x: i32; let y: i32;
-    export function tick(): void { x = x * 3 + y; y = (x ^ y) - 7; if (x > 9) { x = x & 7; } }`;
-  const instrs = (s) => flatten(compileSource(src), s);
-  for (const s of SIZE_SEEDS) {
-    const module = (opts) => new Assembler(2, s, opts).assemble(instrs(s));
-    assert.deepEqual(module({ denseOps: FLATTENED_DENSE_OPS }), module({}));
+test("limits: weaving and fusion never make a program too large", () => {
+  // Outside loops they can take up to four times the bytes, so a program that would
+  // grow past half the limit gets less of them. Every program here fits easily without.
+  const y = "let b: i32[900]; let x: i32; let y: i32;";
+  const programs = {
+    "a table read": `const T: i32[] = ${table(900)}; ${y}
+      export function tick(): void { y = T[x]; }`,
+    "a hash": `${y} export function tick(): void { y = hash(b, 900); }`,
+    statements: `${y} export function tick(): void {
+      ${Array.from({ length: 160 }, (_, i) => `x = (x * ${i + 3} + y) ^ ${i * 77}; y = y - x;`).join("\n")} }`,
+    "a switch": `${y} export function tick(): void { switch (x) {
+      ${Array.from({ length: 140 }, (_, i) => `case ${i}: y = ${i * 31}; break;`).join("\n")} } }`,
+  };
+  const half = 0xffff / 2;
+  for (const [name, src] of Object.entries(programs)) {
+    for (const flatten of [true, false]) {
+      const size = (s, opts) => compile(src, { ...pinned(s), flatten, ...opts }).report.codeBytes;
+      for (const s of SIZE_SEEDS.slice(0, 12)) {
+        const plain = size(s, { fuseRate: 1 / 16, weaveRate: 1 / 128 });
+        const shipped = size(s);
+        assert.ok(
+          shipped < 1.15 * Math.max(half, plain),
+          `${name}, flatten ${flatten}, seed ${s}: ${plain} bytes became ${shipped}`,
+        );
+      }
+    }
   }
 });
 

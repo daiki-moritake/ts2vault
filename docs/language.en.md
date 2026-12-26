@@ -234,10 +234,10 @@ that points at the construct responsible.
   - about 290 `case` clauses;
   - about 1,400 elements of `hash(buf, N)`.
 
-  With `flatten: false` the code outside loops is woven and fused much more densely, so a table read
-  or a `hash()` there holds only about 480 elements.
+  With `flatten: false` a table or a `hash()` holds about as many elements, and a `switch` about 1,800
+  clauses.
 - The obfuscation passes are randomized, so the size of the same source changes from build to build.
-  Near the limit it moved by up to about 10% either way in those measurements. A program just under
+  Near the limit the largest build was about 10% bigger than the smallest, so a program just under
   the limit can fit in one build and not in the next. Leave some room, or fix the seeds
   (`layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`; `--seed` on the CLI fixes them too, but
   [not for a public build](cli.en.md#rebuilding-a-public-artifact)).

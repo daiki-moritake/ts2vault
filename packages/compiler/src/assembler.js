@@ -24,13 +24,16 @@ const MBA_MAX_DEPTH = 3;
 // compile({ weaveRate }).
 export const DEFAULT_WEAVE_RATE = 1 / 16;
 
-// M38: inside a LOOP BODY a woven snippet runs once PER ITERATION, so the same
-// rate that is cheap module-wide multiplies hot-loop step cost (measured: weave
-// adds ~2400-2800 steps/tick to tight loops). We detect loop bodies (the span a
-// backward jump closes) in #weavePass and weave there at a divided rate, so the
-// "every instruction is live" assumption still holds everywhere — loop bodies
-// included — while the per-iteration tax drops ~8x. A loop body is NOT weave-
-// free (that would itself be a static tell); it is woven, just sparsely.
+// M38: code that runs more than once per tick pays for an added instruction every
+// time. So the rates of weaving and fusion are divided by the number of runs, up to
+// this divisor, which is what the body of a loop gets: its number of runs is unknown.
+// The steps per tick that the two passes add outside loops thus depend on how much
+// code there is, not on how often it is called. A loop's rate is not zero, because a
+// loop free of filler would itself be a static tell.
+//
+// What counts is the loops of the SOURCE. The dispatcher of flattened code is a loop
+// too, but an arm in it runs as often as its source statements do, so the flattener
+// states the number of runs of every instruction (`runs`).
 export const LOOP_WEAVE_DIVISOR = 8;
 
 // M44-D (§4-4): how many times a split constant addend may itself be re-split.
@@ -45,26 +48,10 @@ export const DEFAULT_SPLIT_DEPTH = 2;
 // FUSE (handler semantic merging). Each FUSE adds an opaque-key run (~16 ops) in
 // place of one op, so the cost is similar to weaving one snippet per fused op —
 // measured at ~2x the per-tick steps when applied to EVERY op in a hot loop.
-// Like weaveRate it is a module-wide probability; a straight-line op is fused at
-// this rate, but a LOOP-BODY op is fused at this rate / FUSE_LOOP_DIVISOR, since
-// a FUSE there costs once per iteration (the same hot-loop tax weaving avoids via
-// LOOP_WEAVE_DIVISOR). A loop body is NOT fuse-free (that would be a static tell);
-// it is fused, just sparsely. 1/2 outside loops keeps a dense rewrite where it is
-// cheap; /8 inside keeps hot loops affordable (bench/steps.mjs). Flattened code IS a
-// loop, the dispatcher's, so in a default build nearly every op gets the divided rate:
-// 1 in 16 is fused (bench/deobf-cost measures what that amounts to).
+// Like weaveRate it holds for code that runs once per tick, and is divided by the
+// number of runs, at most by FUSE_LOOP_DIVISOR (see LOOP_WEAVE_DIVISOR).
 export const DEFAULT_FUSE_RATE = 1 / 2;
 export const FUSE_LOOP_DIVISOR = 8;
-
-// How many instructions of FLATTENED code may get the full, outside-a-loop rates
-// of the two passes above. The dispatcher is a loop, and its arms are laid out at
-// random: all of them fall inside its span except an arm that ends the tick (or
-// the function) and happens to be laid out last. At the full rates an arm takes
-// about 3.5 times the bytes. Without this cap a read of a 600-element table, one
-// such arm, would be a third of the 64 KB limit in most builds and over it in one
-// of five. With it, chance moves the size by a few KB at most, and an arm of
-// ordinary size is woven and fused exactly as it would be without the cap.
-export const FLATTENED_DENSE_OPS = 256;
 
 /** The code region outgrew the u16 offsets jumps are encoded with. */
 export class CodeTooLarge extends Error {
@@ -76,6 +63,15 @@ export class CodeTooLarge extends Error {
 
 /** The largest code region a module can have. */
 export const MAX_CODE_BYTES = 0xffff;
+
+// Code size up to which weaving and fusion may use the rates above. At those rates
+// straight-line code takes two to three times the bytes it takes at the loop rates, so
+// a large table read or a long switch that fits easily would no longer fit. A module
+// that would grow past this size gets lower rates outside loops, down to the loop
+// rates, just enough to stay near it. Half the limit leaves the size of a program that is
+// itself close to the limit exactly as it would be without the higher rates, and room
+// for the spread between builds. No shipped program comes near it.
+const DENSE_CODE_BYTES = MAX_CODE_BYTES >> 1;
 
 /**
  * An instruction is one of:
@@ -92,16 +88,14 @@ export class Assembler {
    * @param {number} numGlobals
    * @param {number} layoutSeed  per-build opcode permutation seed (u32)
    * @param {{ weave?: boolean, weaveRate?: number, splitDepth?: number,
-   *   fuse?: boolean, fuseRate?: number, denseOps?: number }} [opts]
+   *   fuse?: boolean, fuseRate?: number }} [opts]
    *   `weave` (default true): enable M33 dummy-op weaving. Disable it to
    *   assemble a stream containing only its own instructions — used by unit
    *   tests that assert on exact op windows or pool contents and so need each
    *   obfuscation layer isolated. `weaveRate` (default DEFAULT_WEAVE_RATE) is the
    *   probability of weaving a snippet before any one instruction boundary, in
    *   (0, 1); a higher rate obfuscates more but costs more steps per tick,
-   *   multiplied inside hot loops. `denseOps`: how many instructions outside
-   *   loops get the full weave and fuse rates before the loop rates apply to them
-   *   too (compile() passes FLATTENED_DENSE_OPS for flattened code).
+   *   multiplied inside hot loops.
    */
   constructor(
     numGlobals,
@@ -112,7 +106,6 @@ export class Assembler {
       splitDepth = DEFAULT_SPLIT_DEPTH,
       fuse = true,
       fuseRate = DEFAULT_FUSE_RATE,
-      denseOps = Infinity,
     } = {},
   ) {
     this.numGlobals = numGlobals >>> 0;
@@ -143,7 +136,6 @@ export class Assembler {
       throw new Error(`splitDepth must be a non-negative integer, got ${splitDepth}`);
     }
     this.splitDepth = splitDepth;
-    this.denseOps = denseOps;
   }
 
   /** Physical byte for a logical op name ("ADD", "PUSHI", ...). */
@@ -166,8 +158,23 @@ export class Assembler {
     return this.consts.length - 1;
   }
 
-  /** Assemble instructions into a plaintext Uint8Array module. */
-  assemble(instrs) {
+  // Obfuscate at the full rates, or at the highest ones that keep the module near
+  // DENSE_CODE_BYTES. What a pass adds is proportional to its rate, so the sizes at
+  // both ends give the rate in between; the estimate needs no constants that would go
+  // stale when a pass or a rate option changes.
+  #obfuscateToSize(instrs) {
+    const dense = this.#obfuscate(instrs, 1);
+    const most = codeSize(dense);
+    if (most <= DENSE_CODE_BYTES) return dense;
+    const sparse = this.#obfuscate(instrs, 0);
+    const least = codeSize(sparse);
+    if (least >= DENSE_CODE_BYTES) return sparse;
+    return this.#obfuscate(instrs, (DENSE_CODE_BYTES - least) / (most - least));
+  }
+
+  // Run the obfuscation passes. `density` in [0, 1] places the weave and fuse rates of
+  // code outside loops between the loop rates (0) and their own (1).
+  #obfuscate(instrs, density) {
     // Obfuscation passes run in a fixed order; each is value-/stack-preserving
     // and threads the instruction list. Their full rationale lives on the method
     // definitions below.
@@ -209,8 +216,8 @@ export class Assembler {
       codeBytes: 0, // filled after byte emission
     };
 
-    if (this.fuseEnabled) instrs = this.#fusePass(instrs);
-    if (this.weaveEnabled) instrs = this.#weavePass(instrs);
+    if (this.fuseEnabled) instrs = this.#fusePass(instrs, density);
+    if (this.weaveEnabled) instrs = this.#weavePass(instrs, density);
     instrs = this.#splitConstPass(instrs);
     instrs = this.#substPass(instrs);
 
@@ -224,9 +231,14 @@ export class Assembler {
     // (which pattern-matches PUSHI) is unaffected — by now a surviving PUSHI is
     // a real value, not a foldable pair. Jump/CALL targets, global/local
     // indices and EMIT counts are NOT immediates and are untouched.
-    instrs = instrs.map((ins) =>
+    return instrs.map((ins) =>
       ins.op === "PUSHI" ? { op: "PUSHC", c: ins.i | 0, src: ins.src } : ins,
     );
+  }
+
+  /** Assemble instructions into a plaintext Uint8Array module. */
+  assemble(instrs) {
+    instrs = this.#obfuscateToSize(instrs);
 
     // --- Pass 1: compute code-relative offset of every label ---
     const labelOffset = new Map();
@@ -427,27 +439,26 @@ export class Assembler {
     return n;
   }
 
-  // Which instructions get the loop rates: those in a loop body, and those past
-  // the first `denseOps` outside one.
-  #sparseMask(instrs) {
-    const mask = loopBodyMask(instrs);
-    let dense = 0;
-    for (let i = 0; i < instrs.length; i++) {
-      if (mask[i] || instrs[i].op === undefined) continue;
-      if (dense < this.denseOps) dense += 1;
-      else mask[i] = true;
-    }
-    return mask;
+  // For each instruction, the factor its weave or fuse rate is multiplied by: 1 for
+  // code that runs once per tick, 1/2 for a function called from two places, down to
+  // 1/`divisor` in a loop. `density` moves the ones above that towards it.
+  // Flattened code states its own runs. In any other stream (`flatten: false`) the
+  // loops are found by their backward jumps, and everything else counts as run once.
+  #rateFactors(instrs, divisor, density) {
+    const inLoop = loopBodyMask(instrs);
+    const least = 1 / divisor;
+    return instrs.map((ins, i) => {
+      const runs = ins.runs ?? (inLoop[i] ? Infinity : 1);
+      const own = 1 / Math.min(Math.max(runs, 1), divisor);
+      return least + density * (own - least);
+    });
   }
 
-  #weavePass(instrs) {
+  #weavePass(instrs, density) {
     const r = weaveRng(this.layoutSeed);
     // Uniform in [0, 1) from the 32-bit PRNG.
     const uniform = () => (r() >>> 0) / 0x100000000;
-    // M38: mark which instruction indices sit inside a loop body, so we can
-    // weave there more sparsely. A loop body is the span a BACKWARD jump closes:
-    // from the index of the label it targets, up to (and including) the jump.
-    const sparse = this.#sparseMask(instrs);
+    const factor = this.#rateFactors(instrs, LOOP_WEAVE_DIVISOR, density);
     const out = [];
     for (let i = 0; i < instrs.length; i++) {
       const ins = instrs[i];
@@ -456,11 +467,7 @@ export class Assembler {
       // too — the snippet then precedes the label's target instruction, which
       // is still correct since it is stack-neutral and the label resolves to
       // the snippet's first byte, i.e. the jump runs the inert snippet first).
-      // M38: inside a loop body the effective rate is divided (still > 0, so a
-      // loop body is woven — just sparsely — and carries no "no filler here"
-      // tell), because a snippet there costs once per iteration.
-      const rate = sparse[i] ? this.weaveRate / LOOP_WEAVE_DIVISOR : this.weaveRate;
-      if (!ins.noWeave && uniform() < rate) {
+      if (!ins.noWeave && uniform() < this.weaveRate * factor[i]) {
         for (const d of dummySnippet(r)) out.push(d);
         if (this.report) this.report.weaveSnippets += 1;
       }
@@ -607,7 +614,7 @@ export class Assembler {
   // M45-C: handler-merging emit pass (Loki core 2 — docs/design/
   // handler-semantic-merging.md). Rewrite each PURE-arithmetic binary op into an
   // opaque-keyed FUSE superoperator. Where `op` is one of ADD/SUB/MUL/BAND/BOR/
-  // BXOR/SHL/SHR, with probability 1/2 (per op, like #substPass) emit
+  // BXOR/SHL/SHR, with a probability that depends on how often it runs, emit
   //   [ opaque-key(idx) ... , FUSE ]
   // which leaves the op's two operands on the stack, pushes a key k with
   // k & 7 == idx, and lets the VM's h_fuse compute the whole 8-entry pool and
@@ -620,21 +627,14 @@ export class Assembler {
   // FUSE pool (they trap or are composite) and never fold here, matching the §3
   // NO-GO: trapping/side-effecting ops stay their own opcodes.
   //
-  // Rate model (M45-E): a straight-line poolable op is fused with probability
-  // `fuseRate` (default 1/2); a LOOP-BODY op at `fuseRate / FUSE_LOOP_DIVISOR`,
-  // because each FUSE adds ~16 key ops that run once per iteration — the same
-  // hot-loop tax weaving limits via loopBodyMask + LOOP_WEAVE_DIVISOR. A loop
-  // body is still fused (just sparsely), so there is no "no FUSE here" tell.
-  #fusePass(instrs) {
+  // Rate model (M45-E): `fuseRate` for an op that runs once per tick, less for one
+  // that runs more often, `fuseRate / FUSE_LOOP_DIVISOR` in a loop (#rateFactors):
+  // each FUSE adds ~16 key ops, and in a loop they run on every pass.
+  #fusePass(instrs, density) {
     const r = fuseRng(this.layoutSeed);
     const uniform = () => (r() >>> 0) / 0x100000000;
-    const sparse = this.#sparseMask(instrs);
-    const out = [];
-    for (let i = 0; i < instrs.length; i++) {
-      const rate = sparse[i] ? this.fuseRate / FUSE_LOOP_DIVISOR : this.fuseRate;
-      out.push(...this.#fuseOne(instrs[i], r, uniform, rate));
-    }
-    return out;
+    const factor = this.#rateFactors(instrs, FUSE_LOOP_DIVISOR, density);
+    return instrs.flatMap((ins, i) => this.#fuseOne(ins, r, uniform, this.fuseRate * factor[i]));
   }
 
   // Pool index of an op within h_fuse's fixed order, or undefined if the op is
@@ -664,11 +664,11 @@ export class Assembler {
     if (idx === undefined || ins.noFuse || uniform() >= rate) return [ins];
     if (this.report) this.report.fuseEmitted += 1;
     const key = this.#opaqueKeyInstrs(idx, r);
-    // Preserve the source position of the op being replaced so the M36 source
-    // map still attributes these bytes to the original statement.
-    const src = ins.src;
-    const fuse = { op: "FUSE", noSubst: true, src };
-    return src === undefined ? [...key, fuse] : key.map((k) => ({ ...k, src })).concat(fuse);
+    // Keep what is known about the op being replaced: its source position, so the M36
+    // source map still attributes these bytes to the original statement, and how often
+    // it runs, which #weavePass needs next.
+    const { src, runs } = ins;
+    return [...key, { op: "FUSE", noSubst: true }].map((k) => ({ ...k, src, runs }));
   }
 
   // Build the opaque key: a run of instructions that, given the operand stack
@@ -734,6 +734,11 @@ export function instrSize(op) {
   }
 }
 
+// Bytes of a stream's code region. Labels take none.
+function codeSize(instrs) {
+  return instrs.reduce((sum, { op }) => (op === undefined ? sum : sum + instrSize(op)), 0);
+}
+
 function pushU16(arr, v) {
   // Masking instead would build a module that loads and then reads or writes
   // the wrong slot. The frontend reports every way source can get here.
@@ -788,10 +793,9 @@ const fuseRng = (layoutSeed) => makeRng(layoutSeed, 0x9e3779b1, 14, 0x7feb352d);
 // (JMP/JZ/JNZ) whose target label is defined at an EARLIER index closes a loop
 // running from that label's index through the jump's index. Ranges may nest or
 // overlap (nested loops, multiple back-edges); the union is marked. Operates on
-// the pre-assembly instruction stream (labels still symbolic). In flattened code
-// every arm jumps back to the dispatcher, so the mask covers nearly all of it,
-// whether or not the source has a loop. Exported for direct testing; #weavePass and
-// #fusePass use it to treat loop bodies more sparsely.
+// the pre-assembly instruction stream (labels still symbolic). It says nothing
+// useful about flattened code, where every arm jumps back to the dispatcher: there
+// the flattener states how often an instruction runs. Exported for direct testing.
 export function loopBodyMask(instrs) {
   // Index at which each label is DEFINED.
   const labelIndex = new Map();

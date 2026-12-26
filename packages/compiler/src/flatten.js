@@ -24,6 +24,11 @@
 //     it, up to a random 1..`chunk` statements per block. Fragments stay
 //     short, so recovering the order still means following the state machine;
 //     `chunk: 1` keeps one statement per block (the pre-M21 shape).
+//
+// Every instruction also carries `runs`, at most how often one tick executes it
+// (Infinity in a loop of the source, and in the dispatcher). The assembler weaves
+// and fuses code that runs often more sparsely, and it cannot tell from the emitted
+// stream: every arm jumps back to the dispatcher, so all of it looks like one loop.
 
 import {
   emitExpr,
@@ -34,6 +39,7 @@ import {
   resolveLoop,
   peephole,
   bindSrcMarkers,
+  runsPerTick,
 } from "./codegen.js";
 
 // Default max statements per merged block (M21); see mergeChains.
@@ -51,7 +57,7 @@ export const DEFAULT_CHUNK = 3;
  * @param {number} seed  flattening seed (u32); controls id + layout scramble
  * @param {{ chunk?: number }} [opts]  `chunk`: max statements merged into one
  *   block (>= 1; default DEFAULT_CHUNK)
- * @returns {Array} instruction list for the assembler
+ * @returns {Array} instruction list for the assembler, every entry with its `runs`
  */
 export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
   if (!Number.isInteger(chunk) || chunk < 1)
@@ -59,6 +65,7 @@ export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
   const rng = xorshift(seed >>> 0);
   const fnTable = functionTable(program);
   const instrs = [];
+  const runs = runsPerTick(program);
   let labelSeq = 0;
   const fresh = (p) => `${p}${labelSeq++}`;
 
@@ -69,6 +76,7 @@ export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
     retOnFallthrough: false,
     reserveLocals: program.tickLocals || 0,
     chunk,
+    runs: 1,
   });
 
   // Flatten each user function behind its own label. A function's dispatcher
@@ -76,11 +84,12 @@ export function flatten(program, seed, { chunk = DEFAULT_CHUNK } = {}) {
   // safety trailer) so a value is always returned. Its locals are already
   // reserved by the caller's CALL, so reserveLocals is 0 here.
   for (const fn of program.functions || []) {
-    instrs.push({ label: fnLabel(fn.name) });
+    instrs.push({ label: fnLabel(fn.name), runs: runs.get(fn.name) });
     flattenBody(fn.stmts, instrs, rng, fresh, {
       retOnFallthrough: true,
       reserveLocals: 0,
       chunk,
+      runs: runs.get(fn.name),
     });
   }
 
@@ -96,12 +105,16 @@ function flattenBody(
   instrs,
   rng,
   fresh,
-  { retOnFallthrough, reserveLocals = 0, chunk = DEFAULT_CHUNK },
+  { retOnFallthrough, reserveLocals = 0, chunk = DEFAULT_CHUNK, runs },
 ) {
-  const blocks = []; // { index, id, code, term }
+  // Enclosing-loop targets for break/continue (innermost last).
+  const loops = [];
+  const blocks = []; // { index, id, code, term, runs }
 
-  function newBlock() {
-    const b = { index: blocks.length, code: [], term: null };
+  // A loop's own blocks (header, update, test) are created before the loop is
+  // entered, or after it, so they pass `inLoop` themselves.
+  function newBlock(inLoop = loops.some((l) => !l.breakOnly)) {
+    const b = { index: blocks.length, code: [], term: null, runs: inLoop ? Infinity : runs };
     blocks.push(b);
     return b;
   }
@@ -115,9 +128,6 @@ function flattenBody(
     for (let k = seq.length - 1; k >= 0; k--) cont = lowerStmt(seq[k], cont);
     return cont;
   }
-
-  // Enclosing-loop targets for break/continue (innermost last).
-  const loops = [];
 
   function lowerStmt(node, next) {
     switch (node.kind) {
@@ -176,7 +186,7 @@ function flattenBody(
         return b.index;
       }
       case "while": {
-        const header = newBlock();
+        const header = newBlock(true);
         // continue -> header (re-test cond); break -> next.
         loops.push({ brk: next, cont: header.index, label: node.label });
         const bodyId = lowerStmt(node.body, header.index);
@@ -189,7 +199,7 @@ function flattenBody(
         // Body runs once, then a test block re-enters the body while cond holds.
         // continue -> the test block; break -> next. The body's fallthrough goes
         // to the test, and the test branches back to the body or out to `next`.
-        const test = newBlock();
+        const test = newBlock(true);
         loops.push({ brk: next, cont: test.index, label: node.label });
         const bodyId = lowerStmt(node.body, test.index);
         loops.pop();
@@ -198,10 +208,10 @@ function flattenBody(
         return bodyId;
       }
       case "for": {
-        const header = newBlock();
+        const header = newBlock(true);
         // The update block runs the increment then loops back to the header.
         // continue -> update block (so the update always runs); break -> next.
-        const update = newBlock();
+        const update = newBlock(true);
         if (node.update) emitLinearStmt(update.code, node.update);
         update.term = { kind: "goto", target: header.index };
         loops.push({ brk: next, cont: update.index, label: node.label });
@@ -265,10 +275,10 @@ function flattenBody(
 
   // Reserve frame-local slots below the dispatcher state id (tick entry only;
   // a called function's locals are reserved by its CALL).
-  for (let i = 0; i < reserveLocals; i++) instrs.push({ op: "PUSHI", i: 0 });
+  for (let i = 0; i < reserveLocals; i++) instrs.push({ op: "PUSHI", i: 0, runs });
 
-  instrs.push({ op: "PUSHI", i: idOf(entry) }); // initial state
-  instrs.push({ label: DISPATCH });
+  instrs.push({ op: "PUSHI", i: idOf(entry), runs }); // initial state
+  instrs.push({ label: DISPATCH, runs: Infinity });
 
   // Binary search over the sorted arm ids (M21). An inner node tests
   // `state < pivot` and sends each half to its own subtree; the split point is
@@ -286,19 +296,20 @@ function flattenBody(
     }
     const q = Math.max(1, len >> 2);
     const mid = lo + q + (rng() % (len - 2 * q + 1)); // left half: [lo, mid)
-    instrs.push({ op: "DUP" });
-    instrs.push({ op: "PUSHI", i: arms[mid].id });
-    instrs.push({ op: "LT" }); // 1 iff state < pivot (left half)
+    const node = (ins) => instrs.push({ ...ins, runs: Infinity });
+    node({ op: "DUP" });
+    node({ op: "PUSHI", i: arms[mid].id });
+    node({ op: "LT" }); // 1 iff state < pivot (left half)
     const other = fresh("t");
     if (rng() & 1) {
-      instrs.push({ op: "JZ", label: other });
+      node({ op: "JZ", label: other });
       emitTree(lo, mid);
-      instrs.push({ label: other });
+      node({ label: other });
       emitTree(mid, hi);
     } else {
-      instrs.push({ op: "JNZ", label: other });
+      node({ op: "JNZ", label: other });
       emitTree(mid, hi);
-      instrs.push({ label: other });
+      node({ label: other });
       emitTree(lo, mid);
     }
   };
@@ -483,6 +494,7 @@ function flattenBody(
   };
 
   const emitArm = (arm) => {
+    const start = instrs.length;
     instrs.push({ op: "DUP" });
     instrs.push({ op: "PUSHI", i: arm.id });
     instrs.push({ op: "EQ" });
@@ -507,19 +519,23 @@ function flattenBody(
       instrs.push({ op: "PUSHI", i: arm.d.nextId });
       instrs.push({ op: "JMP", label: DISPATCH });
     }
+    // A decoy never runs, but it has to look like the arms around it, so it takes
+    // the runs, and with them the density of filler, of a real one.
+    const armRuns = arm.real ? arm.b.runs : live[rng() % live.length].runs;
+    for (let i = start; i < instrs.length; i++) instrs[i].runs = armRuns;
   };
 
   emitTree(0, arms.length);
 
   // Unmatched state: HALT (tick) or return 0 (function). The dispatcher still
   // has the state id on the stack; for ret0 we drop it, push 0, RET.
-  instrs.push({ label: UNMATCHED });
+  instrs.push({ label: UNMATCHED, runs });
   if (retOnFallthrough) {
-    instrs.push({ op: "DROP" });
-    instrs.push({ op: "PUSHI", i: 0 });
-    instrs.push({ op: "RET" });
+    instrs.push({ op: "DROP", runs });
+    instrs.push({ op: "PUSHI", i: 0, runs });
+    instrs.push({ op: "RET", runs });
   } else {
-    instrs.push({ op: "HALT" });
+    instrs.push({ op: "HALT", runs });
   }
 }
 
@@ -549,6 +565,7 @@ function mergeChains(blocks, entry, chunk, rng) {
       for (const ins of b.code) a.code.push(ins);
       a.term = b.term;
       a.weight += b.weight;
+      a.runs = Math.max(a.runs, b.runs);
       b.dead = true;
     }
   }

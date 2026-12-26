@@ -267,16 +267,17 @@ ops, add to a **default build**. It compiles nine programs from this repository 
 times each and compares the number of VM instructions with the same builds without the
 two layers.
 
-- A module becomes **1.2× on average** as long: 1.15× to 1.24× depending on the program,
-  and about 1.0× to 1.4× for nine in ten single builds.
+- A module becomes **2.3× on average** as long: 1.8× to 2.7× depending on the program,
+  and 1.4× to 3.3× for nine in ten single builds. In bytes it is 1.8 to 2.8 times the
+  size.
 - For a single arithmetic operation the tool counts something else: the values that have to
   be computed to get its result (loads, constants and operators, dead filler included).
-  That count grows 1.4× to 1.75× on average, but unevenly: only about one operation in 16
-  is fused, and most are touched by neither layer.
-- With flattening switched off, the same count grows 4.7× to 7.8×. A default build does not
-  get there, because flattening turns the program into a loop, and inside loops the two
-  layers are applied at an eighth of the rate: there, every added instruction costs time on
-  every pass.
+  How much that count grows depends on how often the code runs. Outside loops it grows
+  4.7× to 7.8×, and about every second operation is fused.
+- In a loop it grows 1.4× to 1.75× on average, but unevenly: only about one operation in 16
+  is fused, and most are touched by neither layer. There, every added instruction costs time
+  on every pass, so the two layers are applied at an eighth of the rate. Functions called
+  from several places are in between.
 
 These numbers are **amounts of code**. They are not a difficulty, a time or a price, and
 they do not cover flattening, the shuffled instruction bytes or the encryption. They do not

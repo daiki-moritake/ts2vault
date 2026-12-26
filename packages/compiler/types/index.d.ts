@@ -59,9 +59,13 @@ export interface CompileOptions {
    */
   weave?: boolean;
   /**
-   * Probability of a snippet before any one instruction, in `(0, 1)`; divided by
-   * 8 inside loop bodies. With `flatten` on, nearly all code is inside the
-   * dispatcher's loop. Default `1/16`. Higher costs more steps per tick.
+   * Probability of a snippet before any one instruction, in `(0, 1)`. Default
+   * `1/16`. Higher costs more bytes and more steps per tick.
+   *
+   * This is the rate for code that runs once per tick. In a loop, or in a function
+   * that a loop calls, it is divided by 8; in a function called n times, by n (at
+   * most 8). A module of more than about 32 KB of code gets less outside loops too,
+   * so that a big program still fits.
    */
   weaveRate?: number;
   /**
@@ -75,9 +79,8 @@ export interface CompileOptions {
    */
   fuse?: boolean;
   /**
-   * Probability of fusing an eligible op, in `(0, 1)`; divided by 8 inside loop
-   * bodies. With `flatten` on, nearly all code is inside the dispatcher's loop.
-   * Default `1/2`.
+   * Probability of fusing an eligible op, in `(0, 1)`. Default `1/2`. It is lowered
+   * for loops, repeated calls and big modules as {@link weaveRate} is.
    */
   fuseRate?: number;
   /**

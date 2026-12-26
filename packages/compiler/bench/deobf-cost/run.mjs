@@ -3,6 +3,8 @@
 //   node bench/deobf-cost/run.mjs            # print the report
 //   node bench/deobf-cost/run.mjs --update   # rewrite baseline.json
 //   node bench/deobf-cost/run.mjs --json     # machine-readable report to stdout
+//   node bench/deobf-cost/run.mjs --fuse-rate 0.125 --weave-rate 0.015625
+//                                            # what other rates would give
 //
 // The gate (test/deobf-cost.test.js) compares a fresh measurement with the committed
 // baseline.json, and checks that the documents quote its headline. Regenerate the
@@ -20,6 +22,32 @@ const round = (n) => Math.round(n * 100) / 100;
 const roundAll = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, round(v)]));
 const mapValues = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)]));
 
+const args = process.argv.slice(2);
+const x = (n) => `${n.toFixed(2)}x`;
+const row = (cells, widths) => console.log(cells.map((c, i) => c.padEnd(widths[i])).join(""));
+function printPrograms(programs) {
+  const P = [18, 9, 18, 24];
+  row(["program", "mean", "single builds", "module bytes (without)"], P);
+  for (const [name, p] of Object.entries(programs)) {
+    row([name, x(p.growth), `${x(p.p5)} - ${x(p.p95)}`, `${p.bytes} (${p.bytesWithout})`], P);
+  }
+  row(["all programs", x(mean(Object.values(programs).map((p) => p.growth)))], P);
+}
+
+const rates = {};
+for (const [flag, option] of [
+  ["--fuse-rate", "fuseRate"],
+  ["--weave-rate", "weaveRate"],
+]) {
+  if (args.includes(flag)) rates[option] = Number(args[args.indexOf(flag) + 1]);
+}
+if (Object.keys(rates).length) {
+  if (args.includes("--update")) throw new Error("the baseline is for the default rates");
+  console.log(`NOT a default build: compile() with ${JSON.stringify(rates)}\n`);
+  printPrograms(measurePrograms({ options: rates }));
+  process.exit(0);
+}
+
 const programs = measurePrograms();
 const kernels = await measureKernels(await createZ3("ts2vault-deobf-cost"));
 const report = {
@@ -36,27 +64,18 @@ const report = {
   },
 };
 
-const args = process.argv.slice(2);
 if (args.includes("--update")) {
   writeFileSync(BASELINE_PATH, JSON.stringify(report, null, 2) + "\n");
   console.error(`wrote ${BASELINE_PATH}`);
 } else if (args.includes("--json")) {
   console.log(JSON.stringify(report, null, 2));
 } else {
-  const x = (n) => `${n.toFixed(2)}x`;
-  const row = (cells, widths) => console.log(cells.map((c, i) => c.padEnd(widths[i])).join(""));
-
   console.log("What FUSE and weaving add to a default build (compile() with no options)");
   console.log("VM instructions, relative to the same build without the two layers;");
   console.log(
     `${PROGRAM_BUILDS} builds per program, "single builds" is the 5th to 95th percentile\n`,
   );
-  const P = [18, 9, 16];
-  row(["program", "mean", "single builds"], P);
-  for (const [name, p] of Object.entries(report.defaultBuilds.programs)) {
-    row([name, x(p.growth), `${x(p.p5)} - ${x(p.p95)}`], P);
-  }
-  row(["all programs", x(report.defaultBuilds.meanGrowth)], P);
+  printPrograms(programs);
 
   const { baseline } = report.isolatedOperation;
   console.log("\nOne operation on its own: values to compute to get back to `a OP b` (3 if bare)");
@@ -64,7 +83,7 @@ if (args.includes("--update")) {
     `mean / median / max of ${KERNEL_BUILDS} builds, and the mean relative to "layers off"\n`,
   );
   const K = [6, 20, 28, 28];
-  row(["op", "layers off", "default-build rates", "flatten: false (NOT default)"], K);
+  row(["op", "layers off", "in a loop", "outside loops"], K);
   for (const op of KERNEL_OPS) {
     const cell = (config) => {
       const s = report.isolatedOperation[config][op];

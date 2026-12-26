@@ -7,9 +7,10 @@
 // flattening included, so the ratio of the instruction counts is what those two
 // layers add to the module somebody has to read.
 //
-// It has to be a real flattened build. The dispatcher is a loop, and inside a loop
-// both rates are divided by 8, so nearly all code of a default build gets the low
-// rates. An operation assembled on its own gets the full ones (see kernels.mjs).
+// It has to be a real build of a whole program. Both rates are lower in loops, in
+// functions that are called more than once and in large modules, and a part of every
+// module is the dispatcher, which counts as a loop. An operation assembled on its own
+// (kernels.mjs) shows none of that.
 
 import { readFileSync } from "node:fs";
 import { compile } from "../../src/index.js";
@@ -35,9 +36,9 @@ export const PROGRAMS = Object.fromEntries(
   ]),
 );
 
-// Only about 1 in 16 operations is fused, so a handful of builds says little. With
-// 100 per program the mean over all programs moves by about 0.01 between windows of
-// seeds.
+// The growth of a single build strays from the mean of its program by up to about 30%.
+// With 100 per program the mean over all programs moves by about 0.03 either way between
+// windows of seeds.
 export const PROGRAM_BUILDS = 100;
 
 /** The i-th pinned seed. Mixed, because real builds draw theirs from all 32 bits. */
@@ -61,11 +62,14 @@ export const quantile = (xs, p) => xs[Math.min(xs.length - 1, Math.floor(p * xs.
 /**
  * Build one program `builds` times. `growth` is the instruction count of the default
  * builds over that of the same builds without FUSE and weaving; `p5` and `p95` say how
- * far a single build strays from it. `options` is for the gate's own tests.
+ * far a single build strays from it. `bytes` and `bytesWithout` are the mean module sizes
+ * of the two, the price of it. `options` is for the gate's own tests.
  */
 export function measureProgram(source, { builds = PROGRAM_BUILDS, options = {} } = {}) {
   let shipped = 0;
   let without = 0;
+  let bytes = 0;
+  let bytesWithout = 0;
   const each = [];
   for (let i = 1; i <= builds; i++) {
     const seeds = {
@@ -74,16 +78,24 @@ export function measureProgram(source, { builds = PROGRAM_BUILDS, options = {} }
       layoutSeed: seedAt(2 * i),
       flattenSeed: seedAt(2 * i + 1),
     };
-    const a = instructionCount(compile(source, { ...seeds, ...options }));
-    const b = instructionCount(
-      compile(source, { ...seeds, ...options, fuse: false, weave: false }),
-    );
+    const full = compile(source, { ...seeds, ...options });
+    const plain = compile(source, { ...seeds, ...options, fuse: false, weave: false });
+    const a = instructionCount(full);
+    const b = instructionCount(plain);
     shipped += a;
     without += b;
+    bytes += full.module.length / builds;
+    bytesWithout += plain.module.length / builds;
     each.push(a / b);
   }
   each.sort((x, y) => x - y);
-  return { growth: shipped / without, p5: quantile(each, 0.05), p95: quantile(each, 0.95) };
+  return {
+    growth: shipped / without,
+    p5: quantile(each, 0.05),
+    p95: quantile(each, 0.95),
+    bytes: Math.round(bytes),
+    bytesWithout: Math.round(bytesWithout),
+  };
 }
 
 export function measurePrograms(opts) {
