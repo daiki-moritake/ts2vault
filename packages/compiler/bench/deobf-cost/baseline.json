@@ -30,9 +30,9 @@
         "p95": 1.41
       },
       "pricing-rules": {
-        "growth": 1.18,
-        "p5": 1.1,
-        "p95": 1.27
+        "growth": 1.19,
+        "p5": 1.09,
+        "p95": 1.29
       },
       "quiz-grading": {
         "growth": 1.19,
@@ -40,9 +40,9 @@
         "p95": 1.36
       },
       "rate-limit": {
-        "growth": 1.18,
+        "growth": 1.17,
         "p5": 1.03,
-        "p95": 1.36
+        "p95": 1.35
       },
       "secret-code": {
         "growth": 1.19,
