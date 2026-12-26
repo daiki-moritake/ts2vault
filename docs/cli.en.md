@@ -36,6 +36,8 @@ Run `ts2vault compile --help` for the full option list. Highlights:
 | `--key-b <n>` | Split-key secret; must equal the value baked into the VM wasm. |
 | `--require-key-b` | Fail closed if `keyB` would be the public default (the same M39 hardening the plugin applies to a production build). |
 | `--no-flatten` | Disable control-flow flattening (smaller, less obfuscated). |
+| `--src-map` | Include the table that turns a runtime trap into a `.ts2` line. It also tells real code from decoys, so leave it out of public builds ([why](security.en.md#7-limits-stated-honestly)). |
+| `--diagnostics` | Include the layout, flatten and hash seeds and the protection report. The seeds undo much of the obfuscation: keep such an artifact private. |
 
 ## The artifact
 
@@ -47,10 +49,11 @@ Run `ts2vault compile --help` for the full option list. Highlights:
   "nonce": 0,
   "globals": ["a", "b", "sum"],
   "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
-  "srcMap": [ /* pc -> {line,col} for trap reporting */ ],
+  "srcMap": [], // with --src-map: pc -> {line,col} for trap reporting
   "wasm": "ts2vault_vm.wasm",
-  // diagnostics only (not needed to run):
-  "bytecodeVersion": 9, "plaintextSize": 123, "build": { ... }, "report": { ... }
+  // information only (not needed to run):
+  "bytecodeVersion": 9, "plaintextSize": 123
+  // with --diagnostics also: "build": { ... }, "report": { ... }
 }
 ```
 

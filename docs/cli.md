@@ -36,6 +36,8 @@ TS2VAULT_KEY_B=0x... ts2vault compile src/logic.ts2 -o logic.vault.json --requir
 | `--key-b <n>` | 分割鍵の秘密。VM wasm に焼き込んだ値と一致している必要があります。 |
 | `--require-key-b` | `keyB` が公開既定値のままなら fail-closed（プラグインが本番ビルドに課すのと同じ M39 ハードニング）。 |
 | `--no-flatten` | 制御フロー平坦化を無効化（小さく、難読化は弱く）。 |
+| `--src-map` | 実行時トラップを `.ts2` の行に対応づける表を含めます。本物のコードとデコイの区別もつくため、公開するビルドでは付けないでください（[理由](security.md#7-限界正直に)）。 |
+| `--diagnostics` | レイアウト・平坦化・ハッシュの各シードと保護レポートを含めます。シードがあると難読化の多くを元に戻せるので、この成果物は公開しないでください。 |
 
 ## 成果物
 
@@ -47,10 +49,11 @@ TS2VAULT_KEY_B=0x... ts2vault compile src/logic.ts2 -o logic.vault.json --requir
   "nonce": 0,
   "globals": ["a", "b", "sum"],
   "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
-  "srcMap": [ /* トラップ報告用の pc -> {line,col} */ ],
+  "srcMap": [], // --src-map を付けると、トラップ報告用の pc -> {line,col}
   "wasm": "ts2vault_vm.wasm",
-  // 診断専用（実行には不要）:
-  "bytecodeVersion": 9, "plaintextSize": 123, "build": { ... }, "report": { ... }
+  // 参考情報（実行には不要）:
+  "bytecodeVersion": 9, "plaintextSize": 123
+  // --diagnostics を付けると、さらに "build": { ... }, "report": { ... }
 }
 ```
 

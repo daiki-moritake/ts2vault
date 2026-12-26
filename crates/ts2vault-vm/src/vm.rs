@@ -63,7 +63,7 @@ pub struct Module {
     /// scratch buffer, runs, then wipes the scratch. A memory dump taken while
     /// the VM is idle (e.g. a paused debugger between frames) shows masked
     /// bytes, not the bytecode. The mask is keyed by `code_mask_seed`, whose
-    /// derivation lives only in the (obfuscated) wasm.
+    /// derivation is in the wasm, not in the JS bundle.
     code_enc: Vec<u8>,
     /// Keystream seed for `code_enc` (in-memory mask only; distinct from the
     /// at-rest file key).
@@ -142,10 +142,10 @@ impl Module {
         header_integrity.copy_from_slice(&buf[6..14]);
 
         // Mask the code in memory so the plaintext bytecode is not resident
-        // between ticks. The mask seed is derived from layout_seed (its
-        // derivation is hidden inside the obfuscated wasm). The copy is masked in
-        // place, so after loading the plaintext exists only in the caller's
-        // `buf`, which the caller wipes, and then only in the per-tick scratch.
+        // between ticks. The mask seed is derived from layout_seed. The copy is
+        // masked in place, so after loading the plaintext exists only in the
+        // caller's `buf`, which the caller wipes, and then only in the per-tick
+        // scratch.
         let code_mask_seed = code_mask_seed_from(layout_seed);
         let mut code_enc = buf[code_start..].to_vec();
         crypto::xor_in_place(code_mask_seed, &mut code_enc);
@@ -198,7 +198,7 @@ impl Module {
 /// Derive the in-memory code mask seed from the module's layout seed. This is
 /// NOT the at-rest file key (which involves the split key + nonce); it only
 /// obfuscates the code while it sits in linear memory between ticks. Keeping the
-/// derivation here means it lives inside the obfuscated wasm, not the bundle.
+/// derivation here means it ships in the wasm, not in the JS bundle.
 #[inline]
 fn code_mask_seed_from(layout_seed: u32) -> u32 {
     // A distinct avalanche so the mask seed is not simply the layout seed.

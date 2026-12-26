@@ -40,7 +40,7 @@ must preserve these invariants:
    (`3.14`) is kept under the same XOR mask as i32 constants and unmasked
    transiently only while the PUSHC-equivalent runs. Plaintext f64 bit patterns
    must never sit in a resident array.
-2. **The code region is always encrypted** ([M12]). f64 opcodes are bytes under
+2. **The code region is masked between ticks** ([M12]). f64 opcodes are bytes under
    this mask like any other.
 3. **Per-build dispatch permutation** (polymorphism). New opcodes ride the
    `handlers[dispatch[slot]]` permutation too; an f64 instruction must not be

@@ -5,7 +5,8 @@
 //! (it rides in the bundle). `seedB` is compiled into the wasm here and never
 //! appears in the JS bundle, so reading the JS-side seed is no longer enough to
 //! decrypt a module offline — an attacker must also extract `seedB` from the
-//! (OLLVM-obfuscated) wasm and know the key schedule.
+//! wasm and know the key schedule. In the default build `seedB` is an ordinary
+//! constant there; only the opt-in LLVM-obfuscated build (tools/) hides it.
 //!
 //! The value comes from the `TS2VAULT_KEY_B` environment variable (a decimal or
 //! 0x-hex u32), falling back to a fixed default so ordinary builds and tests are

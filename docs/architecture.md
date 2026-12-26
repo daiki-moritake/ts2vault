@@ -31,7 +31,7 @@ English: **[architecture.en.md](architecture.en.md)**
                │   ↓                       │   │   │  ▲                │
                │ 暗号化して .b2v に埋込     │──▶│   ▼  │                │
                │                           │   │ ts2vault-vm (.wasm)  │
-               │ (VM wasm: LLVM IR→難読化) │   │   独自命令セットVM     │
+               │ (VM wasm: 既定は plain)   │   │   独自命令セットVM     │
                └─────────────────────────┘   └──────────────────────┘
 ```
 
@@ -39,7 +39,7 @@ English: **[architecture.en.md](architecture.en.md)**
   バイトコードへ変換。サブセット外は `CompileError`（行・列・キャレット付き）。出力はピープホール
   最適化・制御フロー平坦化・各種難読化を経て暗号化され `.b2v` に埋め込まれる。
 - **runtime**（`packages/runtime/`）: wasm のロード、線形メモリ境界の管理、trap 分類、フレーム
-  ワーク連携（React フック）、描画バックエンド。
+  ワーク連携（React・Vue・Svelte）、描画バックエンド。
 - **ts2vault-vm**（`crates/ts2vault-vm/`）: Rust 製の独自命令セット VM（wasm32 ビルド対象）。
 
 ## 防御の概要（詳細は security.md）
@@ -47,26 +47,33 @@ English: **[architecture.en.md](architecture.en.md)**
 解析者には 2 段階の壁がある。
 
 1. **wasm バイナリの壁** — `.wasm` を逆コンパイルしても見えるのは汎用 VM インタプリタだけ。
-   ロジックそのものは命令列として現れない。インタプリタのディスパッチも難読化してある。
+   ロジックそのものは命令列として現れない。インタプリタのディスパッチは、実行時にシャッフルした
+   テーブルを経由する。
 2. **独自命令セットの壁** — ロジックは暗号化された独自バイトコードとして線形メモリに展開され、
-   自作 VM だけが解釈できる。命令エンコードは非公開で、制御フローは平坦化、データ（定数）と演算も
-   難読化される。
+   自作 VM だけが解釈できる。各命令のバイトはビルドごとに変わり、制御フローは平坦化、データ
+   （定数）と演算も難読化される。
 
-難読化は**バイトコード段**（コンパイラ側・ロジックの流れとデータを隠す）と **LLVM IR 段**
-（VM インタプリタ実装そのものを隠す）の二層。両者は独立の seed で駆動し、効果は積層する。各層
-（制御フロー平坦化・不透明述語・デコイ・命令置換 MBA・定数マスク/分割・ダミー織り込み・分割鍵・
-nonce・改ざん検知）の設計と脅威モデルは [security.md](security.md) を参照。
+難読化には 2 つの段がある。**バイトコード段**（コンパイラ側・ロジックの流れとデータを隠す）は、
+すべてのビルドに入る。**LLVM IR 段**（VM インタプリタ実装そのものを隠す）は**任意**で、
+`@ts2vault/vite` 同梱の VM には入っていない。`tools/` の Docker ビルドで作り、
+`wasm: "obfuscated"` を指定したときだけ使われる。両者は独立の seed で駆動し、併用すれば効果は
+積み重なる。各層（制御フロー平坦化・不透明述語・デコイ・命令置換 MBA・定数マスク/分割・
+ダミー織り込み・分割鍵・nonce・改ざん検知）の設計と脅威モデルは [security.md](security.md) を参照。
 
 > 難読化は静的解析のコストを上げるものであり、不可能化ではない。動的トレースは依然可能。
-> obfuscated wasm は非難読版との挙動一致を実 wasm E2E で検証している（意味等価の担保）。
+> 難読化した wasm を作る Docker ビルドは、通常の VM と同じランタイムのテストを、その wasm に対しても
+> 実行する。
 
 ## 境界（JS ⇄ Wasm）
 
 - 意味のある関数名・JSON は**使わない**。エクスポートは `a()`, `b()`, `c()` 相当の最小 ABI のみ。
 - データの受け渡しは**線形メモリ上の生バイト配列**だけ。外からは「謎の数値配列がやり取りされて
   画面が変わる」ようにしか見えない。
-- 線形メモリに見えるのは `num_globals` 個の i32（state 領域）のみ。構造体名・フィールド名は存在
-  しない（[bytecode.md](bytecode.md)）。
+- 平文の値としてやり取りするのは、state 領域（`num_globals` 個の i32）と描画コマンド。線形メモリに
+  構造体名・フィールド名は存在しない（[bytecode.md](bytecode.md)）。状態変数の名前は JS バンドルに
+  ある。ホストが名前で状態を読み書きするため。
+- モジュール本体も線形メモリにある。tick と tick の間はマスクされ、tick の実行中は外れている
+  （[security.md](security.md) §4）。
 
 ## ランタイムの堅牢性・観測性
 
@@ -133,13 +140,14 @@ tarball／workspace）で VM が箱出しで動く。モノレポ内では、同
   `compile(source, opts?)`・`CompileOptions`・`CompileResult`・`CompileError`。言語サブセットの
   アンビエント型 `@ts2vault/compiler/ts2`（`types/ts2.d.ts`）とは別物。
 - `@ts2vault/runtime`: `.` → `index.d.ts`（`loadVm`・`VaultModule`・`classifyTrap`・
-  `TRAP`/`TRAP_INFO`・`TrapClassification`/`TrapKind`/`Vm`）、`./react` → `react.d.ts`
+  `TRAP`/`TRAP_INFO`・`TrapClassification`/`TrapKind`/`Vm`）、`./vue`・`./svelte` → 各バインディング、
+  `./react` → `react.d.ts`
   （`useVault`/`useVaultCanvas` と戻り型・`VaultLogic`・`VaultStats`。`react` はオプショナル peer
   なので型は dev 依存の `@types/react` で検査）、`./backends` → `backends/index.d.ts`
   （`createBackend`・`Backend`・`DRAW`・`numberWidth`・`NUMBER_HEIGHT`）、`./canvas` →
   `canvas.d.ts`（互換シム）。
-- `@ts2vault/vite`（`.`）→ `src/index.d.ts`: 既定エクスポート `ts2vault(opts?)` が Vite の `Plugin`
-  を返す・`Ts2VaultOptions`。
+- `@ts2vault/vite`: `.` → `src/index.d.ts`（既定エクスポート `ts2vault(opts?)` が Vite の `Plugin`
+  を返す・`Ts2VaultOptions`）、`./client` → `client.d.ts`（`?vault` import の型）。
 
 宣言の検証は各パッケージのテスト（`test/types.test.js`）に置き、一時ディレクトリに現実的な consumer
 （`.ts`）と `tsconfig` を書き出して同梱 `tsc --noEmit` で型検査する。わざと誤った呼び出しを
@@ -154,45 +162,34 @@ Vite プラグインの `load()` は `compile()` を try/catch し、`CompileErr
 飛べる。HMR 中のエラーも同じ経路を通る。非 `CompileError` は位置を捏造せず、メッセージとファイル
 id だけで surface する。正常な `.ts2` の出力は一切変わらない。
 
-## 開発者体験：実行時トラップのソース位置（M36）
+## 開発者体験：実行時トラップのソース位置（M36・M37）
 
-コンパイラは **pc→ソース位置表**（`compile().srcMap` の `{pc, line, col}` 配列、1-based・pc 昇順）を
-モジュール本体とは別に返す。`{src}` マーカーを peephole 前に実命令へ畳み込むため、**srcMap の有無で
-モジュールのバイト列は完全に同一**（ソース位置はバイトコードにも wasm にも一切入らない）。VM は
-トラップ時の faulting pc を `j()` でエクスポートし、ランタイムは `VaultModule.create()` に渡された
-srcMap を upper-bound 二分探索して `lastTrapPc`／`lastTrapPos{line,col}`／`lastTrapLine` を立てる。
-React フックは `onTrap`／`getStats().lastTrap` にこの位置（`pc`・`line`・`col`・`src`）を載せるので、
-**どの `.ts2` の行で実行時トラップしたか**がアプリ変更ゼロで分かる（M35 のコンパイル時エラー位置の
-実行時版）。プラグインは srcMap を `?vault` 仮想モジュールの別 export として出力する。
+コンパイラは、モジュール本体とは別に**コードのオフセットからソース位置を引く表**（`compile().srcMap`。
+`{pc, line, col}` の配列、1-based・`pc` 昇順）を返す。表の有無でモジュールのバイト列は変わらない。
+tick がトラップすると、VM は原因の命令のオフセットを `j()` でエクスポートし、ランタイムは
+`VaultModule.create()` に渡された表からその位置を引く。各バインディングは、`onTrap` に渡すトラップに
+`pc`・`line`・`col` と、そのまま表示できる `frame` を載せる。
 
-## 開発者体験：トラップのソースフレーム表示（M37）
+Vite プラグインは、この表を `?vault` モジュールの `srcMap` として出力する。
 
-M36 の行・桁を**開発者が読める形**にする層。Vite プラグインは **dev（`command !== "build"`）のときだけ**
-srcMap の各エントリに該当ソース行のテキスト（`text`）を添付する。**本番ビルドでは一切テキストを
-載せない**ので、M36 の「行＋桁のみ・ソース非送出」決定とバイト不変性は厳守される。ランタイムの
-`formatTrapFrame(name, pos, {file})` は、トラップ名のヘッダ・`at file:line:col`・（`pos.text` がある
-dev 時のみ）**ソース行＋キャレット**のコードフレームを 1 本の文字列に組む純関数。React フックは
-`onTrap`／`getStats().lastTrap` に `frame`（整形済み文字列）と `srcText` を足し、**dev 時は自動で
-`console.error` にフレームを出す**（M35 のコンパイルエラーオーバーレイに対応する実行時体験）。本番では
-`text` が無いため何も出力されず、`frame` はヘッダと `at …` のみ（ソース本文は決して出ない）。
+- **開発時**は、各エントリにソース行のテキストも付ける。バインディングは、その行とキャレットを
+  `console.error` に表示する。
+- **本番ビルド**では、表は空になる。この表があると、ソースから生まれたコードと、デコイやダミー命令を
+  見分けられてしまうため（[security.md](security.md) §7）。トラップには名前と `pc` が付くが、行は
+  付かない。`ts2vault({ srcMap: true })` を指定すると位置が入る。ソースの本文は決して入らない。
 
-## パフォーマンス：計測と最適化（M38）
+## パフォーマンス：tick あたりのステップ数（M38）
 
-**計測基盤。** VM は直前 tick が実行したインタプリタ・ステップ数（ハンドラ・ディスパッチ回数）を内部で数え、
-追加 export `k()` で公開する（M36 の `j()` と同じ要領で、export を足すだけ・VERSION 不変）。ランタイムは
-`VaultModule.lastTickSteps` として surface する（`j()` 同様 optional・guard 付きで、M38 以前の VM では 0）。
-ステップ数は**決定的でプラットフォーム非依存**なので、難読化各層の実コストを数値で比較できる。計測ベンチ
-`packages/compiler/bench/steps.mjs`（dev ツール・非出荷）が代表プログラム × 各設定（flatten/weave の ON/OFF）
-で tick あたりの平均ステップ数を表にする。
+VM は直前の tick で実行した命令数を数え、`k()` でエクスポートする（`VaultModule.lastTickSteps`）。
+決定的でマシンに依存しないので、難読化の各層のコストを比べられる。
+`node packages/compiler/bench/steps.mjs` が、プログラムと層ごとに表示する。
 
-**最適化：ホットループの weave 抑制。** 計測で、M33 のダミー演算織り込みが**ループ本体**に入ると反復ごとに
-効いてホットループのステップ数を大きく押し上げる（タイトループで +2400〜2800 steps/tick）と分かった。M38 は
-weave パス（assembler Pass -3）に**ループ本体検出**（`loopBodyMask`：後方ジャンプが閉じる `[ラベル定義..ジャンプ]`
-区間の和集合。flatten 後も後方 goto なので同じく機能）を足し、ループ本体では weave 確率を `rate/8`
-（`LOOP_WEAVE_DIVISOR`）に割る。ループ本体も **weave ゼロにはしない**（完全に無織りだと「ここには filler が無い」
-という静的な手掛かりになる）。結果、難読化の「全命令が生きている前提を崩す」効果はモジュール全体で維持したまま、
-ホットループの weave コストが約 8 割減る。ダミー演算は正味ゼロなので**出力値は不変**（既存の byte-determinism と
-差分ファジングが担保）。
+ループの中のダミー命令や融合した演算は、周回のたびに時間を使う。そこでアセンブラは、ループ本体
+（`loopBodyMask`：後方ジャンプが閉じる区間すべて）を見つけ、その中では weave と融合を **1/8 の割合**で
+適用する。ゼロにはしない。まったく入っていないこと自体が手がかりになるためである。平坦化したビルドでは
+ディスパッチャもこのループに当たるので、ソース中のループだけでなく、**ほぼすべてのコードが低い割合に
+なる**。それで難読化がどれだけの量になるかは
+[design/deobf-cost-metric.md](design/deobf-cost-metric.md) で測っている。
 
 ## リポジトリ構成
 
@@ -202,14 +199,14 @@ packages/compiler/      TS サブセット → 独自バイトコード コン�
 packages/runtime/       JS ランタイム（wasm ロード・線形メモリ境界・React フック・描画バックエンド）
 packages/vite-plugin/   @ts2vault/vite（.ts2 を暗号化バイトコードへ、VM wasm 配信も自動）
 examples/demo-react/    Vite + React 動作デモ（汎用基盤のゲーム応用例）
-tools/                  自前 LLVM パスプラグイン + Docker（インタプリタ IR 難読化）
+tools/                  自前 LLVM パスプラグイン + Docker（VM 自体の難読化。任意）
 docs/                   ドキュメント
 ```
 
 ## 命令セット概要
 
-16bit ワード単位のスタックマシン。全オペコード・エンコード・レイアウトは [bytecode.md](bytecode.md)
-が規範。要点:
+32bit 整数のスタックマシン。命令は 1 バイトのオペコードと、必要ならそれに続くオペランドからなる。
+全オペコード・エンコード・レイアウトは [bytecode.md](bytecode.md) が規範。要点:
 
 - 値は i32 のみ。入出力は globals（状態スロット）経由、スタックは VM 内部に閉じる。
 - 物理オペコードは `layout_seed` でビルドごとに多態化され、論理スロットとは別物。

@@ -39,18 +39,18 @@ and a meaningless array of numbers in linear memory.
 ## 🔬 The measurement trilogy — obfuscation measured & proven, not asserted
 
 Every obfuscator makes code harder to read. But **how do you know it didn't
-quietly break your logic? And how do you know it's actually hard to strip?**
-ts2vault is the only tool that **measures and proves both**, and fails CI if
-either degrades.
+quietly break your logic? And how much obfuscation is really in the build you
+ship?** ts2vault answers both with a check you can run yourself, and fails CI if
+either answer gets worse.
 
 Most obfuscation tools only **argue "strong" in prose**. ts2vault doesn't: it
 **measures, proves, and CI-regresses its own obfuscation using its own
 verification stack (a Z3 SMT solver + a differential fuzzer).** This is the
-project's core value, and nothing else in the JS-obfuscation space does it.
+project's core value, and we know of no other JS obfuscation tool that does it.
 
 | | Question | How it answers |
 | --- | --- | --- |
-| **① De-obfuscation cost** | How hard is it to strip? | Lifts the obfuscated arithmetic to a symbolic term and regresses its **node count** per build — **4.3×–8×** a bare op by default; CI fails if it degrades |
+| **① De-obfuscation cost** | How much is there to strip? | Builds nine real programs with the default options and counts VM instructions: handler fusion (FUSE) and dummy ops make a module **1.2× on average** as long as without them. CI fails if that drops. It is an amount of code, not a measure of difficulty |
 | **② Protection report** | What was applied? | Per-module tally of the obfuscation that fired (MBA substitutions, FUSE fusions, const splits, plaintext immediates = 0). A **byte-identical side channel** |
 | **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
 
@@ -114,9 +114,10 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
 
 ## What you get
 
-- **Logic secrecy** — formulas, thresholds, branches, and answer keys appear as
-  plaintext neither in the bundle nor in decrypted linear memory (constants are
-  masked; instructions are decrypted only right before execution).
+- **Logic secrecy** — formulas, thresholds, branches, and answer keys never ship in
+  plaintext, and the instructions in linear memory are masked between ticks. While a
+  tick runs they are not: someone who stops the VM in the middle of one sees them all
+  ([what is and is not hidden](docs/security.en.md#4-tamper-detection)).
 - **Tamper detection** — a self-verifying digest is embedded in the module and
   checked at load and during execution, rejecting patch attacks that decrypt and
   rewrite instructions.
@@ -126,9 +127,9 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
   outside the subset becomes a compile error with line/column and a caret, and
   editor completion works.
 - **Obfuscation measured & proven** — strength is not argued in prose: the project
-  quantifies and CI-regresses de-obfuscation cost with its own Z3 + fuzzer (①),
-  surfaces what was applied (②), and proves the obfuscation did not break the logic
-  (③). See the **🔬 measurement trilogy** above.
+  counts what the obfuscation adds to a default build and guards it in CI (①),
+  surfaces what was applied (②), and checks that it did not break the logic, by proof
+  for the arithmetic layers and by testing for the whole module (③). See the **🔬 measurement trilogy** above.
 - **Works out of the box** — `@ts2vault/vite` even wires up serving the VM wasm,
   no Rust build required. The packages are not on npm yet (`private: true`), so
   you install via a tarball or an npm workspace ([quickstart.en.md](docs/quickstart.en.md)
@@ -147,7 +148,7 @@ npm run demo         # the working demo (opens in a browser)
 npm run playground   # write .ts2 in the browser, compile and run it live
 
 # 🔬 the measurement trilogy, right now (= feel the project's core value)
-npm run deobf-cost         # ① measure how hard the obfuscation is to strip (symbolic node count)
+npm run deobf-cost         # ① count what the obfuscation adds to a default build
 npm run protection-report  # ② tally what this one compile obfuscated (no wasm/Z3 needed)
 npm run certify            # ③ prove obfuscation didn't break the logic — equivalence certificate (needs build:vm)
 ```
@@ -215,7 +216,7 @@ examples/demo-vue/      Vite + Vue working demo (the same game via the official 
 examples/demo-svelte/   Vite + Svelte working demo (the same game via the official Svelte binding)
 examples/playground/    in-browser playground: write .ts2, compile and run it live
 examples/recipes/       non-game practical recipes (license/grading/rate-limit/fixed-point) + verify scripts
-tools/                  in-house LLVM pass plugin + Docker (interpreter IR obfuscation)
+tools/                  in-house LLVM pass plugin + Docker (opt-in obfuscation of the VM itself)
 docs/                   documentation
 ```
 
