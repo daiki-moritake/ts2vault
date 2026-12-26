@@ -133,17 +133,20 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
 - **Consumes no runtime slot.** Reads are expanded at compile time:
   - A **constant index** (`KEY[3]`) folds directly to that element's value. Out of range is a
     build error.
-  - A **dynamic index** (`KEY[i]`) lowers to a bounds-checked selection `Σ (i==k)*KEY[k]`. Out of
-    range traps `bad-global` at runtime (recoverable).
+  - A **dynamic index** (`KEY[i]`) lowers to a bounds check, a binary search for the run of at most 8
+    elements that holds `i`, and the sum `Σ (i==k)*KEY[k]` over that run. Out of range traps
+    `bad-global` at runtime (recoverable).
 - So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
   subject to obfuscation.
-- **A read with a runtime index costs steps in proportion to the length**, every time: about 25
-  instructions per element in a loop and about 80 outside one, where the code is
+- **A read with a runtime index costs a few hundred instructions, however long the table is**: in a
+  loop, 200 to 300 on average, and outside loops about 700, where the code is
   [obfuscated more densely](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs).
-  Beyond a few hundred elements the 80 falls, to about 25 at 1,000. A loop that reads `KEY[i]` for each
-  `i` costs the square of the length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
-- `for (const v of KEY) { ... }` visits the elements in order, without that cost: about 500 instructions
-  per element plus the body, so about 1,000 elements with a short body fit in one tick.
+  A table of only a few elements costs less, and so does a read outside loops from one of more than a
+  few hundred.
+- `for (const v of KEY) { ... }` visits the elements in order. A loop over the index that reads `KEY[i]`
+  costs about the same. With one assignment in the body, that is about 500 instructions per element on
+  average and about 800 in the slowest builds, so about 1,000 elements fit in one tick, and fewer with
+  a longer body.
 - It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
   fixed-length state slot (`let a: i32[N]`, below). Nested arrays (`[[1,2],[3,4]]`) aren't allowed.
 
@@ -380,14 +383,15 @@ switch (state) {
 
 ## Expressions
 
-- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`).
+- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`). Results wrap around at
+  32 bits, so `*` is TypeScript's `Math.imul`, not its `*` ([below](#unsigned-numbers)).
 - **Exponentiation `**` (constant expression only)**: only when **both operands are constant**,
   like `2 ** 10`, it folds at compile time into 32-bit wrapping integer power (no VM instruction
   added). **Runtime `**` is unsupported** (`x ** 2` is a compile error → use repeated multiplication
   or a loop). Negative exponents are not allowed.
 - **Bitwise ops**: `& | ^ << >> >>>`. `>>` is arithmetic shift (sign-preserving), `>>>` is logical
   shift (zero fill). The shift amount is masked with `& 31` (same as JS). For bit packing, flags,
-  fixed-point `>>8`, and so on.
+  fixed-point `>>8`, and so on. `x >>> 0` is a build error ([below](#unsigned-numbers)).
 - Unary: `-x`, `+x` (identity), `!x` (logical not → 0/1), **`~x` (bitwise not)** (in 32-bit,
   `~x === -x - 1`; desugars to `SUB(NEG(x), 1)` with no VM instruction added).
 - Comparisons: `== === != !== < <= > >=` (→ 0/1).
@@ -458,6 +462,55 @@ switch (state) {
   **char literals `'A'`**, **enum members `E.M`**, parentheses, and const/state/local identifiers.
 - `++`/`--` are **not allowed in expressions** (statement only; `y = x++;` is an error).
 
+### Unsigned numbers
+
+TypeScript code writes `x >>> 0` to read a number as unsigned. An `i32` is always signed, so it would
+change nothing here: with `x = -5`, `(x >>> 0) % 7` is 6 in TypeScript and would be -5. That is why
+`x >>> 0` and `x >>>= 0` are build errors, and so is `>>>` by any other multiple of 32 written as a
+literal, a top-level `const`, an enum member, an element of a const array or an expression of these. The
+compiler does not look into variables: `x >>> n` with `n = 0` compiles and keeps the sign, even where
+`n` is a `const` declared inside a function. What to write instead depends on what the number is for:
+
+- **Only its bits matter**, as in most hash functions: leave `>>> 0` out. `^ & | ~ << >> >>>`, `+ -`
+  and `Math.imul` (written `*` here) give the same 32 bits either way. So does `==`, provided that in
+  TypeScript both sides are unsigned or both are signed.
+
+  **A plain `*` in TypeScript is different**: it rounds a product beyond 2^53 and loses the low bits,
+  which `*` here keeps. `h * 31` gives the same bits, but `(h * 16777619) >>> 0` and
+  `(s * 1103515245 + 12345) >>> 0` do not. If the two must agree, use `Math.imul` in TypeScript.
+- **It must not be negative**, as with a random number or an index: clear the sign bit.
+  `(x & 0x7fffffff) % n` is always from 0 to `n - 1`. For a negative `x` it can differ from what
+  `(x >>> 0) % n` gives in TypeScript.
+- **It must be the number TypeScript gives**, for example because a server computes it as well:
+
+| In TypeScript | In `.ts2` | Note |
+| --- | --- | --- |
+| `(h ^ x) >>> 0` | `h ^ x` | the same 32 bits, which may read as a negative number |
+| `(x >>> 0) % n` | `((x >>> 1) % n * 2 + (x & 1)) % n` | `n` from 1 to 1,073,741,824 |
+| `(a >>> 0) < (b >>> 0)` | `(a ^ 0x80000000) < (b ^ 0x80000000)` | `<=`, `>` and `>=` work the same way |
+| `Math.floor((x >>> 0) / 4294967296 * n)` | `((x >>> 16) * n + ((x & 0xffff) * n >>> 16)) >>> 16` | `n` from 0 to 65,536 |
+
+### Random numbers
+
+The VM has no random numbers of its own. The logic draws them from a seed that the host sets, for
+example with `crypto.getRandomValues(new Int32Array(1))[0]`. This is the generator known as mulberry32,
+and `random(6) + 1` rolls a die:
+
+```ts
+let seed: i32;                   // the host sets it once, to any number
+
+function random(n: i32): i32 {   // 0 to n - 1, for n >= 1
+  seed += 0x6d2b79f5;
+  let t: i32 = (seed ^ (seed >>> 15)) * (seed | 1);
+  t ^= t + (t ^ (t >>> 7)) * (t | 61);
+  return ((t ^ (t >>> 14)) & 0x7fffffff) % n;
+}
+```
+
+The same seed gives the same numbers, which helps with tests and replays. It also means that anyone who
+reads `seed` can predict them, and it is state, which the app can read. If a prediction would be worth
+something, draw the numbers on a server.
+
 ## Optional output channel (drawing built-ins)
 
 `clear` / `rect` / `number` are **one example of an optional structured output channel**, not the
@@ -499,7 +552,8 @@ destructuring, spread, optional chaining `?.` (also on an index or a call), type
 (`f<i32>(x)`, `i32<number>`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
 
 **Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
-`**`** (constant expression only; `x ** 2` is not allowed), `??` (nullish), the comma expression as
+`**`** (constant expression only; `x ** 2` is not allowed), `x >>> 0` (see
+[Unsigned numbers](#unsigned-numbers)), `??` (nullish), the comma expression as
 a value (`x = (a, b)`; it is allowed in statement position and in `for` init/update), implicit
 fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
 re-declaration in the same block, an initializer on state (top-level `let`), a function other than

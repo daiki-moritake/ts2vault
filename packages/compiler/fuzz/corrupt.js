@@ -67,6 +67,7 @@ const EXPRESSIONS = [
   "((@), 1)",
   "(KH = 1)",
   "(arr[0]++)",
+  "((@) >>> 0)",
   "typeof (@)",
   "void 0",
   // syntax that would mean nothing if it were ignored
@@ -101,6 +102,7 @@ const STATEMENTS = [
   "rect(1, 2);",
   "arr[0] ??= 1;",
   "arr[0] **= 2;",
+  "arr[0] >>>= 32;",
   "KH + 1;",
   "var zz: i32 = 1;",
   "let zz: i32;",
