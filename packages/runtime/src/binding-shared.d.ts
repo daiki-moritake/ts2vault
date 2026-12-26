@@ -1,7 +1,8 @@
-// Type declarations for @ts2vault/runtime/binding-shared (internal, shared by
-// the Vue and Svelte bindings). Hand-written to match src/binding-shared.js.
+// Type declarations for src/binding-shared.js (internal, shared by the React,
+// Vue and Svelte bindings; VaultController is re-exported from the main entry).
+// Hand-written; keep in sync.
 
-import type { TrapClassification, SrcMapEntry, VaultModule } from "./index.js";
+import type { TrapClassification, SrcMapEntry, VaultModule, VmSource } from "./index.js";
 
 /**
  * A trap classification enriched with M36 source diagnostics and an M37
@@ -22,8 +23,9 @@ export interface TrapEvent extends TrapClassification {
 
 /**
  * The single `logic` object the @ts2vault/vite plugin emits for a `?vault`
- * import: encrypted bytecode, the build seed/nonce, the slot name map, and a
- * fetch of the VM wasm.
+ * import: encrypted bytecode, the build seed/nonce, the slot name map, and where
+ * to get the VM wasm. An artifact read with `deserializeArtifact` has the same
+ * shape.
  */
 export interface VaultLogic {
   module: Uint8Array;
@@ -31,9 +33,31 @@ export interface VaultLogic {
   nonce?: number;
   globals: string[];
   globalIndex: Map<string, number>;
+  /**
+   * M36 pc→source table for runtime trap reporting (line+col only; JS side,
+   * never in wasm). When present, a trap's `onTrap` info carries the faulting
+   * `.ts2` position.
+   */
   srcMap?: ReadonlyArray<SrcMapEntry>;
-  wasm: BufferSource | Response | Promise<Response>;
+  /**
+   * The VM wasm, in any form {@link loadVm} accepts. The plugin emits a function
+   * returning its URL, so nothing is fetched until a component mounts and the
+   * import is safe on a server.
+   */
+  wasm: VmSource;
 }
+
+/**
+ * A logic object without a name map. State is then read as a plain slot array,
+ * and slots can be addressed by index only.
+ */
+export type UnnamedVaultLogic = Omit<VaultLogic, "globals" | "globalIndex"> & {
+  globals?: string[];
+  globalIndex?: null;
+};
+
+/** The current state: values by declared name, or by slot without a name map. */
+export type VaultState = Record<string, number> | number[];
 
 /** Cumulative observability counters. */
 export interface VaultStats {
@@ -47,14 +71,25 @@ export interface VaultStats {
 export interface VaultOptions {
   initial?: Record<string, number>;
   nonce?: number;
+  /** Called once when a tick traps, with the structured classification. */
   onTrap?: (info: TrapEvent) => void;
+  /**
+   * Called if the module fails to load, or if a tick throws a JS error (not a
+   * VM trap).
+   */
   onError?: (err: Error) => void;
 }
 
 /** Per-call extras shared by the canvas bindings. */
 export interface VaultCanvasOptions extends VaultOptions {
+  /**
+   * Logical width in pixels. Default: the `width` in the canvas's markup,
+   * followed when it changes.
+   */
   width?: number;
+  /** Logical height in pixels. Default: the `height` in the canvas's markup. */
   height?: number;
+  /** Run the requestAnimationFrame loop (default `true`); `false` pauses it. */
   loop?: boolean;
   backend?: "auto" | "webgpu" | "webgl" | "2d";
   onBackendFallback?: (info: { from: string; to: string; error: Error }) => void;
@@ -64,7 +99,7 @@ export function normalize(logicOrOpts: object, extra?: object): Record<string, u
 export function readState(
   m: VaultModule,
   globalIndex?: Map<string, number>
-): Record<string, number> | number[];
+): VaultState;
 export function enrichTrap(info: TrapClassification, m: VaultModule): TrapEvent;
 
 /** Callbacks a {@link VaultController} forwards. */
@@ -76,8 +111,9 @@ export interface VaultControllerCallbacks {
 
 /**
  * A reactivity-free controller around one VaultModule, shared by the framework
- * bindings. Holds the loaded wasm + current module and exposes
- * tick/set/recover; each binding surfaces changes in its own reactive layer.
+ * bindings and usable directly where there is no binding. Holds the loaded wasm +
+ * current module and exposes tick/set/recover; each binding surfaces changes in
+ * its own reactive layer. Give each controller its own `vm` (see {@link loadVm}).
  */
 export class VaultController {
   constructor(
@@ -89,7 +125,7 @@ export class VaultController {
   readonly globalIndex?: Map<string, number>;
   stats: VaultStats;
   trap: string | null;
-  snapshot(): Record<string, number> | number[];
+  snapshot(): Record<string, number>;
   set(name: string, v: number): this;
   get(name: string): number | undefined;
   drawCommands(): ArrayLike<number>;

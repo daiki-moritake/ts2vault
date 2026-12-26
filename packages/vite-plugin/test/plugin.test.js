@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts2vault, { formatReport } from "../src/index.js";
+import { keyedWasm } from "../test-support/vm.js";
 
 // A tiny but representative logic module (has state, a branch, arithmetic).
 const SRC = `
@@ -63,7 +64,8 @@ test("load() compiles a ?vault import to encrypted bytes + wasm handle", async (
     assert.match(out, /export const module = _bin;/);
     assert.match(out, /export const seed = \d+;/);
     assert.match(out, /export const globalIndex = new Map/);
-    assert.match(out, /export const wasm = fetch\(/);
+    // A function, so that importing the module fetches nothing.
+    assert.match(out, /export const wasm = \(\) => import\.meta\.ROLLUP_FILE_URL_REF;/);
     // M36: the pc→source table is emitted as a plain JS array export and is in
     // the default export, so the runtime hooks can thread it to create().
     assert.match(out, /export const srcMap = \[/);
@@ -162,7 +164,7 @@ export function tick(): void {
   });
 });
 
-test("M39: a production build fails closed when keyB is left at the public default", async () => {
+test("M39: a production build fails closed when keyB is left at the public default", async (t) => {
   await withTmp(async (dir) => {
     const srcPath = join(dir, "game.ts2");
     await writeFile(srcPath, SRC);
@@ -193,8 +195,13 @@ test("M39: a production build fails closed when keyB is left at the public defau
     // (b) allowDefaultKeyB: true opts out — buildStart resolves, no throw.
     await build({ allowDefaultKeyB: true }).run();
 
-    // (c) an explicit keyB satisfies the check without the opt-out.
-    await build({ keyB: 0x1234abcd }).run();
+    // (c) an explicit keyB satisfies the check without the opt-out, provided the
+    // VM was built with it as well.
+    const keyed = await keyedWasm(t, 0x1234abcd);
+    if (!keyed) return;
+    const keyedPath = join(dir, "keyed.wasm");
+    await writeFile(keyedPath, keyed);
+    await build({ keyB: 0x1234abcd, wasmPath: keyedPath }).run();
   });
 });
 
