@@ -32,35 +32,15 @@ jobs:
   pack:
     name: build VM + pack tarballs
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable) + wasm32 target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/ts2vault-vm/target
-          key: cargo-release-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install workspaces
-        run: npm ci || npm install
-
-      # The vite plugin ships this wasm (its `prepack` copies it from the crate
-      # build into packages/vite-plugin/wasm/). Build it before packing.
-      - name: Build VM to wasm32
-        run: npm run build:vm
+      # This also builds the VM wasm. The vite plugin ships it: its `prepack` copies
+      # it from the crate build into packages/vite-plugin/wasm/.
+      - uses: ./.github/actions/setup
 
       # Sanity: the artifact we're about to ship must match what the suite tests.
       - name: Quick verification (Rust + JS suites)
@@ -97,7 +77,7 @@ jobs:
           fi
 
       - name: Upload tarballs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ts2vault-tarballs
           path: dist-tarballs/*.tgz

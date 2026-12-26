@@ -34,6 +34,16 @@
 import { FUSE_POOL } from "../src/mba.js";
 
 /**
+ * Thrown when a stream contains something with no pure-bitvector model here (DIV/MOD, a
+ * comparison, an input-dependent FUSE key). A caller may count that as "outside the domain".
+ * Every other exception (a malformed stream, a Z3 internal error) is a failure, and has to
+ * stay distinguishable from this one so that it is never counted as a harmless skip.
+ */
+export class NotModelableError extends Error {
+  name = "NotModelableError";
+}
+
+/**
  * Lift a decoded op `stream` (+ unmasked `pool`) into a Z3 BitVec(32) term over
  * the given symbolic input variables, counting the expression-tree size.
  *
@@ -46,9 +56,10 @@ import { FUSE_POOL } from "../src/mba.js";
  *   final top of stack); `nodes` is the built expression-tree node count.
  *
  * `Z3.simplify` is async in z3-solver, so the FUSE key fold is awaited and this
- * function returns a Promise. Throws on an op it cannot model symbolically (e.g.
- * DIV/MOD — not a pure bitvector identity, same boundary as symEvalOps) or on a
- * stack underflow, so a caller can classify rather than get a silent wrong value.
+ * function returns a Promise. Throws NotModelableError on an op it cannot model
+ * symbolically (e.g. DIV/MOD — not a pure bitvector identity, same boundary as
+ * symEvalOps) and a plain Error on a stack underflow, so a caller can classify
+ * rather than get a silent wrong value.
  */
 export async function liftSymbolic(stream, pool, vars, Z3) {
   const bv31 = Z3.BitVec.val(31, 32);
@@ -153,7 +164,7 @@ export async function liftSymbolic(stream, pool, vars, Z3) {
         const a = st.pop();
         const folded = await Z3.simplify(k);
         if (!Z3.isBitVecVal(folded)) {
-          throw new Error("liftSymbolic: FUSE key did not fold to a constant");
+          throw new NotModelableError("liftSymbolic: FUSE key did not fold to a constant");
         }
         const idx = Number(folded.value() & 7n);
         nodes += 1;
@@ -168,7 +179,7 @@ export async function liftSymbolic(stream, pool, vars, Z3) {
       default:
         // DIV/MOD and anything else: not a pure bitvector identity here (same
         // boundary as mba.js symEvalOps). Kernels for this metric avoid them.
-        throw new Error(`liftSymbolic: op '${name}' is not symbolically modelable`);
+        throw new NotModelableError(`liftSymbolic: op '${name}' is not symbolically modelable`);
     }
   }
   return { term: st.length ? st[st.length - 1] : null, nodes };

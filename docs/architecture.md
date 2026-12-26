@@ -117,8 +117,9 @@ pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fp
 gitignore＝ビルド成果物）、プラグインは既定 `wasm:"plain"` でこの同梱 wasm を **`import.meta.url`
 相対**で解決する。これによりアプリの cwd や crate チェックアウトに依存せず、
 `@ts2vault/vite` を入れるだけ（npm 公開後は `npm install @ts2vault/vite`、現状は
-tarball／workspace）で VM が箱出しで動く。モノレポ内で同梱コピーがまだ無いときだけ
-crate パスへフォールバックする。`obfuscated` は配布物ではない crate/Docker 成果物なので crate
+tarball／workspace）で VM が箱出しで動く。モノレポ内では、同梱コピーがまだ無いか、
+ビルドの `keyB` で暗号化したモジュールを開けないときに crate のビルド結果を使う
+（[security.md](security.md) §5）。`obfuscated` は配布物ではない crate/Docker 成果物なので crate
 パス（または明示 `wasmPath`）を使う。
 
 ## 型定義

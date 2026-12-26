@@ -8,25 +8,44 @@ and CI agree, plus the prerequisites, environment variables, and pitfalls.
 
 ---
 
-## 1. Two CI workflows
+## 1. The CI workflows
+
+Every job runs on a **GitHub-hosted runner** (free for public repositories).
 
 | Workflow | Runner | Trigger | Runs |
 | --- | --- | --- | --- |
-| **`ci.yml`** (primary) | **self-hosted** (Apple Silicon Mac) | push / PRs from a branch **in this repo** | gate → lint / test / **fuzz (2000 seeds)** / **browser e2e** |
-| **`ci-public.yml`** (public / forks) | **GitHub-hosted ubuntu** | push / **all PRs (incl. forks)** | test / lint / **fuzz smoke (200 seeds)** |
+| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e |
+| **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes and runs the runtime suite on it |
+| **`pages.yml`** | ubuntu | push to main, on demand | publishes the playground |
+| **`release-artifacts.yml`** | ubuntu | `v*` tags, on demand | packs the npm tarballs; does not publish |
 
-- **Why two?** `ci.yml` runs on our own machine, so for safety it runs **nothing
-  on a fork PR** (a fork must never execute code on our host). That would leave
-  outside contributors with no feedback, so `ci-public.yml` runs the
-  deterministic suite on GitHub-hosted runners (free for public repos) to give
-  forks a green/red signal.
-- `ci-public.yml` reads **no secrets**: `permissions: contents: read` only, and
-  `pull_request` (not `pull_request_target`), so fork code runs unprivileged.
-- The heavy **2000-seed fuzz** and **browser e2e** stay on the self-hosted side
-  (`ci.yml`). Public CI is a fast gate anyone can reproduce with `npm test`, not
-  a replacement for the primary CI.
-- The heavy LLVM-pass validation (`obfuscated.yml`) runs **weekly + on demand
-  only**, never on PRs.
+- **`ci.yml` runs the same four jobs for a push and for a fork PR.** There is no
+  reduced version for forks.
+- `ci.yml` reads **no secrets**. Its only permission is `contents: read`, and the
+  trigger is `pull_request` (not `pull_request_target`, which runs with the base
+  repository's privileges).
+- A new push to a PR cancels that PR's older run. Runs for pushes to main and
+  develop are never cancelled, so every push there keeps its own result.
+- **GitHub does not currently enforce a green CI before merging** (main has no
+  branch protection). Check that all four jobs passed before you merge.
+- Every action is pinned to a commit SHA. When updating one, change the SHA and the
+  version comment next to it together.
+
+### For the maintainer: do not register a self-hosted runner
+
+Moving the jobs to hosted runners does not protect your own machine by itself. On
+`pull_request`, GitHub runs the workflow files **from the PR**, so a fork PR can add
+a workflow with `runs-on: [self-hosted, ...]`. **As long as a self-hosted runner is
+registered** on this public repository, such a job can reach it. Nothing written in
+`ci.yml` prevents that.
+
+- If one is registered, remove it (Settings → Actions → Runners), and do not
+  register one again while the repository is public. To check:
+  `gh api repos/daiki-moritake/ts2vault/actions/runners --jq .total_count` prints `0`.
+- Until it is removed, set the fork PR approval setting (Settings → Actions →
+  General) to **"Require approval for all external contributors"**, and read the PR's
+  changes to `.github/**` before approving. Under the default setting, PRs from anyone
+  who has had one merged before run without approval.
 
 ---
 
@@ -38,13 +57,18 @@ What CI sees is reproducible locally / in a container with the same commands.
 # Prereqs: Node.js >= 20, Rust (stable) + the wasm32-unknown-unknown target
 #          (with rustup, the target/clippy/rustfmt install automatically)
 
-npm install          # set up the workspaces (once, at the root)
+npm ci               # set up the workspaces exactly as locked (once, at the root)
 npm run build:vm     # build the VM to wasm32 (required before the JS suites)
 npm test             # build:vm -> Rust tests -> JS suites (compiler/plugin/runtime)
 npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D warnings
 ```
 
-`npm test` runs `build:vm` first. To run pieces individually, see §4.
+`npm test` runs `build:vm` first. To run pieces individually, see §4. The fuzzer and
+the browser e2e are not part of `npm test` (§4).
+
+CI uses `npm ci` only, which fails when `package.json` and `package-lock.json`
+disagree. After changing a dependency, update the lockfile with `npm install` and
+commit both.
 
 ---
 
@@ -54,9 +78,10 @@ npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D w
 
 - **Node.js >= 20** (the workspaces use ESM + the built-in test runner `node --test`).
 - **Rust (stable)** with the **`wasm32-unknown-unknown`** target (+ `clippy` / `rustfmt`).
-  With `rustup` the target/components install automatically (same as
-  `dtolnay/rust-toolchain@stable`).
-- For browser e2e, **Playwright's Chromium** (`npx playwright install chromium`).
+  With `rustup` the target/components install automatically, as listed in
+  `rust-toolchain.toml`.
+- For browser e2e, **Playwright's Chromium** (`npx playwright install chromium`). On
+  Linux, add `--with-deps` to install the system libraries it needs (uses sudo).
 
 ### The built VM wasm artifact
 
@@ -104,8 +129,8 @@ npm run format            # auto-format JS/MJS with prettier --write
 
 # Differential fuzzing (the CI fuzz job)
 node packages/compiler/fuzz/run.mjs                 # default 400 seeds
-FUZZ_COUNT=200 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
-  node packages/compiler/fuzz/run.mjs               # same as the public-CI smoke
+FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
+  node packages/compiler/fuzz/run.mjs               # same size as CI (for its start seed see §5)
 #   on a mismatch it prints a reproducing seed -> node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # Browser e2e (the CI browser job; needs Playwright)
@@ -117,11 +142,6 @@ npm run deobf-cost        # de-obfuscation cost metric (expression node-count re
 npm run protection-report # protection report (tally of applied obfuscation)
 ```
 
-> **Rust test note:** `npm run test:vm` runs on the **host target** via
-> `--manifest-path`. Running `cargo test` directly inside `crates/ts2vault-vm/`
-> reports "0 tests" because `.cargo/config.toml` defaults the target to wasm32.
-> Always use `npm run test:vm`.
-
 ---
 
 ## 5. Tuning the fuzzer (environment variables)
@@ -132,33 +152,32 @@ args win):
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FUZZ_COUNT` | 400 | how many seeds to run (CLI arg 1 wins) |
-| `FUZZ_START` | 1 | first seed (CLI arg 2 wins). The primary CI rotates the window by run number |
+| `FUZZ_START` | 1 | first seed (CLI arg 2 wins). CI uses `N*2000+1` for run number N, so no two runs share a seed |
 | `FUZZ_TICKS` | 150 | compared ticks per program |
 | `FUZZ_MIN_OK` | (unset) | generator-shrink guard. **A ratio when < 1** (e.g. `0.4` = 40% of compared ticks), an absolute count when >= 1. Below it, exit 3 |
 
 On a mismatch it prints the exact reproducing seed:
-`node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one.
+`node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. Re-running a CI
+run keeps its run number, so it covers the same seeds again.
 
 ---
 
 ## 6. Contributing from a fork
 
-- **`ci.yml` (self-hosted) does not run on fork PRs** (skipped for safety). This
-  is expected, not a failure.
-- Instead, **`ci-public.yml` (GitHub-hosted) does run on fork PRs** and attaches
-  test / lint / fuzz-smoke results — get that green first.
-- Also run `npm test` and `npm run lint` locally and paste the results in the PR;
-  that smooths review until a maintainer re-runs the primary CI from a branch in
-  this repo.
+- **All four `ci.yml` jobs run on a fork PR**, exactly as they do for a push.
+- On a first contribution, CI may not start until a maintainer approves the run (a
+  GitHub setting). A waiting run is not a failure.
+- Running `npm test` and `npm run lint` locally first saves a round trip.
 
 ---
 
 ## 7. Common pitfalls
 
 - **`npm run certify` fails with ENOENT** → VM wasm not built. Run `npm run build:vm` first.
-- **`cargo test` reports "0 tests"** → the wasm32 default target. Use `npm run test:vm`.
-- **Browser e2e fails with "no browser"** → `npx playwright install chromium`. On
-  macOS self-hosted, don't use `--with-deps` (apt-based, Linux-only).
+- **`npm ci` fails with "Missing: ... from lock file"** → the lockfile is out of date.
+  Run `npm install` and commit the result.
+- **Browser e2e fails with "no browser"** → `npx playwright install chromium`. If it
+  reports missing shared libraries (Linux), add `--with-deps`.
 - **Tests break with a custom `TS2VAULT_KEY_B`** → leave it unset in CI/tests (§3).
 - **Lint fails** → auto-fix with `npm run format` (JS) / `cargo fmt` (Rust), then
   re-run `npm run lint`.

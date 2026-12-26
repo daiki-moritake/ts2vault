@@ -139,19 +139,41 @@ pub const VERSION: u16 = 9;
 /// recompute this digest and re-encrypt, i.e. understand the integrity layer.
 ///
 /// FNV-1a-style mix: fold the seed in, then each byte, then a final avalanche.
-pub fn digest(seed: u32, bytes: &[u8]) -> u32 {
-    let mut h: u32 = 0x811c9dc5 ^ seed;
-    for &b in bytes {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x01000193);
+///
+/// Fed in pieces, because the bytes it covers never sit next to each other:
+/// joining them first would put one more copy of the plaintext code on the heap.
+pub struct Digest(u32);
+
+impl Digest {
+    pub fn new(seed: u32) -> Digest {
+        Digest(0x811c9dc5 ^ seed)
     }
-    // Avalanche (xorshift-multiply) so small input changes spread.
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2c1b3c6d);
-    h ^= h >> 12;
-    h = h.wrapping_mul(0x297a2d39);
-    h ^= h >> 15;
-    h
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u32;
+            self.0 = self.0.wrapping_mul(0x01000193);
+        }
+    }
+
+    pub fn finish(self) -> u32 {
+        // Avalanche (xorshift-multiply) so small input changes spread.
+        let mut h = self.0;
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2c1b3c6d);
+        h ^= h >> 12;
+        h = h.wrapping_mul(0x297a2d39);
+        h ^= h >> 15;
+        h
+    }
+}
+
+/// The digest of one contiguous buffer.
+#[cfg(test)]
+pub fn digest(seed: u32, bytes: &[u8]) -> u32 {
+    let mut d = Digest::new(seed);
+    d.update(bytes);
+    d.finish()
 }
 
 /// A per-build mapping between physical bytes and logical opcodes.

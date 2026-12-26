@@ -69,8 +69,9 @@ Requirements: implementable with i32-only ops (a `Math.imul`-equivalent low-32-b
 multiply, logical shifts, XOR), deterministic, good avalanche, and **the VM and
 compiler produce bit-for-bit identical values.**
 
-- **Body = FNV-1a (32-bit)**: the one natural structure that consumes a byte stream.
-  `h = imul(h ^ byte, 0x01000193)`.
+- **Body = FNV-1a (32-bit)**: the one natural structure that consumes a stream of values.
+  `h = imul(h ^ unit, 0x01000193)`. The units are the string's UTF-16 code units, not bytes (§4), and
+  each is mixed whole. Below 256 this is byte-wise FNV-1a, so the published test values apply.
 - **Finalizer = Hash Prospector's triple32 (mandatory)**: FNV-1a alone has
   catastrophic low-bit avalanche (the lowest bit is just an XOR of input low bits),
   so **always** apply a strong bit mixer. triple32 is multiply-3 + shift + XOR only,
@@ -78,10 +79,10 @@ compiler produce bit-for-bit identical values.**
   finalizer).
 
 ```
-# Body FNV-1a (bytes are i32 in 0..255)
+# Body FNV-1a (units are UTF-16 code units; each is a whole i32, never masked)
 h = 0x811c9dc5
-for b in bytes:
-    h = h ^ (b & 0xff)
+for u in units:
+    h = h ^ u
     h = imul(h, 0x01000193)   # low-32-bit multiply (= Math.imul = VM's wrapping_mul)
 # Finalizer triple32
 h = h ^ (h >>> 17); h = imul(h, 0xed5ad4bb)
@@ -127,9 +128,11 @@ MUL/XOR/SHR instruction sequences. Benefits:
 `.ts2` rejects multi-char string literals, but special-case the `hash()` argument
 position:
 
-- **`hash("admin")`** — a string-literal constant. The compiler byte-encodes it
-  (UTF-8, or `& 0xff` for ASCII-only) and **fully folds** §3's hash at compile time
-  to `{kind:"num", v: 0xb0943ae2}`. The original string never reaches the bytecode.
+- **`hash("admin")`** — a string-literal constant. The compiler takes its UTF-16 code
+  units and **fully folds** §3's hash at compile time to `{kind:"num", v: 0xb0943ae2}`.
+  The original string never reaches the bytecode. Code units, not UTF-8, because that is
+  what `charCodeAt()` gives the host for `hash(buf, len)`: with any other encoding the
+  two forms disagree on non-ASCII text.
 - **`hash(buf, len)`** — a runtime hash of `buf: i32[N]` (char codes). N is known at
   compile time, so **unroll the loop** into a MUL/XOR/SHR sequence. If `len` bounds
   the valid length, guard each step with `i < len` (or divide evenly by fixed N).
@@ -160,7 +163,7 @@ like ordinary TS.
    in the same "exact VM agreement" style as `i32.js` (`Math.imul`, `>>>`). Unit-test
    with the golden values.
 2. **Compile-time folding** `hash("literal")`: add the `hash` builtin in the
-   frontend, accept a string-literal argument → byte-encode → fold via `hashBytes` →
+   frontend, accept a string-literal argument → code units → fold via `hashBytes` →
    a num node.
 3. **Runtime expansion** `hash(buf, N)`: unroll a fixed-length buf and lower to a
    MUL/XOR/SHR IR sequence.

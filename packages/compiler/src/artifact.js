@@ -69,12 +69,18 @@ export function serializeArtifact(result, { wasmPath = "ts2vault_vm.wasm" } = {}
 /**
  * Reconstruct the runtime "logic object" from a parsed artifact: `module` back to
  * a Uint8Array and `globalIndex` back to a Map. The returned object is drop-in
- * for `VaultModule.create(vm, o.module, o.seed, o.globalIndex, o.nonce, o.srcMap)`
- * and for the 2nd argument of `VaultController` / the framework bindings.
+ * for `VaultModule.create(vm, o.module, o.seed, o.globalIndex, o.nonce, o.srcMap)`,
+ * for the 2nd argument of `VaultController`, and for the framework bindings
+ * (`useVault(deserializeArtifact(json))`).
  *
- * `wasm` is left as the artifact's relative path string — the caller fetches it
- * (e.g. `loadVm(fetch(new URL(logic.wasm, baseUrl)))`); deserialization does no
- * I/O so it works identically in Node and the browser.
+ * `wasm` is left as the artifact's relative path string. The runtime's `loadVm()`
+ * and the bindings fetch it relative to the PAGE, which is only right if the wasm
+ * is served next to it; otherwise replace it: `{ ...logic, wasm: "/ts2vault_vm.wasm" }`.
+ * Deserialization itself does no I/O, so it works identically in Node and the
+ * browser.
+ *
+ * In browser code import this from `@ts2vault/compiler/artifact`: the package's
+ * main entry also loads the compiler and TypeScript.
  */
 export function deserializeArtifact(json) {
   const o = typeof json === "string" ? JSON.parse(json) : json;

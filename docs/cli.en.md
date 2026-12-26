@@ -60,7 +60,8 @@ lives in the VM wasm, not the shippable bundle.
 ## Consuming it in any bundler
 
 ```js
-import { deserializeArtifact } from "@ts2vault/compiler";
+// The /artifact entry does not pull the compiler (and TypeScript) into the bundle.
+import { deserializeArtifact } from "@ts2vault/compiler/artifact";
 import { loadVm, VaultController } from "@ts2vault/runtime";
 
 // 1. Read the JSON however your bundler exposes assets (import, fetch, fs...).

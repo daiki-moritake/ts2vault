@@ -9,8 +9,9 @@
 //! Boundary protocol (see packages/runtime):
 //!   1. JS calls `c(len)` to reserve a `len`-byte input region, gets a pointer.
 //!   2. JS copies the encrypted `.b2v` bytes into memory at that pointer.
-//!   3. JS calls `d(ptr, len, seed)` to load+decrypt+parse. Returns state ptr,
-//!      or 0 on failure. The number of state slots is read via `e()`.
+//!   3. JS calls `d(ptr, len, seed, nonce)` to load+decrypt+parse. Returns state
+//!      ptr, or 0 on failure (why is in `l()`). The number of state slots is read
+//!      via `e()`.
 //!   4. JS reads/writes i32 state slots at the returned pointer.
 //!   5. JS calls `f()` to run one tick. Returns 0 on success, nonzero trap code.
 
@@ -93,28 +94,52 @@ const KEY_B: u32 = {
 /// keystream derived from `key_schedule3(seed, KEY_B, nonce)` (split key +
 /// per-session nonce: `seed` is `seedA` from JS, `KEY_B` is embedded here,
 /// `nonce` is a per-load value from JS), parse as a module, build the VM.
-/// Returns a pointer to the i32 state window on success, or 0 on failure.
+/// Returns a pointer to the i32 state window on success, or 0 on failure, with
+/// the reason in `l()`. A failed load leaves the module loaded before in place.
 /// `nonce == 0` reproduces the plain split-key behavior (default/dev path).
 #[no_mangle]
 pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32, nonce: u32) -> *mut i32 {
     unsafe {
-        if ptr.is_null() || len == 0 {
-            return core::ptr::null_mut();
-        }
-        let mut bytes = core::slice::from_raw_parts(ptr, len).to_vec();
-        let k = crypto::key_schedule3(seed, KEY_B, nonce);
-        crypto::xor_in_place(k, &mut bytes);
+        let parsed = if ptr.is_null() || len == 0 {
+            Err(Trap::Truncated)
+        } else {
+            let mut bytes = core::slice::from_raw_parts(ptr, len).to_vec();
+            let k = crypto::key_schedule3(seed, KEY_B, nonce);
+            crypto::xor_in_place(k, &mut bytes);
+            let parsed = Module::parse(&bytes);
+            // This is the whole decrypted module. Loaded or refused, it must not
+            // stay in the freed block.
+            crypto::wipe(&mut bytes);
+            parsed
+        };
 
-        match Module::parse(&bytes) {
+        match parsed {
             Ok(module) => {
+                LOAD_TRAP = 0;
                 let vm = Vm::new(module);
                 let vmref = &mut *core::ptr::addr_of_mut!(VM);
                 *vmref = Some(vm);
+                clear_draw_out();
                 state_ptr()
             }
-            Err(_) => core::ptr::null_mut(),
+            Err(t) => {
+                LOAD_TRAP = trap_code(&t);
+                core::ptr::null_mut()
+            }
         }
     }
+}
+
+/// Why the most recent `d()` failed, as a trap code; 0 if it did not.
+static mut LOAD_TRAP: i32 = 0;
+
+/// `l()` — the trap code of the most recent `d()`: 0 if the module loaded (or
+/// none was given yet), else why it was refused. The key cannot be checked on
+/// its own: decrypting with a wrong one gives noise, which is refused for its
+/// first bytes (bad magic) just as bytes that never were a module are.
+#[no_mangle]
+pub extern "C" fn l() -> i32 {
+    unsafe { LOAD_TRAP }
 }
 
 /// `e()` — number of i32 state slots in the loaded module (0 if none loaded).
@@ -141,7 +166,12 @@ pub extern "C" fn f() -> i32 {
                     sync_draw_out(vm);
                     0
                 }
-                Err(t) => trap_code(&t),
+                Err(t) => {
+                    // The buffer still holds the last good tick's commands, which
+                    // are not what this tick drew.
+                    clear_draw_out();
+                    trap_code(&t)
+                }
             },
             None => -1,
         }
@@ -163,6 +193,12 @@ unsafe fn sync_draw_out(vm: &Vm) {
     d.extend_from_slice(vm.draw_buffer());
 }
 
+/// Empty the JS-visible DRAW window: no tick of this module has drawn, or the
+/// last one trapped.
+unsafe fn clear_draw_out() {
+    (*core::ptr::addr_of_mut!(DRAW)).clear();
+}
+
 /// `h()` — pointer to the draw-command buffer (i32 entries) from the last tick.
 #[no_mangle]
 pub extern "C" fn h() -> *mut i32 {
@@ -172,7 +208,8 @@ pub extern "C" fn h() -> *mut i32 {
     }
 }
 
-/// `i()` — number of i32 entries in the draw-command buffer.
+/// `i()` — number of i32 entries in the draw-command buffer: what the last tick
+/// drew, so 0 after a load and after a trap.
 #[no_mangle]
 pub extern "C" fn i() -> usize {
     unsafe { (*core::ptr::addr_of!(DRAW)).len() }

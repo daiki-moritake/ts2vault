@@ -60,7 +60,8 @@ const TRAP_META = {
   "bad-digest": {
     kind: "load",
     recoverable: false,
-    message: "integrity digest failed; the bytecode was altered or the key is wrong",
+    message:
+      "integrity digest failed; the module's bytes were altered or cut off after the build, or changed in memory while it ran",
   },
   "stack-underflow": {
     kind: "logic",
@@ -204,24 +205,132 @@ export function formatTrapFrame(name, pos, opts = {}) {
   return `${header}\n${at}\n\n${srcLine}\n${caretLine}`;
 }
 
+// Compiled VM modules, so that mounting a component again, or using one .ts2 in
+// two places, neither downloads nor compiles the VM twice. Only the immutable
+// compiled code is shared: every loadVm() call still gets its own Instance, and
+// with it its own linear memory. A Response, a promise or a function is keyed by
+// identity; a URL is keyed by its absolute form, so two .ts2 modules that point
+// at the same wasm share one download.
+const compiledBySource = new WeakMap();
+const compiledByUrl = new Map();
+
+function memoize(cache, key, compile) {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const pending = compile();
+  cache.set(key, pending);
+  // A failure must not be remembered: the next mount or a "retry" button has to
+  // be able to try again.
+  pending.catch(() => {
+    if (cache.get(key) === pending) cache.delete(key);
+  });
+  return pending;
+}
+
+const isWasm = (b) =>
+  b.length >= 4 && b[0] === 0x00 && b[1] === 0x61 && b[2] === 0x73 && b[3] === 0x6d;
+
+async function compileResponse(res) {
+  const from = res.url ? ` from ${res.url}` : "";
+  if (res.ok === false) {
+    throw new Error(`ts2vault: could not fetch the VM wasm${from} (HTTP ${res.status})`);
+  }
+  // compileStreaming accepts exactly "application/wasm" (no parameters) and
+  // rejects everything else. Some hosts label .wasm differently, so read the
+  // bytes in that case instead of failing on a file that is perfectly valid.
+  const type = (res.headers && res.headers.get("content-type")) || "";
+  if (
+    typeof Response !== "undefined" &&
+    res instanceof Response &&
+    typeof WebAssembly.compileStreaming === "function" &&
+    /^application\/wasm$/i.test(type.trim())
+  ) {
+    return WebAssembly.compileStreaming(res);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!isWasm(bytes)) {
+    // Typically a single-page-app host that answers a missing file with its
+    // index.html and status 200.
+    throw new Error(
+      `ts2vault: the response${from} is not a wasm file (content-type: ${type || "none"})`,
+    );
+  }
+  return WebAssembly.compile(bytes);
+}
+
+async function fetchVm(url) {
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (e) {
+    throw new Error(`ts2vault: could not fetch the VM wasm from ${url}: ${e.message}`, {
+      cause: e,
+    });
+  }
+  return compileResponse(res);
+}
+
+function absoluteUrl(url) {
+  const base = typeof document !== "undefined" ? document.baseURI : globalThis.location?.href;
+  try {
+    return new URL(url, base).href;
+  } catch {
+    return String(url); // no base to resolve against; let fetch() report it
+  }
+}
+
+async function compileVm(src) {
+  if (typeof src === "string" || src instanceof URL) {
+    const url = absoluteUrl(src);
+    return memoize(compiledByUrl, url, () => fetchVm(url));
+  }
+  if (typeof src === "function") {
+    return memoize(compiledBySource, src, async () => compileVm(await src()));
+  }
+  if (src && typeof src.then === "function") {
+    return memoize(compiledBySource, src, async () => compileVm(await src));
+  }
+  if (src && typeof src.arrayBuffer === "function") {
+    return memoize(compiledBySource, src, () => compileResponse(src));
+  }
+  // Raw bytes. Not cached: a buffer can be modified between two calls, and
+  // compiling the VM takes well under a millisecond.
+  const bytes = ArrayBuffer.isView(src)
+    ? new Uint8Array(src.buffer, src.byteOffset, src.byteLength)
+    : new Uint8Array(src ?? 0);
+  if (bytes.length === 0) {
+    throw new Error(
+      "ts2vault: loadVm() got no wasm. Pass `logic.wasm`, a URL, a fetch Response or the wasm bytes.",
+    );
+  }
+  return WebAssembly.compile(bytes);
+}
+
 /**
- * Instantiate the VM wasm.
- * @param {BufferSource | Response | Promise<Response>} wasmSource
- *   Either the wasm bytes (ArrayBuffer/Uint8Array) or a fetch Response.
+ * Load the VM wasm and return a fresh, independent VM instance. Call it as often
+ * as you like with the same source: the wasm is fetched and compiled once, and
+ * each call gets its own memory. A failed load is not cached, so calling again
+ * retries (except for a bare Response, whose body can be read only once).
+ *
+ * One VM holds ONE module. Call loadVm() again for each further VaultModule.
+ *
+ * @param {BufferSource | Response | string | URL | Promise<any> | (() => any)} wasmSource
+ *   What the plugin emits as `logic.wasm` (a function returning the URL), a URL,
+ *   a fetch Response or the wasm bytes; or a promise of, or a function returning,
+ *   any of these. A relative URL string is resolved against the page. The server
+ *   should send `application/wasm` (it allows streaming compilation), but another
+ *   content type works too.
  * @returns {Promise<{ exports: any, memory: WebAssembly.Memory }>}
  */
 export async function loadVm(wasmSource) {
-  let instance;
-  if (typeof Response !== "undefined" && wasmSource instanceof Response) {
-    ({ instance } = await WebAssembly.instantiateStreaming(wasmSource, {}));
-  } else if (wasmSource && typeof wasmSource.then === "function") {
-    ({ instance } = await WebAssembly.instantiateStreaming(wasmSource, {}));
-  } else {
-    const bytes = wasmSource instanceof Uint8Array ? wasmSource : new Uint8Array(wasmSource);
-    ({ instance } = await WebAssembly.instantiate(bytes, {}));
-  }
+  const instance = await WebAssembly.instantiate(await compileVm(wasmSource), {});
   return { exports: instance.exports, memory: instance.exports.memory };
 }
+
+// The VaultModule each VM currently holds, keyed by the instance's exports. The
+// wasm keeps a single program and a single state window, so loading a second
+// module replaces the first one.
+const loadedModule = new WeakMap();
 
 /**
  * A loaded, running logic module. Create with VaultModule.create().
@@ -273,6 +382,20 @@ export class VaultModule {
       Array.isArray(srcMap) && srcMap.length > 0
         ? srcMap.slice().sort((a, b) => a.pc - b.pc)
         : null;
+    // create() constructs only after the VM accepted the module, so from here on
+    // the VM runs this one and any earlier VaultModule on it is out of date.
+    loadedModule.set(exports, this);
+  }
+
+  // A replaced module would read, write and run the program that replaced it,
+  // and report "ok" while doing so. Refuse instead of returning wrong values.
+  #requireLoaded() {
+    if (loadedModule.get(this.#exports) !== this) {
+      throw new Error(
+        "ts2vault: this VaultModule was replaced by a later VaultModule.create() on the same VM. " +
+          "A VM holds one module: call loadVm() once per module.",
+      );
+    }
   }
 
   /** The 1-based `.ts2` source line of the most recent trap, or -1 (M36). */
@@ -319,7 +442,10 @@ export class VaultModule {
   }
 
   /**
-   * Load an encrypted .b2v module into the VM.
+   * Load an encrypted .b2v module into the VM. A VM holds one module: a second
+   * create() on the same `vm` replaces the first (that is how recover() resets),
+   * and using the replaced VaultModule then throws. Call loadVm() once for each
+   * module that must stay usable.
    * @param {object} vm  result of loadVm()
    * @param {Uint8Array} encryptedModule
    * @param {number} seed  the compiler's per-build seed (unsigned 32-bit)
@@ -328,6 +454,9 @@ export class VaultModule {
    * @param {Array<{pc:number,line:number,col:number}>} [srcMap]  M36 pc→source
    *   table from compile() (JS side only; never crosses into wasm). When given,
    *   a trap's `lastTrapPc` resolves to `lastTrapPos`/`lastTrapLine`.
+   * @throws {Error}  if the VM refuses the module. The message says why, and the
+   *   error's `trap` is the trap name, for classifyTrap() (undefined on a VM
+   *   built before it could report the reason).
    */
   static create(vm, encryptedModule, seed, globalIndex, nonce = 0, srcMap = null) {
     const { exports, memory } = vm;
@@ -340,10 +469,27 @@ export class VaultModule {
     // 2. decrypt + parse + build VM; get state window pointer. `nonce` is the
     // per-session key rotation (M12): 0 (default) reproduces the plain
     // split-key behavior; a nonzero value must match the nonce the module was
-    // encrypted with, else decryption yields garbage and the digest rejects it.
+    // encrypted with, else decryption yields garbage and the VM rejects it.
     const statePtr = exports.d(inPtr, len, seed >>> 0, nonce >>> 0);
     if (statePtr === 0) {
-      throw new Error("ts2vault: module failed to load (bad bytes or seed?)");
+      // `l()` says why. Like `j()` it is an additive export: a VM without it (or
+      // without a reason to give) gets the general message.
+      const trap = typeof exports.l === "function" ? TRAP[exports.l()] : undefined;
+      if (!trap || trap === "ok") {
+        throw new Error("ts2vault: module failed to load (bad bytes or seed?)");
+      }
+      // Decrypting with a wrong key gives noise, and the VM sees only that the
+      // noise is not a module. So these causes cannot be told apart, and naming
+      // one of them would send the reader the wrong way.
+      const causes =
+        trap === "bad-magic"
+          ? ". A wrong seed, a keyB that is not the one built into the VM wasm, a wrong nonce, and bytes that are not a module all look like this"
+          : "";
+      const e = new Error(
+        `ts2vault: module failed to load: ${trap}: ${TRAP_META[trap].message}${causes}`,
+      );
+      e.trap = trap;
+      throw e;
     }
     const numGlobals = exports.e();
     return new VaultModule(exports, memory, statePtr, numGlobals, globalIndex, srcMap);
@@ -356,6 +502,7 @@ export class VaultModule {
   /** Current i32 view over the state window. Re-created because wasm memory
    *  growth can detach the old ArrayBuffer. */
   #view() {
+    this.#requireLoaded();
     return new Int32Array(this.#memory.buffer, this.#statePtr, this.#numGlobals);
   }
 
@@ -404,6 +551,7 @@ export class VaultModule {
    * memory growth can detach the old ArrayBuffer.
    */
   drawCommands() {
+    this.#requireLoaded();
     const ptr = this.#exports.h();
     const len = this.#exports.i();
     if (len === 0) return new Int32Array(0);
@@ -413,11 +561,13 @@ export class VaultModule {
   /**
    * Run one tick of game logic. Syncs JS state in, runs, syncs out. Never
    * throws for a VM trap — it returns the trap name; callers classify it with
-   * classifyTrap(). It also maintains `ticks`/`trapCount`/`lastTrap` counters
+   * classifyTrap(). (It does throw when this module was replaced on its VM; see
+   * create().) It also maintains `ticks`/`trapCount`/`lastTrap` counters
    * for observability (M23).
    * @returns {string} "ok" or a trap name.
    */
   tick() {
+    this.#requireLoaded();
     // push JS-visible state into the VM; may relocate the window
     this.#statePtr = this.#exports.g();
     const code = this.#exports.f();
@@ -455,3 +605,8 @@ export class VaultModule {
     return name;
   }
 }
+
+// The framework-agnostic controller the bindings are built on, for hosts without
+// one (see docs/cli.md). It lives in binding-shared.js, which imports this file;
+// the cycle is harmless because neither side uses the other while loading.
+export { VaultController } from "./binding-shared.js";

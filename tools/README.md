@@ -15,8 +15,8 @@ obfuscator-pass/     Our LLVM New-PassManager plugin (C++)
   src/BogusControlFlow.cpp     opaque-predicate junk branches
   src/SubstituteInstr.cpp      equivalent-but-noisier instruction rewriting
 docker/
-  Dockerfile           pinned LLVM 23.1.7 (Linux ARM64) + matching Rust nightly
-  build-obfuscated.sh  build the plugin, compile the obfuscated VM, verify e2e
+  Dockerfile           pinned LLVM 23.1.7 (Linux ARM64) + matching Rust nightly + Node 22
+  build-obfuscated.sh  build the plugin, compile the obfuscated VM, run the runtime suite
 ```
 
 ## Why Docker
@@ -25,24 +25,31 @@ The plugin must be built against the **same LLVM major.minor** that the loading
 rustc embeds (LLVM's plugin ABI is version-specific). Our nightly rustc uses
 **LLVM 23.1.x**, and there is no official macOS arm64 prebuilt for LLVM 23.1.7 —
 only a Linux ARM64 one. Docker (native on an arm64 host, no emulation) gives a
-reproducible toolchain that pins both sides and **asserts the versions match at
-image-build time**, failing loudly otherwise.
+toolchain that pins LLVM, takes the current Rust nightly (or the one you name), and
+**asserts the versions match at image-build time**, failing loudly otherwise.
 
 ## Usage
 
 ```bash
-# From the repo root. One-time image build (~1.7GB LLVM download).
+# From the repo root, on an arm64 host. The runtime suite needs the npm packages.
+npm ci
+
+# One-time image build (~1.7GB LLVM download).
 docker build --platform=linux/arm64 -t ts2vault-obf -f tools/docker/Dockerfile .
 
-# Build the obfuscated VM (writes the wasm back into the mounted repo) and
-# verify behavior is preserved by running the e2e suite against it.
+# Run the runtime suite on a plain VM, then build the obfuscated VM (writes the wasm
+# back into the mounted repo) and run the same suite on it.
 docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 
-# Per-build variance: a different seed yields different obfuscated output
-# (verified: two seeds differ in ~54KB of ~58KB, both still pass e2e).
-docker run --rm -e TS2VAULT_OBF_SEED=0xDEADBEEF -v "$PWD":/work \
-  ts2vault-obf /work/tools/docker/build-obfuscated.sh
+# Per-build variance: a different seed yields different obfuscated output. The plain
+# VM has already been checked, so skip that part.
+docker run --rm -e TS2VAULT_OBF_SEED=0xDEADBEEF -e TS2VAULT_OBF_SKIP_BASELINE=1 \
+  -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 ```
+
+If the image build stops because the nightly's LLVM no longer matches, pick a dated
+nightly that still ships LLVM 23.1.x: `--build-arg RUST_NIGHTLY=nightly-YYYY-MM-DD`.
+`build-obfuscated.sh` uses whichever toolchain the image was built with.
 
 ### Tunables (environment variables)
 
@@ -57,6 +64,7 @@ parse before the plugin registers its options):
 | `TS2VAULT_OBF_BOGUS_PROB` | `70` | % of eligible blocks that get a bogus clone |
 | `TS2VAULT_OBF_SUB_LEVEL` | `2` | instruction-substitution rounds |
 | `TS2VAULT_OBF_DEBUG` | unset | if set, the plugin logs each function it flattens (seed, block count) to stderr |
+| `TS2VAULT_OBF_SKIP_BASELINE` | `0` | `1` skips the run on the plain VM (read by the script, not the plugin) |
 
 The seed is also threaded into `RUSTFLAGS` as an inert `--cfg` so that changing
 only the seed invalidates cargo's build fingerprint and forces a real recompile
@@ -65,8 +73,9 @@ cached and not vary).
 
 The output wasm replaces
 `crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm`,
-which is exactly the artifact the e2e suite loads — so a green e2e run on it is
-proof that the IR obfuscation preserved semantics.
+which is exactly the artifact the runtime suite loads. A green run on it shows that
+the obfuscated VM behaves as the suite expects. That is a test result, not a proof
+that the passes preserve semantics.
 
 ## How it plugs into rustc
 
@@ -74,43 +83,38 @@ proof that the IR obfuscation preserved semantics.
 
 ```
 RUSTFLAGS="-Zllvm-plugins=<plugin.so> \
-           -Cpasses=ts2vault-substitute,ts2vault-bogus,ts2vault-flatten \
-           -Cllvm-args=-ts2vault-flatten-all \
-           -Cllvm-args=-ts2vault-bogus-prob=70 \
-           -Cllvm-args=-ts2vault-sub-level=2 \
-           -Cllvm-args=-ts2vault-obf-seed=<seed>"
+           -Cpasses=ts2vault-obfuscate \
+           --cfg ts2vault_obf_seed=\"<seed>\" \
+           -A unexpected_cfgs"
+CARGO_PROFILE_RELEASE_LTO=false
 ```
+
+`ts2vault-obfuscate` is a module-level pass that wraps the three function passes. The
+tunables above reach the plugin through the environment. LTO is off because the LTO
+stage would run LLVM's own clean-up passes again and could undo part of the work.
 
 Only the VM crate is compiled this way; `std` is the stock prebuilt target, so
 nothing but our interpreter is touched. The passes are gated on a marker
-(`ts2vault-obf` fn attribute) or the `-flatten-all` flag; since every function
+(`ts2vault-obf` fn attribute) or `TS2VAULT_OBF_FLATTEN_ALL`; since every function
 in the VM crate is ours, we flatten all of them.
 
 ## CI validation
 
-`.github/workflows/obfuscated.yml` runs this whole toolchain on a **self-hosted
-Apple Silicon Mac** (labels `self-hosted, macOS, ARM64`) **weekly and on demand**
-(`workflow_dispatch`) — not per PR, since the LLVM download alone is ~1.7GB. The
-toolchain runs inside a `linux/arm64` Docker container (Docker Desktop's VM
-executes it natively on Apple Silicon). It builds the image (the host's Docker
-daemon keeps the LLVM layer across runs), runs `build-obfuscated.sh` (plugin
-build → obfuscated VM → e2e), and checks per-build variance with a second seed.
-A green run is the regression guard that the plugin still compiles against the
-pinned LLVM and the obfuscation still preserves behavior.
+`.github/workflows/obfuscated.yml` runs this whole toolchain on a GitHub-hosted
+arm64 runner (`ubuntu-24.04-arm`) **weekly and on demand** (`workflow_dispatch`),
+not per PR, since the LLVM download alone is ~1.7GB. The runner starts empty, so
+each run builds the image from scratch. The workflow then runs
+`build-obfuscated.sh` (runtime suite on a plain VM → plugin build → obfuscated VM →
+the same suite again) and checks per-build variance with a second seed. A green run
+is the regression guard that the plugin still builds against the pinned LLVM and
+that the obfuscated VM still passes the suite.
 
-Host setup:
+The suite runs on the plain VM first so that a failure can be placed. If the plain
+VM fails, the environment, the nightly compiler or the VM itself is at fault. If only
+the obfuscated one fails, the plugin is the only difference between the two builds.
 
-1. **Docker Desktop must be installed and running** when the runner picks up
-   the job — a macOS self-hosted runner does not provide Docker itself. The
-   workflow's first step fails fast with a clear message if the daemon is down.
-2. Register the runner on the Mac via GitHub's self-hosted runner setup
-   (`Settings → Actions → Runners → New self-hosted runner`, macOS/arm64). The
-   default labels `self-hosted, macOS, ARM64` already match `runs-on`.
-
-The workflow has **no `pull_request` trigger** (only `schedule` +
-`workflow_dispatch`), so a fork PR can never run code on the self-hosted
-machine — only the repo's own branches via a maintainer-initiated run. Run the
-runner in a dedicated/ephemeral environment where practical.
+The Dockerfile unpacks only the parts of LLVM the plugin needs. The full archive
+takes 12GB, which does not fit the disk space a hosted runner guarantees.
 
 ## Relationship to the bytecode-level flattening
 

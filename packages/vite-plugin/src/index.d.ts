@@ -12,10 +12,15 @@ export interface Ts2VaultOptions {
    * Which VM wasm to ship:
    *   - `"plain"` (default): the prebuilt wasm SHIPPED inside this package,
    *     resolved relative to the package so it works with no crate checkout
-   *     (falls back to the crate build in this monorepo if the bundled copy
-   *     isn't there yet).
+   *     (in the ts2vault checkout it uses the crate build instead if the bundled
+   *     copy isn't there or was built with another key).
    *   - `"obfuscated"`: the crate/Docker obfuscated build output.
-   *   - a string path: use that file verbatim (absolute or cwd-relative).
+   *   - a string path: use that file verbatim (absolute, or relative to Vite's
+   *     `root`).
+   *
+   * Whichever it is, the build loads the modules it compiles into that wasm and
+   * fails if they do not open, for example because the wasm has another
+   * {@link keyB}.
    */
   wasm?: "plain" | "obfuscated" | string;
   /**
@@ -24,15 +29,19 @@ export interface Ts2VaultOptions {
    */
   wasmPath?: string;
   /**
-   * If `true`, pick fresh random seeds per build (crypto + layout + flatten) so
-   * two builds of the same source are different blobs, and write a manifest of
-   * the seeds (see {@link manifest}). If `false` (default), the compiler still
-   * randomizes per invocation.
+   * If `true`, pick fresh random seeds per build (crypto + layout + flatten +
+   * hash) so two builds of the same source are different blobs, and write a
+   * manifest of the seeds (see {@link manifest}). If `false` (default), the compiler still
+   * randomizes per invocation, but nothing records the seeds.
    */
   rotateSeed?: boolean;
   /**
    * Path to write a JSON seed ledger to when {@link rotateSeed} is on. Default:
-   * `"ts2vault-build-manifest.json"` in the project root.
+   * `"ts2vault-build-manifest.json"` in the project root. It never contains
+   * {@link keyB}. Each entry holds the `compile()` options that, together with
+   * the source, `keyB` and the same ts2vault version, reproduce that module. This
+   * helps an analyst too: keep the file out of the deployed files and out of
+   * version control.
    */
   manifest?: string;
   /**
@@ -44,23 +53,26 @@ export interface Ts2VaultOptions {
    * Split-key secret (M7-A) that must match the value baked into the VM wasm
    * (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option, else
    * `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
-   * shared default.
+   * shared default. A string is read like the environment variable. A value that
+   * is not a whole unsigned 32-bit number is an error, and so is a VM wasm that
+   * was built with another value.
    */
-  keyB?: number;
+  keyB?: number | string;
   /**
    * Per-session key rotation (M12), baked into the module here and emitted on
    * the `logic` object so the runtime applies it automatically. Default `0` (no
    * rotation). Resolution: this option, else `process.env.TS2VAULT_NONCE`
-   * (decimal or 0x-hex), else `0`.
+   * (decimal or 0x-hex), else `0`. Invalid values are an error, as for
+   * {@link keyB}.
    */
-  nonce?: number;
+  nonce?: number | string;
   /**
    * The built-in default `keyB` is PUBLIC (it ships in the source tree), so a
-   * production build that leaves `keyB` at the default fails closed (M39) — the
-   * split-key protection would otherwise be disabled. Set this to `true` to
-   * acknowledge the default is acceptable for a demo / CI / learning build. In
-   * dev (serve) the default `keyB` only warns, never blocks, regardless of this
-   * flag. Default `false`.
+   * production build that leaves `keyB` at the default, or sets it to that same
+   * value, fails closed (M39) — the split-key protection would otherwise be
+   * disabled. Set this to `true` to acknowledge the default is acceptable for a
+   * demo / CI / learning build. In dev (serve) the default `keyB` only warns,
+   * never blocks, regardless of this flag. Default `false`.
    */
   allowDefaultKeyB?: boolean;
   /**
@@ -124,8 +136,12 @@ export function formatReport(file: string, report: ProtectionReportModule): stri
 /**
  * The Vite plugin for ts2vault. Install it and import a `.ts2` logic module
  * with the `?vault` query to get back a `logic` object carrying the encrypted
- * bytecode, the build seed/nonce, the state-slot name map, and a fetch of the
- * VM wasm — everything {@link useVault}/{@link useVaultCanvas} needs.
+ * bytecode, the build seed/nonce, the state-slot name map, and where to get the
+ * VM wasm — everything {@link useVault}/{@link useVaultCanvas} needs. Importing
+ * the module fetches nothing, so it is safe during server-side rendering.
+ *
+ * For the types of those imports, add `/// <reference types="@ts2vault/vite/client" />`
+ * to any `.d.ts` or source file of the app.
  *
  * @example
  * ```ts

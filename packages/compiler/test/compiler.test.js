@@ -7,7 +7,7 @@ import { compileSource } from "../src/frontend-ts.js";
 import { flatten } from "../src/flatten.js";
 import { Assembler, loopBodyMask, dummySnippet, NUM_DUMMY_SNIPPETS } from "../src/assembler.js";
 import { verifyPool, verifyRewrite, POOL } from "../src/mba.js";
-import { hashBytes, hashString, triple32, utf8Bytes, finalizerKey } from "../src/hash.js";
+import { hashBytes, hashString, triple32, codeUnits, finalizerKey } from "../src/hash.js";
 import { decodeModule, evalStream, hasWindow } from "../test-support/decode.js";
 
 const DAMAGE = `
@@ -1428,7 +1428,7 @@ test("switch: a case ending in `return` is accepted (return is a valid terminato
   // rejected by the fall-through guard. (Regression: previously rejected.)
   assert.doesNotThrow(() =>
     compile(
-      `let x: i32;\nexport function pick(): i32 { switch (x) { case 0: return 10; case 1: return 20; default: return 0; } }\nexport function tick(): void { x = pick(); }`,
+      `let x: i32;\nfunction pick(): i32 { switch (x) { case 0: return 10; case 1: return 20; default: return 0; } }\nexport function tick(): void { x = pick(); }`,
     ),
   );
 });
@@ -1672,14 +1672,15 @@ test("M14: a built-in like abs cannot be redefined", () => {
   );
 });
 
-test("M14: a function call in an abs() argument is rejected", () => {
-  assert.throws(
-    () =>
-      compile(
-        `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`,
-      ),
-    /may not appear in a abs\(\) argument/,
+// It used to be rejected because the macro emitted its argument twice. It is
+// emitted once now, so the call is allowed; test/single-evaluation.test.js runs
+// such programs on the VM and counts the calls.
+test("M14: a function call in an abs() argument is compiled once", () => {
+  const { report } = compile(
+    `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = abs(f(x)); }`,
+    { flatten: false },
   );
+  assert.ok(report.realOps > 0);
 });
 
 // --- M40: mulfp/divfp fixed-point built-ins (dedicated VM opcodes) ----------
@@ -1845,24 +1846,21 @@ test("M46: the new helpers cannot be redefined", () => {
   }
 });
 
-test("M46: a call in a duplicating macro's argument is rejected; lerp a/b and the fp args are guarded right", () => {
-  // avg uses each operand twice -> reject a call (could run twice).
-  assert.throws(
-    () =>
-      compile(
-        `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = avg(f(x), 1); }`,
-      ),
-    /may not appear in a avg\(\) argument/,
-  );
-  // lerp uses `a` twice (a + mulfp(b-a, ...)) -> reject a call in a or b.
-  assert.throws(
-    () =>
-      compile(
-        `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = lerp(f(x), 1, 128, 8); }`,
-      ),
-    /may not appear in lerp\(\)'s a or b/,
-  );
-  // But tofp/fromfp use x once, so a call there is fine (evaluated once).
+test("M46: every helper takes a function call in any argument but a constant shift", () => {
+  for (const e of [
+    "avg(f(x), 1)",
+    "avg(1, f(x))",
+    "lerp(f(x), 1, 128, 8)",
+    "lerp(1, f(x), 9, 8)",
+  ]) {
+    assert.doesNotThrow(
+      () =>
+        compile(
+          `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = ${e}; }`,
+        ),
+      e,
+    );
+  }
   assert.doesNotThrow(() =>
     compile(
       `function f(a: i32): i32 { return a; }\nlet x: i32;\nexport function tick(): void { x = tofp(f(x), 8); x = fromfp(f(x), 8); }`,
@@ -3043,9 +3041,9 @@ test("M43: hash golden values (triple32 finalizer + FNV-1a body)", () => {
   assert.equal(u32(triple32(0xdeadbeef)), 153186910, "triple32(0xDEADBEEF)");
   // Full hash of a sample key: stable across builds, no plaintext retained.
   assert.equal(u32(hashString("admin")), 0xb0943ae2, "hashString('admin')");
-  // UTF-8 encoding contract: ASCII is one byte per char; non-ASCII expands.
-  assert.deepEqual(utf8Bytes("admin"), [97, 100, 109, 105, 110], "ASCII is code & 0xff");
-  assert.deepEqual(utf8Bytes("café"), [99, 97, 102, 0xc3, 0xa9], "e-acute -> 2 UTF-8 bytes");
+  // What is hashed: the UTF-16 code units, one element per charCodeAt().
+  assert.deepEqual(codeUnits("admin"), [97, 100, 109, 105, 110]);
+  assert.deepEqual(codeUnits("café"), [99, 97, 102, 0xe9]);
 });
 
 test("M43: hash avalanche — a one-char change flips many bits", () => {

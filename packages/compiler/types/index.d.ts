@@ -20,6 +20,13 @@ export interface CompileOptions {
   /** Control-flow-flattening seed. Unsigned 32-bit; random by default. */
   flattenSeed?: number;
   /**
+   * Per-build key of the `hash()` finalizer (M43-B): the same secret hashes to a
+   * different i32 in every build. Unsigned 32-bit; random by default. `0`
+   * disables keying. A reproducible build must pin it along with the other three
+   * seeds. It is not a defense against brute force (docs/design/hash-reduction.md).
+   */
+  hashSeed?: number;
+  /**
    * Split-key secret (`seedB`) that is ALSO embedded in the wasm VM. The
    * effective keystream seed is `keySchedule3(seed, keyB, nonce)`, so the
    * bundle-side `seed` alone cannot decrypt a module. MUST match the value
@@ -46,6 +53,48 @@ export interface CompileOptions {
    * statement per block, the pre-M21 shape) at a higher step cost per tick.
    */
   flattenChunk?: number;
+  /**
+   * Dummy-op weaving (M33): thread inert instruction snippets through the code.
+   * Default `true`.
+   */
+  weave?: boolean;
+  /**
+   * Probability of a snippet before any one instruction, in `(0, 1)`; divided by
+   * 8 inside loop bodies. With `flatten` on, nearly all code is inside the
+   * dispatcher's loop. Default `1/16`. Higher costs more steps per tick.
+   */
+  weaveRate?: number;
+  /**
+   * How many times a split constant addend may itself be split (M44-D). An
+   * integer `>= 0`, default `2`. Higher costs code size and steps.
+   */
+  splitDepth?: number;
+  /**
+   * Handler merging (M45): rewrite pure binary ops into opaque-keyed `FUSE`
+   * superoperators. Default `true`.
+   */
+  fuse?: boolean;
+  /**
+   * Probability of fusing an eligible op, in `(0, 1)`; divided by 8 inside loop
+   * bodies. With `flatten` on, nearly all code is inside the dispatcher's loop.
+   * Default `1/2`.
+   */
+  fuseRate?: number;
+  /**
+   * Build the {@link CompileResult.srcMap} table. Default `true`; `false` leaves
+   * it empty. It never affects the module bytes.
+   */
+  srcMap?: boolean;
+}
+
+/**
+ * One entry of the pc-to-source table: the code from byte offset `pc` up to the
+ * next entry comes from this 1-based `.ts2` line and column.
+ */
+export interface SourceMapEntry {
+  pc: number;
+  line: number;
+  col: number;
 }
 
 /** The result of {@link compile}. */
@@ -61,6 +110,8 @@ export interface CompileResult {
   layoutSeed: number;
   /** The control-flow-flattening seed used. */
   flattenSeed: number;
+  /** The `hash()` finalizer key used (`0` when keying is off). */
+  hashSeed: number;
   /** The split-key secret used (the resolved `keyB`). */
   keyB: number;
   /** The per-session nonce used (`0` when no rotation). */
@@ -75,6 +126,12 @@ export interface CompileResult {
   /** Size in bytes of the plaintext module before encryption. */
   plaintextSize: number;
   /**
+   * Trap position table (M36): pass it to the runtime's `VaultModule.create` as
+   * the last argument to have traps reported as `.ts2` lines. Positions only, no
+   * source text, and not part of `module`. Empty with `srcMap: false`.
+   */
+  srcMap: SourceMapEntry[];
+  /**
    * A protection report (M54): a tally of the obfuscation actually applied to
    * this module. Always present and computed as a pure side channel — it is
    * derived from the compile and does NOT influence the emitted bytes. It
@@ -86,7 +143,11 @@ export interface CompileResult {
 
 /** The obfuscation tally returned on {@link CompileResult.report} (M54). */
 export interface ProtectionReport {
-  /** Real (source-derived) VM ops the module compiled to, after obfuscation. */
+  /**
+   * VM instructions the source compiled to, counted BEFORE the assembler's
+   * obfuscation passes add theirs. With flattening on it includes the dispatcher
+   * and its decoy arms.
+   */
   realOps: number;
   /** FUSE superoperators emitted. */
   fuseEmitted: number;
@@ -107,6 +168,7 @@ export interface ProtectionReport {
   weaveEnabled: boolean;
   splitDepth: number;
   layoutSeed: number;
+  /** Size of the code region. A module holds at most 65,535 bytes of code. */
   codeBytes: number;
   encryption: string;
   bytecodeVersion: number;
@@ -116,9 +178,10 @@ export interface ProtectionReport {
  * Compile ts2vault logic source into encrypted bytecode.
  *
  * @param source  ts2vault logic source (a strict TypeScript subset; see
- *   LANGUAGE.md).
+ *   docs/language.md).
  * @param opts    see {@link CompileOptions}.
- * @throws {CompileError} if the source is outside the supported subset.
+ * @throws {CompileError} if the source is outside the supported subset, or does
+ *   not fit a limit of the VM (code size, state slots, operand stack).
  */
 export function compile(source: string, opts?: CompileOptions): CompileResult;
 
@@ -133,7 +196,7 @@ export class CompileError extends Error {
   reason: string;
   /** 1-based source line, when known. */
   line?: number;
-  /** 0-based source column, when known. */
+  /** 1-based source column, when known. */
   column?: number;
   /** A rendered source-frame excerpt, when known. */
   frame?: string;
@@ -165,7 +228,7 @@ export interface PortableArtifact {
   nonce: number;
   globals: string[];
   globalIndex: Array<[string, number]>;
-  srcMap: Array<{ pc: number; line: number; col: number }>;
+  srcMap: SourceMapEntry[];
   wasm: string;
   bytecodeVersion?: number;
   plaintextSize?: number;
@@ -184,7 +247,7 @@ export interface ArtifactLogic {
   nonce: number;
   globals: string[];
   globalIndex: Map<string, number>;
-  srcMap: Array<{ pc: number; line: number; col: number }>;
+  srcMap: SourceMapEntry[];
   wasm: string;
 }
 

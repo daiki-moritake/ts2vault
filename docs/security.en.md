@@ -87,13 +87,31 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
 - Each module embeds a **self-verifying digest**, so a patch attack that decrypts
   and rewrites instructions is rejected with `bad-digest` (the attacker is forced
   to recompute the digest and re-encrypt).
-- The digest is re-verified **not only at load but periodically during execution
-  (every 240 ticks)**, so rewriting the code in linear memory after execution
-  has started trips `bad-digest` on the spot.
-- **Decrypted plaintext instructions are never resident in linear memory.** Code
-  is kept masked even in memory and decrypted per tick into dedicated scratch to
-  run, then zeroed immediately afterward. Dumping memory between ticks therefore
-  shows no plaintext instructions.
+- The digest is verified again **on the first tick and on every 240th tick after
+  it**, so code rewritten in linear memory while the program runs is caught at the
+  next check, **within at most 240 ticks**. It is not caught at once: up to 239
+  ticks can run the altered code and return `ok` before that. Logic that ticks
+  only a few times, such as a license check, may be finished by then.
+- A refused load gives its reason, as far as the VM can tell. Bytes altered or cut
+  off after the build give `bad-digest`; damage to the header can also show as
+  `truncated`, `bad-version` or `bad-magic`. A wrong `seedA`, a `keyB` that is not
+  the one in the wasm, a wrong `nonce` and bytes that are not a module all give
+  `bad-magic`: each of them decrypts to noise, so the VM cannot tell them apart, and
+  the error `VaultModule.create()` throws names all four.
+- **The decrypted instructions are in linear memory only while a module loads and
+  while a tick runs.** Between ticks the code is masked. Loading decrypts it into
+  one temporary buffer and each tick unmasks it into one scratch buffer. Both are
+  zeroed before control returns to JS, also when the load is refused or the tick
+  traps. So is the operand stack, which held unmasked constants and intermediate
+  values. The tests search the whole linear memory for the plaintext at each of
+  these points.
+- What this does **not** hide:
+  - **During a tick all of the code is unmasked at once.** A breakpoint inside the
+    wasm shows every instruction.
+  - The seed the mask is derived from sits in the same memory. Someone who has
+    worked out the derivation from the wasm can unmask a dump taken at any time.
+  - State slots and draw commands are plain values. They are how the host talks to
+    the logic.
 
 ## 5. Key rotation
 
@@ -109,23 +127,56 @@ The decryption key is a split key, derived from `key_schedule3(seedA, seedB, non
 
 For a hardening release, pass the same `TS2VAULT_KEY_B` (a u32 in decimal or `0x`
 hex) as an environment variable to **both** the wasm build and the plugin, for a
-per-release key.
+per-release key. The VM has to be built from a checkout of this repository: the
+wasm inside the npm package is built with the public default, and its key is fixed
+when it is compiled.
 
 ```bash
-export TS2VAULT_KEY_B=0xA1B2C3D4
-( cd crates/ts2vault-vm && cargo build --release --target wasm32-unknown-unknown )
-npm run build   # the plugin picks up process.env.TS2VAULT_KEY_B automatically
+export TS2VAULT_KEY_B=0xA1B2C3D4   # pick your own random value, not this one
+npm run build:vm                   # in the ts2vault checkout
+npm run build                      # in your app; the plugin reads the same variable
 ```
 
-If unset, both sides use a shared default (development and tests just work). A
-module encrypted with a `keyB` that does not match the wasm side fails to load
-with `bad-digest`.
+Which wasm the app then ships:
+
+- **Your app is inside the checkout** (such as `examples/my-app`): nothing else to
+  do. With the default `wasm: "plain"` the plugin considers the copy bundled in its
+  own package and the crate build, and ships the first one that opens modules
+  encrypted with your key.
+- **Your app uses the installed npm package**: point the plugin at the wasm you
+  built, with
+  `ts2vault({ wasmPath: "/path/to/ts2vault/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm" })`.
+- **You ship the obfuscated VM** (`wasm: "obfuscated"`): instead of `npm run build:vm`,
+  run the Docker build in `tools/README.md` with `-e TS2VAULT_KEY_B` added to
+  `docker run`. Both builds write to the same path, and the plugin cannot tell an
+  obfuscated VM from a plain one, so a later `npm run build:vm` silently replaces it.
+  The Docker build ends by running the runtime tests, which encrypt with the public
+  default key: with any other key they fail, although the VM has already been written.
+  To have the obfuscated build tested, run it once without `TS2VAULT_KEY_B` first, and
+  with the key last.
+
+The plugin checks the result: it loads every module it compiles into the wasm it is
+about to ship. If the two keys differ, or the wasm is from an incompatible version,
+**the build fails** with `key mismatch or stale VM` instead of producing an app that
+cannot start. A value that is not a whole u32 stops the build too. Neither message
+prints the key. The `ts2vault compile` CLI validates the value but does not make
+this check: there, pass the wasm you built with `--wasm`, because a mismatch only
+shows up when the module fails to load.
+
+If unset, both sides use a shared default (development and tests just work).
+
+With `rotateSeed: true`, the seed ledger (`ts2vault-build-manifest.json`) records the
+seeds of each module but **not** `keyB`, only whether it was the default. An entry,
+the same source, your key and the same ts2vault version together reproduce the module
+byte for byte. Keep your key in a secret store of your own; if you lose it, you can
+still build again, but not reproduce that build. Do not deploy or commit the ledger.
 
 > ⚠️ **The default `seedB` (`keyB`) is not a secret.** The default value lives in
 > the source tree in the clear (`DEFAULT_KEY_B`), so **in a public repository
 > anyone can read it**. Shipping a release with the default effectively disables
 > the split-key defense. For this reason a **production build (`vite build`)
-> fails closed when `keyB` is left at the default (M39)**. For a release, always
+> fails closed when `keyB` is left at the default (M39)**, and also when it is set to
+> that same published value explicitly. For a release, always
 > set `TS2VAULT_KEY_B` to your own secret value (only a demo / CI / learning
 > build that intentionally uses the default may opt out with
 > `ts2vault({ allowDefaultKeyB: true })`). The dev server (`vite` / serve) only
