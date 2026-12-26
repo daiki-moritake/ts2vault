@@ -24,11 +24,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
-import { init } from "z3-solver";
 import { VaultModule } from "../../runtime/src/index.js";
 import { Assembler } from "../src/assembler.js";
 import { decodeModule } from "../test-support/decode.js";
 import { liftSymbolic } from "../test-support/symbolic.js";
+import { createZ3 } from "../test-support/z3.js";
 import {
   certify,
   runSmtHalf,
@@ -75,8 +75,7 @@ let Z3;
 let wasmModule;
 let makeVm;
 before(async () => {
-  const { Context } = await init();
-  Z3 = Context("ts2vault-equivalence-cert-test");
+  Z3 = await createZ3("ts2vault-equivalence-cert-test");
   wasmModule = await WebAssembly.compile(await readFile(WASM));
   // A FRESH VM instance per call (differential() rebuilds after each trap).
   makeVm = (res) => {

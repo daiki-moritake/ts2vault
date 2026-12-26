@@ -19,8 +19,8 @@ import { readFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { init } from "z3-solver";
 import { VaultModule } from "../../../runtime/src/index.js";
+import { createZ3 } from "../../test-support/z3.js";
 import { certify } from "./certify.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -73,8 +73,7 @@ async function main() {
     );
   };
 
-  const { Context } = await init();
-  const Z3 = Context("ts2vault-equivalence-cert");
+  const Z3 = await createZ3("ts2vault-equivalence-cert");
 
   const cert = await certify(source, makeVm, Z3);
 
