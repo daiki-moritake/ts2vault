@@ -45,7 +45,8 @@ Or put a triple-slash reference at the top of each `.ts2`:
   representation of an i32 (unsigned u32 literals are accepted too).
 - **Type assertions**: `e as i32`, `e satisfies i32`, `<i32>e`, and non-null `e!` are **erased**
   (they have no runtime meaning in an i32-only world). They exist only to accept idiomatic TS
-  (e.g. `(x & 0xFF) as i32`) without error.
+  (e.g. `(x & 0xFF) as i32`) without error. An assertion to any other type (`as any`, `as const`,
+  `as number`) is an error.
 - **Char literals**: `'A'` is a string literal of **exactly one character** and denotes that
   character's code point (`'A'` → 65) as an i32. Escapes such as `'\n'`, `'\t'`, `'\0'` are
   allowed. Two or more characters, or an empty string, is an error. Handy for IDs and glyphs.
@@ -53,7 +54,9 @@ Or put a triple-slash reference at the top of each `.ts2`:
 ## Top level
 
 At module top level you may write only **constant declarations**, **state declarations**,
-**function definitions**, and **exactly one `tick()`**.
+**enums**, **function definitions**, and **exactly one `tick()`**. They all share **one namespace**:
+declaring the same name twice is an error even when the two are of different kinds
+(`const speed` and `let speed`), as in TS.
 
 ### Constants
 
@@ -71,6 +74,9 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 - **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
   costs nothing.
 - No reassignment. A constant expression containing `/0` or `%0` is a compile error.
+- Constants and enums are evaluated **in source order**, so an initializer may use the ones declared
+  above it, enum members included. A `const` may also name an enum declared further down, as long
+  as that enum does not need the `const` in turn.
 - In constant expressions you may also use `~` (bitwise not) and char literals / enum members.
 
 ### Enums
@@ -85,8 +91,8 @@ enum State { Idle, Active, Done }      // 0, 1, 2
   first = 0).
 - Reference it as `Name.Member` (the **only property access allowed** in this subset). It folds
   like a const or literal as a value.
-- An explicit initializer is a constant expression (earlier members, other consts, literals,
-  operators). String members and runtime computation are not allowed. You cannot assign to or
+- An explicit initializer is a constant expression (earlier members, consts and enums declared
+  above, literals, operators). String members and runtime computation are not allowed. You cannot assign to or
   mutate the enum name itself.
 
 ### Const arrays (lookup tables)
@@ -108,6 +114,7 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
     range traps `bad-global` at runtime (recoverable).
 - So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
   subject to obfuscation.
+- `for (const v of KEY) { ... }` visits the elements in order.
 - It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
   fixed-length state slot (`let a: i32[N]`, below). Nested arrays (`[[1,2],[3,4]]`) aren't allowed.
 
@@ -119,7 +126,8 @@ let board: i32[9];      // fixed-length 1-D array (N is a positive integer liter
 let grid: i32[8][8];    // multi-dimensional array, laid out contiguously row-major
 ```
 
-- Declaration order is global-index order. Arrays occupy contiguous slots (total elements ≤ 4096).
+- Declaration order is global-index order. Arrays occupy contiguous slots (at most 4,096 elements in
+  one array, and 65,535 slots in the module).
 - **No initializer** (the host supplies initial values at runtime).
 - 1-D is `board[i]`; multi-dimensional is `grid[r][c]`, with dynamic indices. The index's
   **dimension count must match the declaration** (a partial index like `grid[r]` is not allowed).
@@ -144,8 +152,8 @@ function reset(): void {      // void side-effect function
 }
 ```
 
-- Parameters are **always `i32`**. The return type is **required and explicit** (`: i32` or
-  `: void`).
+- Parameters are **always `i32`**, at most 255 of them. The return type is **required and explicit**
+  (`: i32` or `: void`).
 - **The form of `return` must match the return type**: an `i32` function uses `return expr;` (a
   bare `return;` is a build error, and an `i32` function with no `return expr;` at all is a build
   error); a `void` function uses `return;` (returning a value is a build error). If an `i32`
@@ -169,7 +177,8 @@ export function tick(): void {
 }
 ```
 
-- No parameters, returns `void`. Exactly one. `export` is optional.
+- No parameters, returns `void` (the `: void` may be left out here). Exactly one. `export` is
+  optional.
 - May have locals. May call the output built-ins (below).
 
 ### Per-tick caps
@@ -191,6 +200,34 @@ written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md)
   redundant `0`/`1` normalization and identity ops like `x + 0` / `x * 1` from desugaring, cutting
   the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
   folded, so they still trap at runtime as before. Obfuscation is unaffected.
+
+### Build-time limits
+
+These are fixed by the VM and the module format. A program over one of them is a `CompileError`
+that points at the construct responsible.
+
+| Limit | Value |
+| --- | --- |
+| Code of one module | 65,535 bytes |
+| State slots of one module (every array element counts) | 65,535 |
+| Elements of one state array | 4,096 |
+| Parameters of one function / locals of one function | 255 / 255 |
+| Operand stack at its deepest point | 992 slots |
+| Nesting of expressions and statements | no fixed number; "nested too deeply" is reported where the compiler runs out |
+
+- **Operand stack**: the compiler adds up locals, arguments and intermediate values along the
+  deepest chain of calls. It accepts 992 of the VM's 1,024 slots; the other 32 are kept for what
+  the obfuscation passes push. A recursive function is counted once, because its depth is not known
+  at build time, so deep recursion can still trap with `stack-overflow` or `call-overflow`.
+- **Code size**: these are the constructs that grow with the data you write. With the default
+  options, a module containing nothing else holds roughly this many (measured over 12 seeds):
+  - about 500 elements of a const array **read with a runtime index**. Every such read emits the
+    whole table again, so read it once into a local, or put the read in a function;
+  - about 300 `case` clauses;
+  - about 500 elements of `hash(buf, N)`.
+- The obfuscation passes are randomized, so the size of the same source moves by a few percent from
+  build to build. A program just under the limit can fit in one build and not in the next. Leave
+  some room, or fix the seeds.
 
 ## Statements
 
@@ -240,6 +277,9 @@ export function tick(): void {
   in an inner block with the same name as an outer local, state, const, or parameter means the
   **inner one shadows** it within that block. Each declaration gets its own frame slot, so same
   names never mix values.
+- The inner variable also hides a function, a built-in, an enum or an array of that name. Calling
+  or indexing the name there is a build error that says so (`'board' is a local i32 here, not an
+  array`).
 - **TDZ (temporal dead zone)**: using a name **declared later in the same block** before its
   declaration is a build error (`{ b = a; let a: i32 = 1; }`, `let t: i32 = t + 1;`). As in TS, it
   does not read an outer same-named variable.
@@ -261,13 +301,18 @@ switch (state) {
 ```
 
 - `case` labels are **constant expressions** (literal, const, enum member). Desugars to an
-  if/else-if chain.
-- **Only empty-case fall-through is supported**: an `case` with an **empty body**, like
+  if/else-if chain. If a label is repeated, the first clause with it wins, as in TS.
+- **Only empty-case fall-through is supported**: a `case` with an **empty body**, like
   `case 0: case 1: doIt(); break;`, joins the next clause (`disc == 0 || disc == 1` selects one
-  body). A **non-empty** `case`, by contrast, must end with `break;`, `continue;`, or `return`
+  body). A **non-empty** `case`, by contrast, must not run off its end: it finishes with `break;`,
+  `continue;` or `return`, or with an `if`/`else` or a nested `switch` that leaves on every path
   (implicit fall-through is a bug magnet, so it is not supported).
-- `default` is optional and at most one (being the last clause, its trailing `break` may be
-  omitted).
+- `default` is optional and at most one. It may stand anywhere, and it is chosen only when no
+  `case` matches, wherever it stands. Unlike a `case`, a `default` that is not the last clause **may
+  run on** into the clause below it, as in TS (`default: a = 1; case 1: b = 1; break;` sets both when
+  nothing matches).
+- A `switch` may sit directly inside a `case`, without braces. Its `break` belongs to the inner
+  `switch`.
 - **`break`**: a `break` inside a switch (not in a loop) **exits the switch**, as in TS. It may sit
   mid-case or inside an `if`. It does not propagate to a loop. A labeled `break L;` inside a case
   targets an outer loop and correctly exits across the switch.
@@ -307,9 +352,8 @@ switch (state) {
 - Built-ins: `min(a, b)` `max(a, b)`, `abs(x)` `sign(x)` `clamp(x, lo, hi)`, `min3(a,b,c)`
   `max3(a,b,c)`. All are **pure macros** that desugar into existing IR with no VM instruction or
   call frame (`abs`→`max(x,-x)`, `sign`→`(x>0)-(x<0)`, `clamp`→`min(max(x,lo),hi)`,
-  `min3`→`min(min(a,b),c)`). `abs`/`sign`/`clamp` may evaluate an argument more than once, so a
-  **function call is not allowed** as an argument. `min`/`max`/`min3`/`max3` evaluate each argument
-  exactly once, so a function call is allowed. None can be redefined; all fold as constants.
+  `min3`→`min(min(a,b),c)`). Every argument is evaluated **exactly once, left to right**, so a
+  function call is allowed in any of them. None can be redefined; all fold as constants.
 - Fixed-point built-ins: `mulfp(a, b, s)` `divfp(a, b, s)` (`s` = fractional-bit count). The
   standard way to handle fractions in an i32-only world is *fixed-point* (store `value * 2^s`);
   these are its multiply and divide. `mulfp` ≡ `(a*b) >> s` and `divfp` ≡ `(a<<s) / b`, but where a
@@ -320,15 +364,15 @@ switch (state) {
   `examples/recipes/fixed-point/` for the Q-format convention and idioms.
 - i32 / fixed-point helpers (M46, all lower to existing IR, no new VM opcode):
   - `avg(a, b)` — overflow-safe **floor average** `floor((a+b)/2)`. Lowers to `(a & b) + ((a ^ b) >> 1)`,
-    so unlike `(a+b)>>1` it never breaks when `a+b` overflows i32. Uses each operand twice, so a
-    **function call is not allowed** as an argument.
+    so unlike `(a+b)>>1` it never breaks when `a+b` overflows i32.
   - `tofp(x, shift)` / `fromfp(x, shift)` — convert between an integer and Q(`shift`) fixed-point.
     `tofp` ≡ `x << shift`; `fromfp` rounds to nearest via `(x + half) >> shift` where `half` is the
     compile-time `1<<(shift-1)` (0 when `shift==0`). `shift` must be a **constant in 0..31** (so the
-    rounding bias folds). `x` is evaluated once, so a function call is allowed there.
+    rounding bias folds).
   - `lerp(a, b, t, shift)` — fixed-point **linear interpolation** `a + (b-a)*t` (`t` is Q(`shift`),
-    0..1). Reuses `mulfp`'s 64-bit intermediate so `(b-a)*t` does not overflow. `a`/`b` are used more
-    than once, so a **function call is not allowed in `a` or `b`** (`t`/`shift` are fine).
+    0..1). Reuses `mulfp`'s 64-bit intermediate so `(b-a)*t` does not overflow.
+  - Every argument is evaluated exactly once, left to right, so a function call is allowed in any of
+    them.
   - None can be redefined; all fold as constants. **Note:** these names are now built-ins, so a
     user function of the same name is rejected (`'lerp' is a built-in and cannot be redefined`).
 - Integer square root `isqrt(x)` (M47) — `floor(sqrt(x))`, with `x < 0` giving `0` (a branch-free
@@ -341,11 +385,17 @@ switch (state) {
   match against a secret string (an answer key, a license key, a hidden command) **without leaving
   the plaintext in the bundle**. Two forms:
   - `hash("WIN")` — a **string-literal constant**. The `hash()` argument position is the only place
-    a multi-char string literal is allowed; it is UTF-8 byte-encoded and **folded entirely to an i32
-    constant at compile time** (the original string never reaches the bytecode).
-  - `hash(buf, N)` — a **runtime hash** of `buf: i32[N]` (char codes). `N` is constant, so the FNV
-    loop **unrolls** at compile time into existing `MUL`/`XOR`/`SHR`/`AND` instructions (no new VM
+    a multi-char string literal is allowed; its UTF-16 code units are hashed and it is **folded
+    entirely to an i32 constant at compile time** (the original string never reaches the bytecode).
+  - `hash(buf, N)` — a **runtime hash** of the first `N` elements of `buf`. `N` is constant, so the
+    FNV loop **unrolls** at compile time into existing `MUL`/`XOR`/`SHR` instructions (no new VM
     opcode — it melts into the obfuscation layers).
+  - The two agree for any string when the host puts **one `s.charCodeAt(i)` in each element** and `N`
+    is `s.length`. That includes Japanese, and emoji (two code units each). TS strings are not
+    normalized, so the same visible text in another Unicode form (é as one character or as e plus an
+    accent) is a different string; call `s.normalize()` on the host if input may arrive in both.
+  - Every element is mixed as a whole i32. Nothing is cut to 8 bits, so a value outside 0..255 never
+    passes for one inside.
   - Usage: `if (hash(input, n) === hash("WIN")) { ... }` reads like **ordinary TS**. Not redefinable.
   - **Important (obfuscation, not encryption)**: the hash function is visible on the client, so a
     low-entropy secret is breakable by dictionary/brute force; a 32-bit hash has no cryptographic
@@ -379,15 +429,17 @@ would put the protected constants into the wasm in plaintext, breaking obfuscati
 
 **Execution model (unsupportable at the core)**: closures, higher-order functions, arrow functions
 `=>`, `class`/`this`/`new`, `async`/`await`/`Promise`, `try`/`catch`/`throw`, generators,
-destructuring, spread, optional chaining `?.`, `import`/`export` (except `tick`'s `export`).
+destructuring, spread, optional chaining `?.` (also on an index or a call), type arguments
+(`f<i32>(x)`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
 
 **Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
 `**`** (constant expression only; `x ** 2` is not allowed), `??` (nullish), the comma expression as
 a value (`x = (a, b)`; it is allowed in statement position and in `for` init/update), implicit
 fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
-re-declaration in the same block, an initializer on state (top-level `let`), a function with the
-return type omitted, calling an undefined function, default/variadic parameters, member access
-other than enum members (`a.b`), labeling anything other than a loop.
+re-declaration in the same block, an initializer on state (top-level `let`), a function other than
+`tick()` with the return type omitted, calling an undefined function, default/optional/variadic
+parameters, type assertions to anything but `i32`, member access other than enum members (`a.b`),
+labeling anything other than a loop.
 
 ## Error diagnostics
 
