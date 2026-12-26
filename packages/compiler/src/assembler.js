@@ -54,6 +54,17 @@ export const DEFAULT_SPLIT_DEPTH = 2;
 export const DEFAULT_FUSE_RATE = 1 / 2;
 export const FUSE_LOOP_DIVISOR = 8;
 
+/** The code region outgrew the u16 offsets jumps are encoded with. */
+export class CodeTooLarge extends Error {
+  constructor(bytes) {
+    super(`code too large for u16 jump targets: ${bytes} bytes (at most ${MAX_CODE_BYTES})`);
+    this.bytes = bytes;
+  }
+}
+
+/** The largest code region a module can have. */
+export const MAX_CODE_BYTES = 0xffff;
+
 /**
  * An instruction is one of:
  *   { op: "ADD" }                          — no operand
@@ -214,9 +225,7 @@ export class Assembler {
       pc += instrSize(ins.op);
     }
     const codeLen = pc;
-    if (codeLen > 0xffff) {
-      throw new Error(`code too large for u16 jump targets: ${codeLen} bytes`);
-    }
+    if (codeLen > MAX_CODE_BYTES) throw new CodeTooLarge(codeLen);
 
     // --- Pass 2: emit bytes (opcodes as physical bytes) ---
     // M36: as each real op is emitted, record a pc->source entry from its `.src`
@@ -673,7 +682,7 @@ export class Assembler {
 }
 
 /** Byte size of an instruction including its operand. */
-function instrSize(op) {
+export function instrSize(op) {
   switch (op) {
     case "PUSHI":
       return 1 + 4;
@@ -696,6 +705,11 @@ function instrSize(op) {
 }
 
 function pushU16(arr, v) {
+  // Masking instead would build a module that loads and then reads or writes
+  // the wrong slot. The frontend reports every way source can get here.
+  if (!Number.isInteger(v) || v < 0 || v > 0xffff) {
+    throw new Error(`assembler: ${v} does not fit a u16 field`);
+  }
   arr.push(v & 0xff, (v >>> 8) & 0xff);
 }
 
