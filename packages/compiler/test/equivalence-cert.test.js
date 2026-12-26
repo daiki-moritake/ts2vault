@@ -19,6 +19,7 @@
 // Needs the wasm artifact (npm run build:vm) for the differential half, like the
 // runtime e2e/bindings suites. Z3 (z3-solver devDependency) is created once.
 
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -301,4 +302,18 @@ test("M55: the certificate is deterministic (stable gate)", async () => {
   assert.equal(a.differential.totalTraps, b.differential.totalTraps);
   assert.equal(a.smt.proven, b.smt.proven);
   assert.deepEqual(a.differential.trapsExercised, b.differential.trapsExercised);
+});
+
+test("M55: the certificate printed in the README is what the CLI prints", async () => {
+  // Both READMEs show this output and call it the real, full one. Only the line wrapping
+  // of the limits paragraph may differ.
+  const flat = (text) => text.trim().replace(/\s+/g, " ");
+  const cli = resolve(here, "../bench/equivalence-cert/run.mjs");
+  const printed = flat(execFileSync(process.execPath, [cli], { encoding: "utf8" }));
+  for (const file of ["README.md", "README.en.md"]) {
+    const readme = await readFile(resolve(here, "../../..", file), "utf8");
+    const shown = readme.match(/^\$ npm run certify\n([^]*?)^```$/m)?.[1];
+    assert.ok(shown, `${file}: no "$ npm run certify" output found`);
+    assert.equal(flat(shown), printed, `${file} is out of date: run npm run certify and paste it`);
+  }
 });
