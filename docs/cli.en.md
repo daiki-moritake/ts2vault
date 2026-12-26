@@ -186,6 +186,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { compile, serializeArtifact } from "@ts2vault/compiler";
 import { parseU32 } from "@ts2vault/compiler/keys";
 
+// Without this check, a forgotten key would silently mean the public default
+const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
+if (keyB === undefined) throw new Error("set TS2VAULT_KEY_B to the key of the VM you shipped");
+
 // The first run chooses the seeds and records them; later runs use the record
 const RECORD = "build-seeds.json";
 if (!existsSync(RECORD)) {
@@ -194,7 +198,6 @@ if (!existsSync(RECORD)) {
 }
 
 const seeds = JSON.parse(readFileSync(RECORD, "utf8"));
-const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
 const result = compile(readFileSync("src/logic.ts2", "utf8"), { ...seeds, keyB });
 writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result)));
 ```
@@ -204,9 +207,10 @@ writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result
 node rebuild.mjs                # copy the VM's wasm next to it with --copy-wasm first
 ```
 
-The same record, key, source and ts2vault version give the same bytes. Of the four seeds, only `seed`
-can be read in the artifact. **Do not publish or commit `build-seeds.json`.** The Vite plugin keeps a
-ledger that does the same job for you with `rotateSeed: true`
+Set `TS2VAULT_KEY_B` to the same value as when you built the VM. If it is not set, the script stops
+and writes nothing. The same record, key, source and ts2vault version give the same bytes. Of the four
+seeds, only `seed` can be read in the artifact. **Do not publish or commit `build-seeds.json`.** The
+Vite plugin keeps a ledger that does the same job for you with `rotateSeed: true`
 ([security.en.md](security.en.md#5-key-rotation)).
 
 ## Limits

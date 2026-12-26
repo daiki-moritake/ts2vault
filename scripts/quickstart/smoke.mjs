@@ -151,6 +151,16 @@ async function runScenario(label, shell, steps, answer) {
       await expectSecret(shell, answer, name);
     } else if (step === "rebuild") {
       shell = await run(shell, { code: "npm run build" }, name, { rust: false });
+    } else if (step === "cli-rebuild-run") {
+      const artifact = () => readFile(join(shell.cwd, "public/logic.vault.json"), "utf8");
+      // A rebuild often happens much later, in a new terminal where the key is not set.
+      const shipped = await artifact();
+      await expectRefusal({ ...shell, env: cleanEnv }, `${name}, without the key`, code);
+      if ((await artifact()) !== shipped) throw new Error(`${name}: wrote a file without the key`);
+      shell = await run(shell, block, name, { rust: false });
+      const first = await artifact();
+      shell = await run(shell, block, `${name}, again`, { rust: false });
+      if ((await artifact()) !== first) throw new Error(`${name}: the bytes are not the same`);
     } else if (step === "deploy") {
       shell = await run(shell, { code: "npm ci --omit=dev" }, name, { rust: false });
     } else {
@@ -160,12 +170,6 @@ async function runScenario(label, shell, steps, answer) {
       if (step === "cli-check" && next.output.trim() !== "13")
         throw new Error(`${name}: printed ${next.output}`);
       shell = next;
-      if (step === "cli-rebuild-run") {
-        const artifact = () => readFile(join(shell.cwd, "public/logic.vault.json"), "utf8");
-        const first = await artifact();
-        shell = await run(shell, block, `${name}, again`, { rust });
-        if ((await artifact()) !== first) throw new Error(`${name}: the bytes are not the same`);
-      }
     }
   }
 }
@@ -290,8 +294,8 @@ async function checkGame(page) {
 }
 
 // Without a private key a production build has to fail and to say what is missing.
-async function expectRefusal(shell, name) {
-  const output = await run(shell, { code: "npm run build" }, name, { rust: false, expect: 1 });
+async function expectRefusal(shell, name, code = "npm run build") {
+  const output = await run(shell, { code }, name, { rust: false, expect: 1 });
   if (!/TS2VAULT_KEY_B/.test(output))
     throw new Error(`${name}: failed for another reason\n${output.slice(-3000)}`);
 }

@@ -184,6 +184,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { compile, serializeArtifact } from "@ts2vault/compiler";
 import { parseU32 } from "@ts2vault/compiler/keys";
 
+// この確認がないと、鍵の設定を忘れたときに、公開されている既定の鍵が黙って使われる
+const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
+if (keyB === undefined) throw new Error("set TS2VAULT_KEY_B to the key of the VM you shipped");
+
 // 1 回目はシードを選んで記録し、2 回目からは同じ記録を使う
 const RECORD = "build-seeds.json";
 if (!existsSync(RECORD)) {
@@ -192,7 +196,6 @@ if (!existsSync(RECORD)) {
 }
 
 const seeds = JSON.parse(readFileSync(RECORD, "utf8"));
-const keyB = parseU32(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
 const result = compile(readFileSync("src/logic.ts2", "utf8"), { ...seeds, keyB });
 writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result)));
 ```
@@ -202,10 +205,11 @@ writeFileSync("public/logic.vault.json", JSON.stringify(serializeArtifact(result
 node rebuild.mjs                # VM の wasm は、先に --copy-wasm で隣にコピーしておく
 ```
 
-記録・鍵・ソース・ts2vault のバージョンが同じなら、同じバイト列になります。4 つのシードのうち、
-成果物から直接読めるのは `seed` だけです。**`build-seeds.json` は公開もコミットもしないでください。** Vite
-プラグインでは、`rotateSeed: true` を指定すると、同じ役割の台帳が自動で残ります
-（[security.md](security.md#5-鍵ローテーション)）。
+`TS2VAULT_KEY_B` には、VM をビルドしたときと同じ値を設定しておきます。設定がなければ、スクリプトは
+何も書かずに止まります。記録・鍵・ソース・ts2vault のバージョンが同じなら、同じバイト列になります。
+4 つのシードのうち、成果物から直接読めるのは `seed` だけです。**`build-seeds.json` は公開もコミットも
+しないでください。** Vite プラグインでは、`rotateSeed: true` を指定すると、同じ役割の台帳が自動で
+残ります（[security.md](security.md#5-鍵ローテーション)）。
 
 ## 限界
 
