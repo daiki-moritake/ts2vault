@@ -181,7 +181,7 @@ export function generate(seed) {
   // A subscript for a dimension of size `dim`. `nested` (a subscript inside a
   // subscript) keeps it from nesting further.
   const subscript = (dim, env, nested = false) => {
-    const mask = dim >= 4 ? 3 : 1;
+    const mask = dim >= 16 ? 15 : dim >= 4 ? 3 : 1;
     const r = rand();
     if (r < 0.45) return String((rand() * dim) | 0); // in-range constant
     // A masked runtime value: always in range, still bounds-checked at run time.
@@ -212,10 +212,15 @@ export function generate(seed) {
   };
 
   const arrayRead = (env, nested = false) => {
-    // M42: sometimes read the const-array table LUT (length 6). It reuses the
-    // same subscript generator (constant / masked-runtime / risky), so both the
-    // const-fold and dynamic-selection paths are exercised and compared.
-    if (chance(0.2)) return `LUT[${subscript(6, env, nested)}]`;
+    // M42: sometimes read a const-array table. It reuses the same subscript
+    // generator (constant / masked-runtime / risky), so both the const-fold and
+    // dynamic-selection paths are exercised and compared. LUT (length 6) is
+    // selected from in one go; LONG (length 19) in runs, the last of which only
+    // the offset reaches.
+    if (chance(0.2)) {
+      if (chance(0.5)) return `LUT[${subscript(6, env, nested)}]`;
+      return `LONG[${subscript(16, env, nested)} + ${(rand() * 4) | 0}]`;
+    }
     // M43: sometimes hash a prefix of a 1-D array over a CONSTANT length. The
     // FNV+triple32 unrolls to MUL/XOR/SHR, so the reference interpreter and real
     // VM must agree bit-for-bit on the result, whatever the elements hold (they
@@ -589,7 +594,7 @@ export function generate(seed) {
   // with the reference interpreter. A constant expression element (KW) exercises
   // the const-fold path for elements too.
   header.push(`const LUT: i32[] = [3, -5, 11, KW, 0, 42];`);
-  // Longer than the runs a for-of loop over a table is split into.
+  // Longer than the runs a long table is split into.
   header.push(
     `const LONG: i32[] = [${Array.from({ length: 19 }, (_, i) => i * i - 90).join(", ")}];`,
   );

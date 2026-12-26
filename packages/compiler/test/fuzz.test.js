@@ -76,6 +76,10 @@ const SHAPES = {
   "a loop over a const array": (n) => ts.isForOfStatement(n) && n.expression.getText() === "LUT",
   "a loop over a long const array": (n) =>
     ts.isForOfStatement(n) && n.expression.getText() === "LONG",
+  "a read of a long const array with a runtime index": (n) =>
+    ts.isElementAccessExpression(n) &&
+    n.expression.getText() === "LONG" &&
+    /[a-z]/i.test(n.argumentExpression.getText()),
   "an unsigned shift by a runtime amount": (n) =>
     ts.isBinaryExpression(n) && n.operatorToken.getText() === ">>>" && ts.isIdentifier(n.right),
   "a compound unsigned shift": (n) =>

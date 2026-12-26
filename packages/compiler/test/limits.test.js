@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { compile, CompileError } from "../src/index.js";
 import { Assembler, FLATTENED_DENSE_OPS } from "../src/assembler.js";
 import { flatten } from "../src/flatten.js";
@@ -210,6 +211,84 @@ test("limits: a const array can be iterated whole within one tick", () => {
   };
   const [short, long] = [steps(100), steps(800)];
   long.forEach((most, i) => assert.ok(most < 16 * short[i], `${short[i]} to ${most} steps`));
+});
+
+test("limits: a const array read finds every element, and only those", () => {
+  // Every length around the runs a read selects from.
+  for (const n of [1, 2, 7, 8, 9, 15, 16, 17, 24, 25, 33, 100]) {
+    const values = JSON.parse(table(n)).map((v, i) => (i % 3 ? v : ~v));
+    const src = `const T: i32[] = [${values}]; let x: i32; let y: i32;
+      export function tick(): void { y = T[x]; }`;
+    for (const gen of CODEGENS) {
+      const compiled = compile(src, gen);
+      const m = load(compiled);
+      for (let i = 0; i < n; i++) {
+        m.set("x", i);
+        assert.deepEqual([m.tick(), m.get("y")], ["ok", values[i]], `element ${i} of ${n}`);
+      }
+      for (const i of [-1, n, n + 8, -n, 2147483647, -2147483648]) {
+        const outside = load(compiled); // a trap ends the use of a VM
+        outside.set("x", i);
+        assert.equal(outside.tick(), "bad-global", `element ${i} of ${n}`);
+      }
+    }
+  }
+});
+
+// Mean steps of a tick over 20 builds of a program with an `n`-element table.
+const tableSteps = (n, tick, opts) => {
+  const src = `const T: i32[] = ${table(n)}; let x: i32; let y: i32;
+    export function tick(): void { ${tick} }`;
+  let steps = 0;
+  for (const s of SIZE_SEEDS.slice(0, 20)) {
+    const m = load(compile(src, { ...opts, ...pinned(s) }));
+    m.set("x", n >> 1);
+    assert.equal(m.tick(), "ok", `${n} elements`);
+    steps += m.lastTickSteps;
+  }
+  return steps / 20;
+};
+
+test("limits: a const array read costs about the same at any length", () => {
+  // It took steps in proportion to the length: 256 elements cost 16 times what 8 did in
+  // a default build and 28 times with `flatten: false`, and a loop that reads each of
+  // 200 passed STEP_LIMIT in most builds.
+  for (const gen of CODEGENS) {
+    const [short, long] = [8, 256].map((n) => tableSteps(n, "y = T[x];", gen));
+    assert.ok(long < 2 * short, `${short} to ${long} steps`);
+    tableSteps(800, "for (let i = 0; i < 800; i++) { y = y + T[i]; }", gen);
+  }
+});
+
+test("limits: the language guide states what a const array costs", () => {
+  const loop = (n, body) => `for (let i = 0; i < ${n}; i++) { ${body} }`;
+  const reads = [16, 100, 1000].map((n) => {
+    const index = `(i * 37 + 5) % ${n}`;
+    const [read, rest] = [`T[${index}]`, index].map((v) => tableSteps(n, loop(40, `y += ${v};`)));
+    return (read - rest) / 40;
+  });
+  const perElement = ["for (const v of T) { y += v; }", loop(1000, "y += T[i];")].map(
+    (tick) => tableSteps(1000, tick) / 1000,
+  );
+  for (const [doc, pattern] of [
+    [
+      "language.en.md",
+      /in a loop, (\d+) to (\d+) on average.* about (\d+) instructions per element on average and .* so about 1,000 elements/,
+    ],
+    [
+      "language.md",
+      /ループの中では平均 (\d+)〜(\d+) 命令.*1 要素あたり平均で約 (\d+) 命令、.*約 1,000 要素/,
+    ],
+  ]) {
+    const text = readFileSync(new URL(`../../../docs/${doc}`, import.meta.url), "utf8");
+    const quoted = text.replace(/\s+/g, " ").match(pattern);
+    assert.ok(quoted, `${doc} does not state the cost`);
+    const [least, most, element] = quoted.slice(1).map(Number);
+    for (const steps of reads)
+      assert.ok(steps > 0.9 * least && steps < 1.1 * most, `${doc}: a read takes ${steps}`);
+    for (const steps of perElement)
+      assert.ok(Math.abs(steps / element - 1) < 0.1, `${doc}: an element takes ${steps}`);
+  }
 });
 
 test("limits: the position is found with the source map turned off too", () => {

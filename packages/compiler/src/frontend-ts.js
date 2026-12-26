@@ -2050,11 +2050,11 @@ class Builder {
         right: { kind: "num", v: ca.values[0] | 0 },
       };
     }
-    // Σ (i == k) * values[k] over the validated index `i`, read from a temp slot
-    // so that the (possibly effectful) index and its bounds check run exactly
-    // once. `seq`: store the index to the slot, then evaluate the sum.
+    // The selection reads the validated index from a temp slot, so that the
+    // (possibly effectful) index and its bounds check run exactly once. `seq`:
+    // store the index to the slot, then evaluate the selection.
     const slot = this.tableTempSlot();
-    const value = selectValue(ca.values, { kind: "local-load", slot });
+    const value = selectInRun(ca.values, { kind: "local-load", slot });
     return { kind: "seq", store: { slot, expr: checked }, value };
   }
 
@@ -2863,15 +2863,16 @@ function selectValue(values, index, first = 0) {
   return { kind: "pipe", expr: head, steps: rest.map((arg) => ({ op: "ADD", arg })) };
 }
 
-// Most elements a for-of loop over a const array sums over in one iteration.
+// Most elements of a const array that one read sums over.
 const TABLE_RUN = 8;
 
-// The element of a const array at `index`, for a for-of loop. The loop reads
-// every element, so with the whole sum each time its steps would grow with the
-// square of the length, and a table of 200 would already pass STEP_LIMIT. A
-// binary search therefore picks a short run of the table first (`lazy`: with a
-// real jump, so that the runs not picked cost no steps). There is no bounds
-// check: the loop condition keeps `index` in range.
+// The element of a const array at `index` (a slot read known to be in range), at
+// a cost that hardly depends on the length. With the sum over the whole table, a
+// loop that reads every element would take steps in proportion to the square of
+// the length, and a table of 200 would already pass STEP_LIMIT. A binary search
+// therefore picks a short run of the table first (`lazy`: with a real jump, so
+// that the runs not picked cost no steps). It does not check the bounds: the
+// condition of a for-of loop, or the `bounds` node of a `K[i]`, has done so.
 function selectInRun(values, index, first = 0) {
   if (values.length <= TABLE_RUN) return selectValue(values, index, first);
   const half = TABLE_RUN * Math.ceil(values.length / TABLE_RUN / 2);
