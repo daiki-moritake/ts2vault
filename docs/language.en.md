@@ -14,27 +14,46 @@ types for completion are in
 
 ## Editor-completion setup
 
-To treat `.ts2` as TypeScript and get completion and type checking for `i32` and the built-ins,
-extend the shipped config from your project's `tsconfig.json` / `jsconfig.json`:
+This gives you completion and descriptions for the built-ins, and marks typing mistakes, when you
+open a `.ts2` file in VS Code. In an app that has `@ts2vault/compiler` installed, create these two
+files.
 
-```jsonc
-// tsconfig.json
-{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+**1. Put a `tsconfig.json` in the folder of the `.ts2` files and list each of them.** Add every new
+`.ts2` file here. (TypeScript does not know the `.ts2` extension, so `"include"` cannot find them.)
+
+```json
+// src/logic/tsconfig.json
+{
+  "extends": "@ts2vault/compiler/tsconfig.ts2.json",
+  "files": ["score.ts2"]
+}
 ```
 
-Or put a triple-slash reference at the top of each `.ts2`:
+**2. Tell VS Code to open `.ts2` as TypeScript.**
 
-```ts
-/// <reference types="@ts2vault/compiler/ts2" />
+```json
+// .vscode/settings.json
+{
+  "files.associations": { "*.ts2": "typescript" }
+}
 ```
 
-> This is purely an **editing convenience**, not the full gatekeeper for the subset. The final
-> validation is done by the compiler's `CompileError`.
->
-> The shipped config **intentionally turns off** `strictNullChecks`. State slots
-> (`let x: i32;`) have no initializer and are **assigned by the host at runtime**, so TS's
-> use-before-assignment check would flag every read as a false positive. Checks for argument
-> count, undefined names, type mismatches, etc. still apply.
+**Do not change the `tsconfig.json` of the app itself.** The shipped config turns
+`strictNullChecks` off and adds global names such as `min` and `clear`. Applied to the whole app, it
+would weaken the app's type checking. In a folder of its own, as above, it affects only `.ts2`.
+
+Completion is a convenience. What decides whether something is valid `.ts2` is the compiler's
+`CompileError`. This is what the editor can and cannot tell you:
+
+- **Marked**: undefined names, a wrong number of arguments, assigning something that is not a number.
+- **Not marked**: decimal numbers, and much of the syntax outside the subset. The build finds those.
+- **Marked although it is valid `.ts2`**: a comparison used as a number (`x = a > b`), a character
+  literal (`'A'`), and a constant table with a length (`const K: i32[3] = [1, 2, 3]`). TypeScript
+  leaves no way around this. Write `x = a > b ? 1 : 0`, `65` and `const K: i32[] = [1, 2, 3]` and
+  the marks are gone.
+- **Does not work**: the native TypeScript 7 (the VS Code setting `js/ts.experimental.useTsgo`)
+  cannot load `.ts2` files. Use the TypeScript that comes with VS Code, which is the default. `tsc`
+  does not accept `.ts2` either.
 
 ## Types
 

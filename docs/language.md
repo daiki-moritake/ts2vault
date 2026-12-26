@@ -14,27 +14,46 @@ English: **[language.en.md](language.en.md)**
 
 ## エディタ補完のセットアップ
 
-`.ts2` を TypeScript として扱い、`i32` や組込み関数の補完・型チェックを得るには、
-プロジェクトの `tsconfig.json` / `jsconfig.json` を同梱設定から継承します:
+VS Code で `.ts2` を開いたときに、組込み関数の補完・説明と、打ち間違いの指摘が出るように
+します。`@ts2vault/compiler` が入ったアプリで、次の 2 つのファイルを用意してください。
 
-```jsonc
-// tsconfig.json
-{ "extends": "@ts2vault/compiler/tsconfig.ts2.json" }
+**1. `.ts2` と同じフォルダに `tsconfig.json` を置き、`.ts2` を 1 つずつ書き並べます。**
+新しい `.ts2` を作ったら、ここに足します（TypeScript は `.ts2` という拡張子を知らないため、
+`"include"` では見つけられません）。
+
+```json
+// src/logic/tsconfig.json
+{
+  "extends": "@ts2vault/compiler/tsconfig.ts2.json",
+  "files": ["score.ts2"]
+}
 ```
 
-または各 `.ts2` の先頭にトリプルスラッシュ参照を置きます:
+**2. VS Code に、`.ts2` を TypeScript として開くように伝えます。**
 
-```ts
-/// <reference types="@ts2vault/compiler/ts2" />
+```json
+// .vscode/settings.json
+{
+  "files.associations": { "*.ts2": "typescript" }
+}
 ```
 
-> これはあくまで**補完の便宜**で、サブセットの完全な門番ではありません。最終的な検証は
-> コンパイラの `CompileError` が行います。
->
-> 同梱設定は `strictNullChecks` を**意図的にオフ**にしています。状態スロット
-> （`let x: i32;`）は初期化子を持たず**ホストが実行時に代入**するため、TS の代入前使用
-> チェックが全ての読み出しを誤検知するからです。引数の数・未定義名・型の不一致などの
-> チェックは引き続き効きます。
+**アプリ本体の `tsconfig.json` は変更しないでください。** 同梱の設定は `strictNullChecks` を切って
+いて、`min` や `clear` などの名前をグローバルに追加します。アプリ全体に適用すると、アプリの
+型検査が甘くなります。上のようにフォルダを分ければ、影響は `.ts2` だけに留まります。
+
+補完は便宜のためのもので、`.ts2` として正しいかどうかを決めるのは、コンパイラの
+`CompileError` です。エディタで分かること・分からないことは次のとおりです。
+
+- **指摘される**: 未定義の名前、引数の数の間違い、数値以外の代入。
+- **指摘されない**: 小数や、サブセットにない構文の多く。ビルドすると分かります。
+- **`.ts2` では正しいのに、誤って赤線が出る**: 比較の結果を数値として使う式（`x = a > b`）、
+  文字リテラル（`'A'`）、長さを書いた定数テーブル（`const K: i32[3] = [1, 2, 3]`）。
+  TypeScript の仕様上、避けられません。`x = a > b ? 1 : 0`、`65`、`const K: i32[] = [1, 2, 3]`
+  と書けば出ません。
+- **使えない組み合わせ**: ネイティブ版の TypeScript 7（VS Code の設定
+  `js/ts.experimental.useTsgo`）は、`.ts2` を読み込めません。VS Code に付属の TypeScript を
+  使ってください（既定のままで構いません）。`tsc` も `.ts2` を受け付けません。
 
 ## 型
 
