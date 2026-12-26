@@ -228,11 +228,14 @@ export interface PortableArtifact {
   nonce: number;
   globals: string[];
   globalIndex: Array<[string, number]>;
+  /** Empty unless serialized with `srcMap: true`. */
   srcMap: SourceMapEntry[];
   wasm: string;
   bytecodeVersion?: number;
   plaintextSize?: number;
+  /** Only with `diagnostics: true`. */
   build?: { layoutSeed: number; flattenSeed: number; hashSeed: number };
+  /** Only with `diagnostics: true`. */
   report?: ProtectionReport;
 }
 
@@ -254,11 +257,19 @@ export interface ArtifactLogic {
 /**
  * Serialize a {@link compile} result to a JSON-safe {@link PortableArtifact}.
  * Pure data-shuffling — never re-compiles or changes an emitted byte.
- * @param wasmPath relative path/filename a consumer should fetch the VM wasm from.
+ *
+ * An artifact is meant to be served, so what only helps to take the module apart
+ * is left out unless asked for:
+ * @param opts.wasmPath relative path/filename a consumer should fetch the VM wasm from.
+ * @param opts.srcMap include the table that turns a trap into a `.ts2` line
+ *   (default `false`). It also tells code that came from the source from decoys.
+ * @param opts.diagnostics include `build` (the layout, flatten and hash seeds) and
+ *   `report` (default `false`). `flattenSeed` gives the decoys away: keep such an
+ *   artifact private.
  */
 export function serializeArtifact(
   result: CompileResult,
-  opts?: { wasmPath?: string },
+  opts?: { wasmPath?: string; srcMap?: boolean; diagnostics?: boolean },
 ): PortableArtifact;
 
 /**

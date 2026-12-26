@@ -95,6 +95,28 @@ test("compile emits a well-formed artifact with the expected state index", async
   });
 });
 
+test("the artifact holds no source positions and no build seeds unless asked", async () => {
+  await withTmp(async (dir) => {
+    const input = join(dir, "calc.ts2");
+    await writeFile(input, SRC);
+    const artifact = async (...flags) => {
+      const out = join(dir, "calc.vault.json");
+      const r = runBin(["compile", input, "-o", out, "--key-b", "0x1", ...flags]);
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(await readFile(out, "utf8"));
+    };
+
+    const plain = await artifact();
+    assert.deepEqual(plain.srcMap, []);
+    assert.equal(plain.build, undefined);
+    assert.equal(plain.report, undefined);
+
+    assert.ok((await artifact("--src-map")).srcMap.some((e) => e.line === 6));
+    const { build } = await artifact("--diagnostics");
+    assert.deepEqual(Object.keys(build), ["layoutSeed", "flattenSeed", "hashSeed"]);
+  });
+});
+
 test("the artifact round-trips: deserialize -> load -> run -> correct results", async (t) => {
   if (!HAVE_WASM) {
     t.skip("VM wasm not built (run `npm run build:vm`)");
@@ -153,7 +175,16 @@ test("--no-flatten disables control-flow flattening in the report", async () => 
     const input = join(dir, "calc.ts2");
     await writeFile(input, SRC);
     const out = join(dir, "flat.json");
-    const r = runBin(["compile", input, "-o", out, "--no-flatten", "--key-b", "0x1"]);
+    const r = runBin([
+      "compile",
+      input,
+      "-o",
+      out,
+      "--no-flatten",
+      "--diagnostics",
+      "--key-b",
+      "0x1",
+    ]);
     assert.equal(r.status, 0, r.stderr);
     const a = JSON.parse(await readFile(out, "utf8"));
     assert.equal(a.report.flattenEnabled, false);
