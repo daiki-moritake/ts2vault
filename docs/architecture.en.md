@@ -205,8 +205,9 @@ free of them, which would itself be a hint.
 
 What counts is the loops of the source. Flattening turns every program into a dispatcher loop, so the
 emitted code cannot tell; the flattener passes on how often each instruction can run (`runs`). The
-dispatcher itself does get the low rate. In a `flatten: false` build the assembler finds the loops in the
-code (`loopBodyMask`: every span closed by a backward jump).
+dispatcher itself does get the low rate. In a `flatten: false` build the straight-line generator does the
+same: it finds the loops in its own code (`loopBodyMask`: every span closed by a backward jump) and the
+calls of each function in the call graph (`runsPerTick`).
 
 At the full rate code takes two to three times the bytes it takes at the loop rate. A module that would
 have more than about 32 KB of code gets a lower rate outside loops, down to the loop rate, so that

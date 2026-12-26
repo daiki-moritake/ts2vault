@@ -30,7 +30,8 @@ splitting and MBA are in both builds.
 | Lowest and highest program | 1.79× (`quiz-grading`) and 2.71× (`secret-code`) |
 | Single builds, 5th to 95th percentile | 1.39× to 3.27×, over all programs |
 
-The programs with the lowest figures are the ones that consist mostly of loops (§2).
+The four lowest figures belong to the only four programs with a loop (§2): `quiz-grading`, which is
+mostly one loop, then `breakout`, `game` and `fixed-point`.
 
 **Second figure: one operation on its own.** `bench/deobf-cost/kernels.mjs` assembles just
 `g0 = g0 OP g1`, 400 times per operator, and counts the values that have to be computed to
@@ -75,7 +76,7 @@ tick, mean of 3,000 builds):
 | | Growth of the nine programs | Steps, `counter-loop` | Steps, `pricing-rules` (no loop) |
 | --- | --- | --- | --- |
 | Everything counts as a loop (before) | 1.2× | 10,527 | 1,542 |
-| Nothing does (both divisors set to 1) | 2.6× | 25,389 | 3,073 |
+| Nothing does (both divisors set to 1) | 2.6× | 25,153 | 3,084 |
 | **Loops of the source (now)** | **2.3×** | 10,664 | 2,697 |
 
 Raising the rates everywhere would have made hot loops more than twice as slow, for little more.

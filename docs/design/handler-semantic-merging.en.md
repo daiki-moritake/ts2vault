@@ -289,8 +289,8 @@ implementation are noted inline.
     in [deobf-cost-metric.en.md](deobf-cost-metric.en.md) §2.
   - **Size (changed later):** at the full rate code takes two to three times the bytes it takes at the
     loop rate. A module that would have more than half the 64 KB limit of code gets a lower rate
-    outside loops, down to the loop rate. So these passes do not decide whether a large table read
-    fits.
+    outside loops, down to the loop rate. So the higher rate outside loops does not decide whether a
+    large table read fits.
   - **Default on:** `Assembler` and `compile` default `fuse` to true; `fuse: false` opts
     out (byte-identical); `fuseRate` is exposed as an option.
   - **Test follow-ups:** M32 (MUL-substitution isolation) gains `fuse: false`; the M45-C

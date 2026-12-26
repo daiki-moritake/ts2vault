@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { compile, CompileError } from "../src/index.js";
 import { Assembler } from "../src/assembler.js";
 import { load, runTick, CODEGENS } from "../fuzz/vm.js";
@@ -226,6 +227,47 @@ test("limits: a const array can be iterated whole within one tick", () => {
   };
   const [short, long] = [steps(100), steps(800)];
   long.forEach((most, i) => assert.ok(most < 16 * short[i], `${short[i]} to ${most} steps`));
+});
+
+test("limits: the language guide states what a table read costs", () => {
+  // How much filler a read carries depends on how often it runs and on the size of the
+  // module, so the guide has to give more than one figure, and they move with the rates.
+  const perElement = (n, tick, reads) => {
+    const src = `const T: i32[] = ${table(n)}; let x: i32; let y: i32;
+      export function tick(): void { ${tick} }`;
+    let steps = 0;
+    for (const s of SIZE_SEEDS.slice(0, 20)) {
+      const m = load(compile(src, pinned(s)));
+      assert.equal(m.tick(), "ok");
+      steps += m.lastTickSteps;
+    }
+    return steps / 20 / n / reads;
+  };
+  const once = perElement(200, "y = T[x];", 1);
+  const onceInBigTable = perElement(1000, "y = T[x];", 1);
+  const inLoop = perElement(150, "for (let i = 0; i < 150; i++) { y = y + T[i]; }", 150);
+
+  const guide = (doc, pattern) => {
+    const text = readFileSync(new URL(`../../../docs/${doc}`, import.meta.url), "utf8");
+    const quoted = text.replace(/\s+/g, " ").match(pattern);
+    assert.ok(quoted, `${doc} does not state the cost`);
+    const near = (measured, figure, what) =>
+      assert.ok(
+        Math.abs(measured / figure - 1) < 0.1,
+        `${doc}: ${what} ${measured.toFixed(1)}, not ${figure}`,
+      );
+    near(inLoop, quoted[1], "in a loop");
+    near(once, quoted[2], "outside loops");
+    near(onceInBigTable, quoted[3], "of 1,000 elements");
+  };
+  guide(
+    "language.en.md",
+    /about (\d+) instructions per element in a loop and about (\d+) outside one,.* to about (\d+) at 1,000\./,
+  );
+  guide(
+    "language.md",
+    /ループの中では約 (\d+) 命令、ループの外では約 (\d+) 命令.*1,000 要素では約 (\d+) になる/,
+  );
 });
 
 test("limits: the position is found with the source map turned off too", () => {
