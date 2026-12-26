@@ -105,10 +105,10 @@ WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`.
 
 A browser can take the drawing context away, for example when the GPU driver crashes. The canvas driver
 then builds the same renderer again on the same canvas and repaints the last picture. Until that is
-done, the loop stands still and the logic keeps its state; the app does not have to do anything. After
-four attempts in a row that did not last, or when the browser has not given a WebGL context back
-within ten seconds, the app gets an `error`/`onError`. In the second case the picture still returns by
-itself if the context does.
+done, the loop stands still and the logic keeps its state; the app does not have to do anything. The
+app gets an `error`/`onError` in two cases: when four attempts in a row fail or do not last five
+seconds, and when the browser has not given a WebGL context back within ten seconds. In the second case
+the picture still returns by itself if the context does.
 
 ## Quality assurance and CI
 

@@ -10,7 +10,7 @@ const GAME = "let n: i32;\nexport function tick(): void { n = n + 1; clear(n); }
 
 /**
  * A driver on renderers the test controls, and a clock it moves by hand.
- * `broken` is what the next createBackend() calls throw.
+ * `broken` is what the next createBackend() calls throw, after `slow` milliseconds.
  */
 async function withRenderers(t, { backend = "webgl" } = {}, fn) {
   await withBrowser(async ({ window, raf }) => {
@@ -20,6 +20,7 @@ async function withRenderers(t, { backend = "webgl" } = {}, fn) {
     const broken = [];
     const create = async (canvas, { prefer }) => {
       asked.push(prefer);
+      if (env.slow) await new Promise((r) => setTimeout(r, env.slow));
       if (broken.length) throw broken.shift();
       let lose;
       const renderer = {
@@ -39,7 +40,7 @@ async function withRenderers(t, { backend = "webgl" } = {}, fn) {
       error: (e) => events.push(e),
       change: (view) => (env.view = view),
     };
-    const env = { made, asked, events, broken, window, raf, view: null };
+    const env = { made, asked, events, broken, slow: 0, window, raf, view: null };
     env.driver = createCanvasDriver({ ...logicOf(GAME), width: 1, height: 1, backend }, on, create);
     env.driver.attach(document.createElement("canvas"));
     await settle();
@@ -112,23 +113,39 @@ test("a renderer that cannot be replaced is given up after four attempts", async
   });
 });
 
+test("an attempt that fails slowly counts as well", async (t) => {
+  await withRenderers(t, {}, async (env) => {
+    const { made, asked, broken, events, wait } = env;
+    for (let i = 0; i < 9; i++) broken.push(new Error("no adapter"));
+    env.slow = 40_000;
+    made[0].lose(new Error("lost"));
+    for (let i = 0; i < 20; i++) await wait(20_000);
+    assert.equal(asked.length, 1 + 4);
+    assert.equal(events.length, 2);
+    assert.match(events[1].message, /in 4 attempts/);
+  });
+});
+
 test("a renderer lost again and again is given up, but not one lost now and then", async (t) => {
   await withRenderers(t, {}, async ({ made, events, wait }) => {
-    for (let i = 0; i < 10; i++) {
+    const loseAfter = async (seconds) => {
+      await wait(seconds * 1000);
       made.at(-1).lose(new Error("lost"));
-      await wait(60_000);
+      await wait(4000); // the longest pause before an attempt, so that the next one is up
+    };
+    // A phone may do this whenever somebody switches to another app.
+    for (const seconds of [60, 25, 5]) {
+      for (let i = 0; i < 10; i++) await loseAfter(seconds);
+      assert.equal(events.length, 1, `every ${seconds} seconds`);
     }
-    assert.equal(made.length, 11);
-    assert.equal(events.length, 1);
+    assert.equal(made.length, 31);
 
-    // A GPU that crashes on this very picture looks like this.
-    for (let i = 0; i < 10; i++) {
-      made.at(-1).lose(new Error("lost"));
-      await wait(4000);
-    }
-    assert.equal(made.length, 11 + 4);
+    // A GPU that crashes on this very picture looks like this. The renderer that is up
+    // now is the first of the four, because it does not last either.
+    for (let i = 0; i < 10; i++) await loseAfter(4);
+    assert.equal(made.length, 31 + 3);
     assert.equal(events.length, 2);
-    assert.match(events[1].message, /renderer was lost/);
+    assert.match(events[1].message, /renderer was lost .* in 4 attempts/);
   });
 });
 

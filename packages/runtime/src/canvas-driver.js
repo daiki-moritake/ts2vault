@@ -76,10 +76,10 @@ function factsOf(canvas) {
 // A browser takes a drawing context away when the GPU driver crashes or is updated, or
 // when a page has too many of them. The picture then comes back by itself: the driver
 // builds the renderer again, after these waits. They are also the limit, because a GPU
-// that fails every time must not be asked forever. What happened longer ago than CALM_MS
-// does not count.
+// that fails every time must not be asked forever. Once a renderer has lasted LASTED_MS,
+// its next loss is a new one: a phone may cause one whenever somebody switches apps.
 const REBUILD_MS = [0, 250, 1000, 4000];
-const CALM_MS = 30_000;
+const LASTED_MS = 5000;
 // How long the browser may take to give a WebGL context back before the app is told.
 const RESTORE_MS = 10_000;
 
@@ -109,7 +109,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
   // this canvas would refuse), how often that was tried, and what it waits for.
   let again = null;
   let rebuilds = 0;
-  let lastRebuild = 0;
+  let upSince = 0; // when `be` was made
   let timer = 0;
   const fps = { last: 0, ema: 0 };
   // A copy of the last painted draw commands, so that a resize (which clears a
@@ -243,6 +243,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
         }
         known.backend = made.name;
         be = made;
+        upSince = Date.now();
         made.lost?.then((loss) => {
           if (be === made) rebuild(loss);
         });
@@ -286,6 +287,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
   // logic keeps its state and waits, because nobody would see it move.
   const rebuild = async (loss) => {
     again = factsOf(canvas).backend ?? backend;
+    if (be && Date.now() - upSince >= LASTED_MS) rebuilds = 0;
     release();
     const mine = (attachment = {});
     const stale = () => attachment !== mine;
@@ -308,9 +310,6 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
       clearTimeout(timer);
     }
 
-    const now = Date.now();
-    if (now - lastRebuild > CALM_MS) rebuilds = 0;
-    lastRebuild = now;
     if (rebuilds === REBUILD_MS.length) {
       giveUp(
         `ts2vault: the "${again}" renderer was lost and could not be brought back for good, in ` +
