@@ -21,10 +21,8 @@ const WASM = resolve(
   "../../../crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm",
 );
 
-const prog = compile(readFileSync(resolve(here, "pricing.ts2"), "utf8"), {
-  seed: 9,
-  srcMap: false,
-});
+const source = readFileSync(resolve(here, "pricing.ts2"), "utf8");
+const shipped = compile(source, { seed: 9, srcMap: false });
 const vm = await loadVm(readFileSync(WASM));
 
 // The pricing rules live inside the VM; the reference knows them only to predict
@@ -61,11 +59,11 @@ function tierIndex(cents) {
 }
 
 // The reference price for a cart — the single source of expected values.
-function expected(subtotalCents, itemCount, coupon) {
+function expected(subtotalCents, itemCount, coupon, coupons = COUPONS) {
   if (subtotalCents <= 0) {
     return { discountCents: 0, taxedCents: 0, totalCents: 0, appliedTier: 0 };
   }
-  let rate = tierRate(subtotalCents) + (COUPONS[coupon] || 0);
+  let rate = tierRate(subtotalCents) + (coupons[coupon] || 0);
   if (rate > CAP) rate = CAP;
   const pctCents = mulfp(subtotalCents, rate, FP);
   const bulk = itemCount >= BULK_MIN_ITEMS ? BULK_EXTRA : 0;
@@ -80,7 +78,7 @@ function expected(subtotalCents, itemCount, coupon) {
   };
 }
 
-function price(subtotalCents, itemCount, coupon) {
+function price(subtotalCents, itemCount, coupon, prog = shipped) {
   const m = VaultModule.create(vm, prog.module, prog.seed, prog.globalIndex, prog.nonce, null);
   m.set("subtotalCents", subtotalCents);
   m.set("itemCount", itemCount);
@@ -96,7 +94,7 @@ function price(subtotalCents, itemCount, coupon) {
 }
 
 // A spread of carts: below any tier, each tier boundary, with/without coupons,
-// bulk orders, the stacking cap, and the empty-cart guard.
+// bulk orders, and the empty-cart guard.
 const CASES = [
   [2500, 1, 0], // $25, no tier, no coupon
   [5000, 1, 0], // exactly tier 1
@@ -104,8 +102,8 @@ const CASES = [
   [10000, 2, 0], // tier 2
   [20000, 1, 0], // tier 3
   [15000, 1, 1001], // tier 2 + WELCOME coupon
-  [30000, 12, 2002], // tier 3 + VIP + bulk (stacking, maybe capped)
-  [50000, 50, 2002], // huge cart: stacked % hits the 50% cap
+  [30000, 12, 2002], // tier 3 + VIP + bulk, all stacked
+  [50000, 50, 2002], // a big cart at the highest shipped rate, 15% + 12%
   [12345, 10, 0], // bulk only
   [0, 5, 1001], // empty cart guard
   [-100, 1, 0], // negative guard
@@ -119,6 +117,19 @@ for (const [sub, items, coupon] of CASES) {
   // discount never exceeds the subtotal.
   assert.ok(got.discountCents <= Math.max(0, sub), "discount exceeds subtotal");
 }
+
+// The 50% cap. The shipped rates cannot reach it, so raise the VIP coupon to 60% in a
+// copy of the rules: 15% + 60% has to come out as exactly half.
+const VIP_60 = 39322; // round(0.60 * 65536)
+const raisedSource = source.replace(
+  "COUPON_VIP_RATE: i32 = 7864",
+  `COUPON_VIP_RATE: i32 = ${VIP_60}`,
+);
+assert.notEqual(raisedSource, source, "the VIP rate was found and raised");
+const raised = compile(raisedSource, { seed: 9, srcMap: false });
+const capped = price(20000, 1, 2002, raised);
+assert.deepEqual(capped, expected(20000, 1, 2002, { ...COUPONS, 2002: VIP_60 }));
+assert.equal(capped.discountCents, 10000, "stacked percentages stop at 50%");
 
 // Determinism: the same cart always prices identically.
 assert.deepEqual(price(15000, 1, 1001), price(15000, 1, 1001));

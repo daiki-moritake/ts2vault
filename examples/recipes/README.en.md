@@ -32,7 +32,8 @@ node examples/recipes/pricing-rules/verify.mjs
 node examples/recipes/ab-bucketing/verify.mjs
 ```
 
-Each prints a single `OK` line on success (enforced by `assert`).
+Each one checks itself with `assert` and ends with a line that says `OK` (`PASS` for
+fixed-point) on success.
 
 ### Equivalence certificate (did obfuscation break the logic?)
 
@@ -107,11 +108,13 @@ the score** — neither the key nor the formula is exposed.
 A token bucket whose capacity, refill rate, and burst thresholds are hidden.
 Call it once per action attempt with the current time; the VM refills, decides
 whether to allow, and flags suspicious bursts (`abuse`). Because the parameters
-aren't in the JS, a user can't read off the exact limit or patch the threshold.
+aren't in the JS, a user can't read the limit out of the code or patch the threshold
+there. How many actions are allowed can still be counted by trying.
 
-> Unlike the other two this recipe is **stateful**: the bucket level and
+> Unlike the other recipes this one is **stateful**: the bucket level and
 > timestamps carry across ticks, so **one `VaultModule` instance is one
-> session**. The host seeds `tokens` to capacity at the start.
+> session**. The VM fills the bucket on the first call. If the host wrote the
+> starting value into `tokens`, that value (the hidden capacity) would be in the bundle.
 
 ### 4. fixed-point — fraction-needing math (fixed-point)
 
@@ -169,8 +172,10 @@ function pctOf(cents: i32, rateQ: i32): i32 { return mulfp(cents, rateQ, FP); }
 > **Never hold money in a float** (the subset is i32-only). Percentages are
 > fixed-point (the same Q format as [fixed-point](fixed-point/)) multiplied with
 > `mulfp`, so `cents * rate` stays **cents-exact** without overflowing i32. Coupon
-> and tier discounts stack and are clamped at a cap (e.g. 50% total). `verify.mjs`
-> cross-checks every case against a BigInt reference to prove cents-exactness.
+> and tier discounts stack and stop at 50% in total. (The shipped rates reach 15% + 12%
+> = 27% at most, so the cap is a safety net for when somebody raises them.) Fractions of a
+> cent are dropped. `verify.mjs` checks every case to the cent against a BigInt reference,
+> and the cap with a copy of the rules that has a higher rate.
 >
 > ⚠️ This is **defense in depth**, not a billing authority. Charge from a price
 > your server computes; use this to keep the displayed price honest and the rules

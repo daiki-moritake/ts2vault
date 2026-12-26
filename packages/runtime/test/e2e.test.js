@@ -2889,12 +2889,8 @@ test("recipe rate-limit: capacity burst, refill, abuse detection, paced client c
   const src = await readFile(resolve(RECIPE_DIR, "rate-limit/rate_limit.ts2"), "utf8");
   const { module, seed, globalIndex, nonce } = compile(src, { seed: 5 });
   const vm = await freshVm();
-  const newSession = () => {
-    const m = VaultModule.create(vm, module, seed, globalIndex, nonce);
-    m.set("tokens", 10).set("lastRefill", 0).set("windowStart", 0);
-    m.set("windowCount", 0).set("strikes", 0);
-    return m;
-  };
+  // The host sets nothing up: the capacity is hidden, so it must not need to know it.
+  const newSession = () => VaultModule.create(vm, module, seed, globalIndex, nonce);
   const act = (m, now) => {
     m.set("now", now);
     assert.equal(m.tick(), "ok");

@@ -51,14 +51,17 @@ const COUPON_WELCOME: i32 = 1001; // "WELCOME": +8%
 const COUPON_VIP: i32 = 2002; // "VIP": +12%
 const COUPON_WELCOME_RATE: i32 = 5243; // round(0.08 * 65536)
 const COUPON_VIP_RATE: i32 = 7864; // round(0.12 * 65536)
-const COUPON_CAP_RATE: i32 = 32768; // never let stacked % exceed 50% (Q16)
+// A safety net: the rates above add up to 27% at most, so the cap only matters once
+// somebody raises them.
+const COUPON_CAP_RATE: i32 = 32768; // stacked % never exceeds 50% (Q16)
 
 // Tax, applied to the discounted subtotal.
 const TAX_RATE: i32 = 5767; // round(0.088 * 65536) == 8.8% sales tax
 
-// A percentage of a cents amount: round(amount * rateQ16 / 2^FP). mulfp keeps the
-// 64-bit intermediate so a large cart * rate never overflows i32; we add half a
-// unit before the implicit shift so it rounds to the nearest cent.
+// A percentage of a cents amount, rounded DOWN to a whole cent: floor(cents * rate /
+// 2^FP). mulfp keeps the product in 64 bits, so a large cart cannot overflow i32.
+// The rates themselves are rounded to 1/65536, so 15% of $200.00 is $29.99, not
+// $30.00. If your prices need another rounding rule, this is the place for it.
 function pctOf(cents: i32, rateQ: i32): i32 {
   return mulfp(cents, rateQ, FP);
 }
