@@ -7,7 +7,8 @@ name: CI
 #   test     Rust unit tests, then the compiler, plugin and runtime suites (real wasm)
 #   fuzz     2000 random programs, reference interpreter against the real VM
 #   browser  the three demos and the playground, built and driven in headless Chromium
-#   install  docs/quickstart, both languages, followed word for word in an empty folder
+#   install  docs/quickstart and docs/cli, both languages, followed word for word in an
+#            empty folder
 #
 # SECURITY: a pull request can change this file, so nothing written here can keep a fork
 # from running its own code. What limits the damage is where that code runs: a throwaway

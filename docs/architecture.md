@@ -100,11 +100,22 @@ pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fp
 難読化を層ごとに積み上げるほど、「意味は保ったまま形だけ変える」不変条件を機械的に検証し続ける
 ことが実用品質の肝になる。
 
+main / develop への push と、fork を含むすべての PR で、GitHub ホストの runner が次の 5 ジョブを並列に
+回す。難読化した VM は、週 1 回の別のワークフローで検査する。詳細は [ci.md](ci.md)。
+
+| ジョブ | 内容 |
+| --- | --- |
+| `lint` | Prettier・ESLint・rustfmt・clippy |
+| `test` | Rust の単体テストと、compiler・plugin・runtime の JS テスト（実 wasm） |
+| `fuzz` | 参照解釈器と実 VM の差分ファジング（2,000 シード） |
+| `browser` | 3 つのデモとプレイグラウンドを、ヘッドレスの Chromium で操作 |
+| `install` | [quickstart.md](quickstart.md) と [cli.md](cli.md) のコマンドとコードを、書いてあるとおりに実行 |
+
 - **差分ファジングの CI 常設化。** ランダムな in-subset プログラムを生成し、コンパイラと一切コード
   を共有しない参照解釈器（`fuzz/reference.js`）と実 wasm VM を tick ごとに state/trap/draw で照合
   する（両コード生成・全 `flattenChunk`、trap 後はホストの `recover` と同じく VM を作り直して継続）。
-  push ごとに回る専用ジョブ（`test`/`browser` と並列）で、`FUZZ_START` を GitHub のラン番号由来に
-  して **seed 窓をローテーション**し、累積カバレッジを稼ぐ。ミスマッチ時は再現 seed を出力する。
+  `FUZZ_START` を GitHub のラン番号から決めて、実行ごとに **seed 窓をずらし**、累積カバレッジを稼ぐ。
+  ミスマッチ時は再現 seed を出力する。
 - **ビルドの決定性。** 全難読化層は seed 駆動でアンビエントな乱数を使わない。同一 source に同一の
   seed と鍵（`seed`・`layoutSeed`・`flattenSeed`・`hashSeed`・`keyB`・`nonce`）、同一のオプション
   （`flattenChunk` など）を与えれば、`compile()` は**バイト完全一致**の module を返す（再現ビルドの
@@ -113,7 +124,7 @@ pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fp
   動かすと必ずバイトが変わる（固定出力ではなく入力の関数である）ことも確認する。
 - **シュリンク検知。** 生成が happy path だけに縮むのを防ぐため、観測した trap を種別集計
   （`trapCounts`）し、`div-by-zero`・`bad-global` 等が十分な回数発火し続けることを下限アサートする。
-  CI の sweep でも `FUZZ_MIN_OK` で「比較 tick の過半が完走」する下限ゲートをかける。
+  CI の sweep でも `FUZZ_MIN_OK` で、比較した tick の 40% 以上が完走することを求める。
 - **全 trap 種の発火網羅。** 各 trap を確実に発火させる最小の不正モジュール／コードを Rust テストで
   構築し、分類に名前があるだけでなく VM が実際にその trap を返すことを確認する。
 
@@ -200,7 +211,8 @@ crates/ts2vault-vm/     Rust 製 独自命令セット VM（wasm32 ビルド対�
 packages/compiler/      TS サブセット → 独自バイトコード コンパイラ
 packages/runtime/       JS ランタイム（wasm ロード・線形メモリ境界・React フック・描画バックエンド）
 packages/vite-plugin/   @ts2vault/vite（.ts2 を暗号化バイトコードへ、VM wasm 配信も自動）
-examples/demo-react/    Vite + React 動作デモ（汎用基盤のゲーム応用例）
+examples/               動作デモ（React / Vue / Svelte）・プレイグラウンド・非ゲームのレシピ
+scripts/                クイックスタートの実行（test:install）・リリースの検査
 tools/                  自前 LLVM パスプラグイン + Docker（VM 自体の難読化。任意）
 docs/                   ドキュメント
 ```

@@ -14,7 +14,7 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
 
 | Workflow | Runner | Trigger | Runs |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e / install (follows the quickstart) |
+| **`ci.yml`** | ubuntu | push to main / develop, **all PRs (incl. forks)** | lint / test / fuzz (2000 seeds) / browser e2e / install (follows the quickstart and the CLI page) |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **weekly + on demand only** | builds the VM through the LLVM passes and runs the runtime suite on it |
 | **`pages.yml`** | ubuntu | push to main, on demand | publishes the playground |
 | **`release-artifacts.yml`** | ubuntu | `v*` tags, on demand | packs the npm tarballs; does not publish |
@@ -28,11 +28,11 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
   develop are never cancelled, so every push there keeps its own result.
 - **GitHub does not currently enforce a green CI before merging** (main has no
   branch protection). Check that all five jobs passed before you merge.
-- **The install job follows [quickstart.md](quickstart.md) and
-  [quickstart.en.md](quickstart.en.md) word for word.** It takes the commands and the code
-  out of the pages, so to change the instructions you edit only the page. The apps are
-  created with the newest `create-vite` 9 on npm, so a new upstream release can make the job
-  fail. When that happens, readers are seeing the same failure.
+- **The install job follows [quickstart.en.md](quickstart.en.md), [cli.en.md](cli.en.md) and
+  their Japanese originals word for word.** It takes the commands and the code out of the
+  pages, so to change the instructions you edit only the page. The apps are created with
+  the newest `create-vite` 9 on npm, so a new upstream release can make the job fail. When
+  that happens, readers are seeing the same failure.
 - Every action is pinned to a commit SHA. When updating one, change the SHA and the
   version comment next to it together.
 

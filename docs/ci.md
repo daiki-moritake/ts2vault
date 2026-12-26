@@ -13,7 +13,7 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
 
 | ワークフロー | ランナー | トリガ | 回すもの |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e / install（クイックスタートの実行） |
+| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e / install（クイックスタートと CLI の手順の実行） |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルドとランタイムスイート |
 | **`pages.yml`** | ubuntu | main への push、手動 | プレイグラウンドの公開 |
 | **`release-artifacts.yml`** | ubuntu | `v*` タグ、手動 | npm パッケージ（tarball）の作成。publish はしない |
@@ -25,8 +25,8 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
   実行は中断されないので、どの push にも結果が残ります。
 - **マージ前の CI 成功は、今のところ GitHub 側では強制されていません**（main にブランチ保護が
   ない）。5 ジョブの成功を確認してからマージしてください。
-- **install ジョブは、[quickstart.md](quickstart.md) と [quickstart.en.md](quickstart.en.md) の
-  手順をそのまま実行します。** コマンドとコードはページから取り出すので、手順を変えるときは
+- **install ジョブは、[quickstart.md](quickstart.md) と [cli.md](cli.md)、その英語版の手順を
+  そのまま実行します。** コマンドとコードはページから取り出すので、手順を変えるときは
   ページだけを直せば済みます。アプリは npm にある最新の `create-vite` 9 系で作るため、上流の
   新しいリリースで失敗することもあります。そのときは、読者の手元でも同じことが起きています。
 - アクションはすべてコミット SHA で固定しています。更新するときは SHA と横のバージョン

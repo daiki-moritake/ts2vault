@@ -108,12 +108,24 @@ WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`.
 The more obfuscation layers are stacked, the more the practical quality hinges on mechanically and
 continuously verifying the invariant "preserve the meaning, change only the shape."
 
+For every push to main or develop and every pull request, forks included, GitHub-hosted runners run
+these five jobs in parallel. A separate workflow checks the obfuscated VM once a week. Details are in
+[ci.en.md](ci.en.md).
+
+| Job | What it runs |
+| --- | --- |
+| `lint` | Prettier, ESLint, rustfmt, clippy |
+| `test` | the Rust unit tests, then the JS suites of compiler, plugin and runtime (real wasm) |
+| `fuzz` | differential fuzzing of the reference interpreter against the real VM (2,000 seeds) |
+| `browser` | the three demos and the playground, driven in headless Chromium |
+| `install` | the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md), run as written |
+
 - **Differential fuzzing as a permanent CI job.** It generates random in-subset programs and, per
   tick, compares a reference interpreter (`fuzz/reference.js`, which shares no code with the compiler)
   against the real wasm VM on state/trap/draw (both codegens, all `flattenChunk`; after a trap it
-  rebuilds the VM to continue, like the host's `recover`). A dedicated job runs on every push (in
-  parallel with `test`/`browser`), rotating the **seed window** via `FUZZ_START` derived from the
-  GitHub run number to accumulate coverage. On a mismatch it prints a reproducing seed.
+  rebuilds the VM to continue, like the host's `recover`). `FUZZ_START` is derived from the GitHub run
+  number, so every run gets another **seed window** and coverage accumulates. On a mismatch it prints
+  a reproducing seed.
 - **Build determinism.** Every obfuscation layer is seed-driven and uses no ambient randomness. Given
   the same source, the same seeds and keys (`seed`, `layoutSeed`, `flattenSeed`, `hashSeed`, `keyB`,
   `nonce`) and the same options (such as `flattenChunk`), `compile()` returns a **byte-identical**
@@ -123,8 +135,8 @@ continuously verifying the invariant "preserve the meaning, change only the shap
   function of the input, not fixed).
 - **Shrink detection.** To prevent generation from shrinking to the happy path only, observed traps
   are tallied by kind (`trapCounts`) and a lower bound asserts that `div-by-zero`, `bad-global`, etc.
-  keep firing often enough. The CI sweep also gates with `FUZZ_MIN_OK` that a majority of compared
-  ticks run to completion.
+  keep firing often enough. The CI sweep also demands, with `FUZZ_MIN_OK`, that at least 40% of the
+  compared ticks run to completion.
 - **Coverage of firing every trap kind.** Rust tests construct the minimal malformed module/code that
   reliably fires each trap, confirming that the VM actually returns it, not merely that the name
   exists in the classification.
@@ -212,7 +224,8 @@ crates/ts2vault-vm/     the custom-ISA VM in Rust (built for wasm32)
 packages/compiler/      TS subset → custom bytecode compiler
 packages/runtime/       JS runtime (wasm load, linear-memory boundary, React hooks, drawing backends)
 packages/vite-plugin/   @ts2vault/vite (.ts2 → encrypted bytecode, also serves the VM wasm)
-examples/demo-react/    Vite + React demo (a game application of the general-purpose platform)
+examples/               demos (React / Vue / Svelte), the playground, and non-game recipes
+scripts/                running the quickstart (test:install), and the release check
 tools/                  in-house LLVM pass plugin + Docker (opt-in obfuscation of the VM itself)
 docs/                   documentation
 ```

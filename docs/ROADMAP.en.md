@@ -89,7 +89,8 @@ runtime-only).
 | M71 | All of CI on GitHub-hosted runners: 2,000 fuzzing seeds per run, and a weekly check of the obfuscated VM |
 | M72 | A more robust runtime and plugin: the compiled VM is reused, React StrictMode and SSR work, the build checks that the shipped VM can open the module, and `?vault` imports have types (`@ts2vault/vite/client`) |
 | M73 | A more robust compiler and VM: arguments of built-ins are evaluated once and in order, programs beyond the VM's limits are refused at build time, a reworked tamper check, and a reason when loading fails |
-| M75 | Installing and getting started: CI runs the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md) on every change, the CLI's artifact no longer holds the obfuscation seeds, a working editor setup, a licence and a README in every package, and a check that a tag matches the package versions |
+| M74 | Protection claims corrected to what a default build really ships: the amount of obfuscation is measured again with the default options, and so is the CI baseline. A production build and the CLI's artifact no longer hold the table of source positions, which helps an analyst (`srcMap: true` / `--src-map` adds it). The CLI's artifact no longer holds the obfuscation seeds and the protection report either (`--diagnostics` adds them) |
+| M75 | Installing and getting started: CI runs the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md) on every change, the CLI's `--copy-wasm` checks that the VM can open the module, a working editor setup, a licence and a README in every package, and a check that a tag matches the package versions |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 
