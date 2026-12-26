@@ -157,6 +157,8 @@ args win):
 | `FUZZ_TICKS` | 150 | compared ticks per program |
 | `FUZZ_MIN_OK` | (unset) | generator-shrink guard. **A ratio when < 1** (e.g. `0.4` = 40% of compared ticks), an absolute count when >= 1. Below it, exit 3 |
 
+A value that would make it check nothing, such as no number or 0 seeds, stops it with exit 2.
+
 On a mismatch it prints the exact reproducing seed:
 `node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. Re-running a CI
 run keeps its run number, so it covers the same seeds again.
