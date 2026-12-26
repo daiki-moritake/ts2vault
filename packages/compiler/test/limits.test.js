@@ -9,7 +9,7 @@ import { compile, CompileError } from "../src/index.js";
 import { Assembler, FLATTENED_DENSE_OPS } from "../src/assembler.js";
 import { flatten } from "../src/flatten.js";
 import { compileSource } from "../src/frontend-ts.js";
-import { load, CODEGENS } from "../fuzz/vm.js";
+import { load, runTick, CODEGENS } from "../fuzz/vm.js";
 
 const rejects = (src, line, reason, opts) =>
   assert.throws(
@@ -183,6 +183,33 @@ test("limits: a small program is obfuscated at the full rates wherever it is lai
     const module = (opts) => new Assembler(2, s, opts).assemble(instrs(s));
     assert.deepEqual(module({ denseOps: FLATTENED_DENSE_OPS }), module({}));
   }
+});
+
+test("limits: a const array can be iterated whole within one tick", () => {
+  // Every length around the runs the loop reads the table in, in order.
+  for (const n of [1, 7, 8, 9, 15, 16, 17, 24, 25, 33, 100]) {
+    const values = JSON.parse(table(n)).map((v, i) => (i % 3 ? v : -v));
+    let want = 0;
+    for (const v of values) want = (Math.imul(want, 31) + v) | 0;
+    const src = `const T: i32[] = [${values}]; let h: i32; let n: i32;
+      export function tick(): void { for (const v of T) { h = h * 31 + v; n++; } }`;
+    for (const { trap, state } of runTick(src)) {
+      assert.deepEqual([trap, state.h, state.n], ["ok", want, n], `${n} elements`);
+    }
+  }
+  // The steps grow with the length. They grew with its square, so that 200
+  // elements passed STEP_LIMIT on every tick.
+  const steps = (n) => {
+    const src = `const T: i32[] = ${table(n)}; let y: i32;
+      export function tick(): void { for (const v of T) { y = y + v; } }`;
+    return CODEGENS.map((gen) => {
+      const m = load(compile(src, { ...gen, ...pinned(3) }));
+      assert.equal(m.tick(), "ok", `${n} elements`);
+      return m.lastTickSteps;
+    });
+  };
+  const [short, long] = [steps(100), steps(800)];
+  long.forEach((most, i) => assert.ok(most < 16 * short[i], `${short[i]} to ${most} steps`));
 });
 
 test("limits: the position is found with the source map turned off too", () => {

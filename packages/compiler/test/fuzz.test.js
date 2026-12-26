@@ -74,6 +74,8 @@ const SHAPES = {
     n.expression.getText() === "ping" &&
     n.getSourceFile().text.slice(0, n.pos).includes("function h0("),
   "a loop over a const array": (n) => ts.isForOfStatement(n) && n.expression.getText() === "LUT",
+  "a loop over a long const array": (n) =>
+    ts.isForOfStatement(n) && n.expression.getText() === "LONG",
 };
 
 test("fuzz: the generator produces every shape the compiler rewrites", () => {

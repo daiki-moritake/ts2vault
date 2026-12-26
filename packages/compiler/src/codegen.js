@@ -319,9 +319,9 @@ export function emitExpr(instrs, node) {
       instrs.push({ op: node.op }); // MULFP / DIVFP
       break;
     case "ternary": {
-      if (mayTrapOrEffect(node.whenTrue) || mayTrapOrEffect(node.whenFalse)) {
+      if (node.lazy || mayTrapOrEffect(node.whenTrue) || mayTrapOrEffect(node.whenFalse)) {
         // Lazy ?: (M16): an arm could trap or has a side effect, so only the
-        // selected arm may run.
+        // selected arm may run. `lazy` asks for it where the arms are merely long.
         //   cond; JZ else; a; JMP end; else: b; end:
         const els = exprLabel("te");
         const end = exprLabel("tx");

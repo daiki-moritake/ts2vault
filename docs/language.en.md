@@ -114,7 +114,11 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
     range traps `bad-global` at runtime (recoverable).
 - So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
   subject to obfuscation.
-- `for (const v of KEY) { ... }` visits the elements in order.
+- **A read with a runtime index costs steps in proportion to the length**: about 25 instructions per
+  element, for every read. A loop that reads `KEY[i]` for each `i` therefore costs the square of the
+  length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
+- `for (const v of KEY) { ... }` visits the elements in order, without that cost: about 500 instructions
+  per element plus the body, so about 1,000 elements with a short body fit in one tick.
 - It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
   fixed-length state slot (`let a: i32[N]`, below). Nested arrays (`[[1,2],[3,4]]`) aren't allowed.
 

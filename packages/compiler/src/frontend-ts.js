@@ -1584,7 +1584,7 @@ class Builder {
       kind: "local-store",
       slot: elemSlot,
       expr: arr.values
-        ? selectValue(arr.values, index)
+        ? selectInRun(arr.values, index)
         : { kind: "index", base: arr.base, len: arr.len, index },
     };
 
@@ -2774,16 +2774,38 @@ function arrayI32(typeNode) {
 
 // The element of a const array at `index` (a slot read known to be in range), as
 // Σ (index == k) * values[k]: exactly one term is nonzero, so the sum is
-// values[index], with no jump and no array in memory.
-function selectValue(values, index) {
+// values[index], with no jump and no array in memory. `first` is the index of
+// values[0], for a part of a table.
+function selectValue(values, index, first = 0) {
   const term = (v, k) => ({
     kind: "binop",
     op: "MUL",
-    left: { kind: "binop", op: "EQ", left: index, right: { kind: "num", v: k } },
+    left: { kind: "binop", op: "EQ", left: index, right: { kind: "num", v: first + k } },
     right: { kind: "num", v: v | 0 },
   });
-  const [first, ...rest] = values.map(term);
-  return { kind: "pipe", expr: first, steps: rest.map((arg) => ({ op: "ADD", arg })) };
+  const [head, ...rest] = values.map(term);
+  return { kind: "pipe", expr: head, steps: rest.map((arg) => ({ op: "ADD", arg })) };
+}
+
+// Most elements a for-of loop over a const array sums over in one iteration.
+const TABLE_RUN = 8;
+
+// The element of a const array at `index`, for a for-of loop. The loop reads
+// every element, so with the whole sum each time its steps would grow with the
+// square of the length, and a table of 200 would already pass STEP_LIMIT. A
+// binary search therefore picks a short run of the table first (`lazy`: with a
+// real jump, so that the runs not picked cost no steps). There is no bounds
+// check: the loop condition keeps `index` in range.
+function selectInRun(values, index, first = 0) {
+  if (values.length <= TABLE_RUN) return selectValue(values, index, first);
+  const half = TABLE_RUN * Math.ceil(values.length / TABLE_RUN / 2);
+  return {
+    kind: "ternary",
+    lazy: true,
+    cond: { kind: "binop", op: "LT", left: index, right: { kind: "num", v: first + half } },
+    whenTrue: selectInRun(values.slice(0, half), index, first),
+    whenFalse: selectInRun(values.slice(half), index, first + half),
+  };
 }
 
 // Row-major strides for dimensions [d0, d1, ..., dk]: the multiplier for each

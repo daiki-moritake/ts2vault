@@ -433,7 +433,7 @@ export function generate(seed) {
       return `${pre}for (let ${iv}: i32 = 0; ${iv} < ${n}; ${iv}++) ${body}`;
     }
     if (kind === "forof") {
-      const a = pick([...arrays, { name: "LUT" }]);
+      const a = pick([...arrays, { name: "LUT" }, { name: "LONG" }]);
       const x = chance(0.5) ? pick(LOOP_POOL) : fresh();
       const mark = env.vars.length;
       env.vars.push({ name: x, ro: false }); // a `let` copy: assignable, harmless
@@ -576,6 +576,10 @@ export function generate(seed) {
   // with the reference interpreter. A constant expression element (KW) exercises
   // the const-fold path for elements too.
   header.push(`const LUT: i32[] = [3, -5, 11, KW, 0, 42];`);
+  // Longer than the runs a for-of loop over a table is split into.
+  header.push(
+    `const LONG: i32[] = [${Array.from({ length: 19 }, (_, i) => i * i - 90).join(", ")}];`,
+  );
   header.push(`enum Dir { Up, Down = 10, Left, Right }`);
   for (const s of scalars) header.push(`let ${s}: i32;`);
   header.push(`let buf: i32[16];`);
