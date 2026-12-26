@@ -1,0 +1,166 @@
+name: CI (public / forks)
+
+# PUBLIC CI — the signal an outside contributor can actually get.
+#
+# The primary CI (ci.yml) runs on our SELF-HOSTED Apple Silicon Mac and is gated
+# so a fork PR runs NOTHING there (a fork must never execute code on our host).
+# That is the right security posture, but it means a fork PR otherwise gets zero
+# feedback. This workflow fills that gap: it runs the full deterministic suite on
+# GitHub-HOSTED ubuntu runners, which are free for public repositories and safe
+# for untrusted fork code (ephemeral VM, no access to our secrets).
+#
+# What it covers: the VM built to wasm32, the Rust VM unit tests, the JS suite
+# (compiler + plugin + runtime real-wasm e2e, which proves JS and Rust agree
+# byte-for-byte), lint (Prettier + ESLint + rustfmt + clippy), and a SHORT
+# differential-fuzz smoke. The heavy per-run 2000-seed fuzz and the browser e2e
+# stay on the self-hosted CI (ci.yml) — this is a fast, portable correctness gate
+# any contributor can reproduce with `npm test`, not a replacement for it.
+#
+# SAFETY: this runs fork code, so it must stay secret-free and low-privilege.
+#   - `permissions: contents: read` only — no write token is exposed.
+#   - It reads NO repository secrets; everything it needs is public and
+#     deterministic. (TS2VAULT_KEY_B is intentionally unset: the default keyB is
+#     fine for tests, and M39 fail-closed only trips on a *production* build,
+#     which this is not.)
+#   - `pull_request` (not `pull_request_target`) so fork code runs with the
+#     fork's own, unprivileged context — never the base repo's.
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+# Least privilege: this workflow only needs to read the checked-out code.
+permissions:
+  contents: read
+
+# A newer push to the same PR/branch cancels the older in-flight run.
+concurrency:
+  group: ci-public-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (hosted)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-public-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The JS e2e suite loads this artifact from disk; build it before any JS test.
+      - name: Build VM to wasm32
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Rust VM tests
+        run: cargo test --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      - name: JS tests (compiler + plugin + runtime)
+        run: npm run test:js
+
+  lint:
+    name: lint (hosted)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-public-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      - name: Prettier (JS formatting)
+        run: npm run format:check
+
+      - name: ESLint (JS, zero warnings)
+        run: npm run lint:js
+
+      - name: rustfmt --check
+        run: npm run lint:rs:fmt
+
+      - name: clippy -D warnings (wasm32)
+        run: npm run lint:rs:clippy
+
+  fuzz-smoke:
+    name: fuzz smoke (hosted)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable) + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/ts2vault-vm/target
+          key: cargo-public-${{ runner.os }}-${{ hashFiles('crates/ts2vault-vm/Cargo.lock', 'crates/ts2vault-vm/Cargo.toml') }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build VM to wasm32
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path crates/ts2vault-vm/Cargo.toml
+
+      - name: Install workspaces
+        run: npm ci || npm install
+
+      # A short, deterministic smoke (fixed start seed) so a fork PR gets a
+      # differential-fuzz signal in ~1 min without spending many hosted minutes.
+      # The full 2000-seed rotating sweep stays on the self-hosted CI (ci.yml).
+      - name: Differential fuzz (smoke, 200 seeds)
+        env:
+          FUZZ_COUNT: "200"
+          FUZZ_START: "1"
+          FUZZ_MIN_OK: "0.4"
+        run: node packages/compiler/fuzz/run.mjs
