@@ -138,8 +138,9 @@ gitignore＝ビルド成果物）、プラグインは既定 `wasm:"plain"` で�
 `@ts2vault/vite` を入れるだけ（npm 公開後は `npm install @ts2vault/vite`、現状は
 tarball／workspace）で VM が箱出しで動く。モノレポ内では、同梱コピーがまだ無いか、
 ビルドの `keyB` で暗号化したモジュールを開けないときに crate のビルド結果を使う
-（[security.md](security.md) §5）。`obfuscated` は配布物ではない crate/Docker 成果物なので crate
-パス（または明示 `wasmPath`）を使う。
+（[security.md](security.md) §5）。同梱の VM とコンパイラが別のリリースのものにならないように、
+`@ts2vault/vite` は同じバージョンの `@ts2vault/compiler` だけに依存する。`obfuscated` は配布物では
+ない crate/Docker 成果物なので、crate パス（または明示 `wasmPath`）を使う。
 
 ## 型定義
 

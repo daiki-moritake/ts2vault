@@ -33,12 +33,16 @@ git switch -c release/v0.2.0
 
 npm version 0.2.0 --no-git-tag-version --no-workspaces-update \
   -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
-npm pkg set "dependencies[@ts2vault/compiler]=^0.2.0" -w @ts2vault/vite
+npm pkg set "dependencies[@ts2vault/compiler]=0.2.0" -w @ts2vault/vite
 npm install --package-lock-only
 
-node scripts/check-release.mjs    # 3 つのバージョンと依存の範囲が揃っているか
+node scripts/check-release.mjs    # 3 つのバージョンと、vite の依存が揃っているか
 ```
 
+- `@ts2vault/vite` は、`@ts2vault/compiler` の**同じバージョンだけ**に依存します。`^` は付けません。
+  プラグインに同梱した VM と、その VM 向けに暗号化するコンパイラは、同じリリースのものでなければ
+  ならないからです。`^` があると、npm が新しいコンパイラと組み合わせることがあり、モジュールの
+  形式が変わっていれば開けません。`check-release.mjs` が確かめます。
 - `--workspaces` は使いません。デモのバージョンまで変わるうえ、まだ公開していない
   `@ts2vault/compiler` を npm に探しに行って失敗します。
 - `CHANGELOG.md` と `CHANGELOG.en.md` の `[Unreleased]` を、新しいバージョンの節にします。
@@ -171,7 +175,7 @@ gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
 
 ## チェックリスト
 
-- [ ] リリース PR：3 パッケージのバージョン、vite の依存範囲、lockfile、CHANGELOG（日英）
+- [ ] リリース PR：3 パッケージのバージョン、vite の依存（同じバージョン、`^` なし）、lockfile、CHANGELOG（日英）
 - [ ] `npm test`・`npm run lint`・`npm run test:install` が成功
 - [ ] PR をマージし、**マージ後の `main`** で `check-release.mjs --tag` が OK
 - [ ] タグを push し、`release-artifacts.yml` が成功

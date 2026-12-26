@@ -39,7 +39,7 @@ test("the versions in this checkout belong together", () => {
 test("a tag that is not the packages' version is refused", async (t) => {
   const dir = await repo(t, (p) => {
     p.version = "0.2.0";
-    if (p.dependencies?.["@ts2vault/compiler"]) p.dependencies["@ts2vault/compiler"] = "^0.2.0";
+    if (p.dependencies?.["@ts2vault/compiler"]) p.dependencies["@ts2vault/compiler"] = "0.2.0";
   });
   assert.equal(check(dir, "--tag", "v0.2.0").status, 0);
   for (const tag of ["v0.1.0", "0.2.0", "v0.2.0-rc.1", ""]) {
@@ -59,12 +59,22 @@ test("versions that do not belong together are refused", async (t) => {
     p.version = "9.0.0";
   });
   assert.match(check(range).stderr, /@ts2vault\/vite depends on @ts2vault\/compiler/);
+  // A range would let npm combine the plugin, and the VM in it, with a later compiler.
+  for (const loose of ["^0.2.0", "~0.2.0", ">=0.2.0", "*"]) {
+    const dir = await repo(t, (p) => {
+      p.version = "0.2.0";
+      if (p.dependencies?.["@ts2vault/compiler"]) p.dependencies["@ts2vault/compiler"] = loose;
+    });
+    const r = check(dir);
+    assert.equal(r.status, 1, loose);
+    assert.ok(r.stderr.includes(`${loose}, expected 0.2.0, without a range`), r.stderr);
+  }
 });
 
 test("the tarballs must be the three of this version, and complete", async (t) => {
   const dir = await repo(t, (p) => {
     p.version = "0.2.0";
-    if (p.dependencies?.["@ts2vault/compiler"]) p.dependencies["@ts2vault/compiler"] = "^0.2.0";
+    if (p.dependencies?.["@ts2vault/compiler"]) p.dependencies["@ts2vault/compiler"] = "0.2.0";
   });
   const out = join(dir, "out");
   await mkdir(out);

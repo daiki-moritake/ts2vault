@@ -52,7 +52,7 @@
     "vite": ">=4"
   },
   "dependencies": {
-    "@ts2vault/compiler": "^0.1.0"
+    "@ts2vault/compiler": "0.1.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

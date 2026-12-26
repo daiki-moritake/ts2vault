@@ -116,11 +116,20 @@ function chooseWasm(explicit, result) {
   }
   const match = paths.find((p) => attempt(`cannot read ${p}`, () => opens(p, result)));
   if (match) return match;
+  // With the default key, the VM of an installed @ts2vault/vite fits every compiler of
+  // the same version.
+  const versions =
+    explicit || result.keyB !== DEFAULT_KEY_B
+      ? ""
+      : "\n  If you installed the packages: @ts2vault/compiler, @ts2vault/vite and @ts2vault/runtime have\n" +
+        "  to be the same version. This shows which ones you have:\n" +
+        "    npm ls @ts2vault/compiler @ts2vault/vite @ts2vault/runtime";
   return die(
     "--copy-wasm: the VM wasm cannot open this module, so the pair would not work:\n" +
       paths.map((p) => `    ${p}\n`).join("") +
       "  It was built with another TS2VAULT_KEY_B, or by another ts2vault version. Build the VM\n" +
-      "  with the key used here (`npm run build:vm` in a ts2vault checkout) and pass it with --wasm.",
+      "  with the key used here (`npm run build:vm` in a ts2vault checkout) and pass it with --wasm." +
+      versions,
   );
 }
 

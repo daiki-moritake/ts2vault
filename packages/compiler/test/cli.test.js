@@ -338,6 +338,33 @@ test("--copy-wasm finds the VM of an installed @ts2vault/vite", needsWasm, async
   }
 });
 
+test("--copy-wasm names the package versions if the installed VM does not fit", async () => {
+  const typescript = dirname(createRequire(import.meta.url).resolve("typescript/package.json"));
+  await withTmp(async (dir) => {
+    const compiler = await install("compiler", join(dir, "node_modules"));
+    await symlink(typescript, join(dir, "node_modules/typescript"));
+    const vite = await install("vite-plugin", join(dir, "node_modules"));
+    await mkdir(join(vite, "wasm"));
+    await writeFile(join(vite, "wasm/ts2vault_vm.wasm"), "a VM of another version");
+    await writeFile(join(dir, "calc.ts2"), SRC);
+    const run = (...flags) =>
+      runBin(["compile", "calc.ts2", "--copy-wasm", ...flags], {
+        cwd: dir,
+        bin: join(compiler, "bin/ts2vault.js"),
+        env: { ...process.env, TS2VAULT_KEY_B: "" },
+      });
+    const versions =
+      /If you installed the packages: [^]*npm ls @ts2vault\/compiler @ts2vault\/vite/;
+    const installed = run();
+    assertCleanFailure(installed, /node_modules\/@ts2vault\/vite\/wasm/);
+    assert.match(installed.stderr, versions);
+    // A private key does not fit the VM of the package, whatever its version.
+    const keyed = run("--key-b", "0x1");
+    assertCleanFailure(keyed, /cannot open this module/);
+    assert.doesNotMatch(keyed.stderr, versions);
+  });
+});
+
 test("a file that cannot be read or written ends in a short message", async () => {
   await withTmp(async (dir) => {
     await writeFile(join(dir, "calc.ts2"), SRC);

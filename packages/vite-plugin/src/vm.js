@@ -78,6 +78,14 @@ const OBFUSCATED_KEY_NOTE =
   "\n  The tests at the end of that build only know the public default key, so they fail with any\n" +
   "  other one. The VM has been written by then.";
 
+// Packing refuses a VM that does not open modules with the default key. So if the one in
+// this package does not, and the package was installed, the compiler that was installed
+// with it is of another version.
+const VERSIONS_NOTE =
+  "\n  If you installed the packages: @ts2vault/vite, @ts2vault/compiler and @ts2vault/runtime have to\n" +
+  "  be the same version. This shows which ones you have:\n" +
+  "    npm ls @ts2vault/vite @ts2vault/compiler @ts2vault/runtime";
+
 // Name the likely cause for each file. Says where the key came from, never what
 // it is.
 function explainRejected({ wasm }, rejected, keyB, keySource) {
@@ -89,6 +97,9 @@ function explainRejected({ wasm }, rejected, keyB, keySource) {
   };
   const files = rejected.map((r) => `    ${r.path}\n      ${verdict(r)}\n`).join("");
   const obfuscated = wasm === "obfuscated";
+  const otherVersion = rejected.some(
+    ({ path, vm }) => path === BUNDLED_WASM && !opensWithKey(vm, DEFAULT_KEY_B),
+  );
   const fix = usesDefault
     ? "set TS2VAULT_KEY_B here to the value the VM was built with, or rebuild the VM\n" +
       `  (${obfuscated ? "the obfuscated build, see tools/README.md" : "npm run build:vm"}) ` +
@@ -103,6 +114,7 @@ function explainRejected({ wasm }, rejected, keyB, keySource) {
     "key mismatch or stale VM: the VM wasm cannot open the modules this build produces, so the\n" +
     `  app could not start. The build encrypts with ${keySource}, but the VM was\n${files}` +
     `  Fix: ${fix}` +
+    (otherVersion ? VERSIONS_NOTE : "") +
     (obfuscated ? OBFUSCATED_NOTE + (usesDefault ? "" : OBFUSCATED_KEY_NOTE) : "")
   );
 }

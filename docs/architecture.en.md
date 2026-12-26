@@ -151,8 +151,10 @@ default (`wasm:"plain"`). This way it does not depend on the app's cwd or a crat
 installing `@ts2vault/vite` alone (`npm install @ts2vault/vite` once published; a tarball or
 workspace for now) makes the VM work out of the box. Inside the monorepo it uses the crate build
 instead when the bundled copy is not there yet or cannot open modules encrypted with the build's
-`keyB` (see [security.en.md](security.en.md) §5). `obfuscated` is a crate/Docker
-artifact that is not distributed, so it uses the crate path (or an explicit `wasmPath`).
+`keyB` (see [security.en.md](security.en.md) §5). So that the bundled VM and the compiler never come
+from different releases, `@ts2vault/vite` depends on exactly its own version of `@ts2vault/compiler`.
+`obfuscated` is a crate/Docker artifact that is not distributed, so it uses the crate path (or an
+explicit `wasmPath`).
 
 ## Type definitions
 

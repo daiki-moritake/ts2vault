@@ -50,6 +50,8 @@ added automatically, because the repository's `rust-toolchain.toml` asks for it.
 | `@ts2vault/compiler` | The compiler the plugin uses, and the CLI |
 | `@ts2vault/runtime` | Runs the VM in the browser, with bindings for React, Vue and Svelte |
 
+**Always use the same version of all three.** When you update, install all three again.
+
 ### Method A — pack tarballs and install them (recommended)
 
 Your app lives **outside** the ts2vault repository. First, get the repository and pack the three

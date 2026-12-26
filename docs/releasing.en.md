@@ -33,12 +33,16 @@ git switch -c release/v0.2.0
 
 npm version 0.2.0 --no-git-tag-version --no-workspaces-update \
   -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
-npm pkg set "dependencies[@ts2vault/compiler]=^0.2.0" -w @ts2vault/vite
+npm pkg set "dependencies[@ts2vault/compiler]=0.2.0" -w @ts2vault/vite
 npm install --package-lock-only
 
-node scripts/check-release.mjs    # do the three versions and the dependency range agree?
+node scripts/check-release.mjs    # do the three versions and vite's dependency agree?
 ```
 
+- `@ts2vault/vite` depends on **exactly the same version** of `@ts2vault/compiler`, without a `^`.
+  The VM in the plugin and the compiler that encrypts for it have to come from one release. With a
+  `^`, npm may combine the plugin with a later compiler, and if the module format has changed since,
+  the VM cannot open the modules. `check-release.mjs` checks this.
 - Do not use `--workspaces`. It changes the versions of the demos too, and it fails because it
   looks for the unpublished `@ts2vault/compiler` on npm.
 - Turn `[Unreleased]` in `CHANGELOG.md` and `CHANGELOG.en.md` into the section of the new version.
@@ -172,8 +176,8 @@ Publishing **cannot be undone**. A version number that was used once can never b
 
 ## Checklist
 
-- [ ] Release PR: the three versions, vite's dependency range, the lockfile, the CHANGELOG (both
-      languages)
+- [ ] Release PR: the three versions, vite's dependency (the same version, no `^`), the lockfile,
+      the CHANGELOG (both languages)
 - [ ] `npm test`, `npm run lint` and `npm run test:install` pass
 - [ ] PR merged, and `check-release.mjs --tag` is OK **on `main` after the merge**
 - [ ] Tag pushed, and `release-artifacts.yml` passed

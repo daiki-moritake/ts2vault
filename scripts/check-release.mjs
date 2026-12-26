@@ -4,10 +4,11 @@
 //
 //   node scripts/check-release.mjs [--tag v0.1.0] [--tarballs <folder>]
 //
-// Always: the three packages have one version, and @ts2vault/vite asks for that
-// version of the compiler. With --tag: the tag is "v" + that version. With
-// --tarballs: the folder holds exactly the three tarballs of that version, each with
-// its licence and README, and the plugin's with the VM wasm.
+// Always: the three packages have one version, and @ts2vault/vite asks for exactly
+// that version of the compiler, because the VM in the plugin and the compiler that
+// encrypts for it have to come from one release. With --tag: the tag is "v" + that
+// version. With --tarballs: the folder holds exactly the three tarballs of that
+// version, each with its licence and README, and the plugin's with the VM wasm.
 
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -30,8 +31,10 @@ for (const pkg of [runtime, vite]) {
     problems.push(`${pkg.name} is ${pkg.version}, but ${compiler.name} is ${version}`);
 }
 const range = vite.dependencies[compiler.name];
-if (range !== `^${version}`)
-  problems.push(`${vite.name} depends on ${compiler.name} ${range}, expected ^${version}`);
+if (range !== version)
+  problems.push(
+    `${vite.name} depends on ${compiler.name} ${range}, expected ${version}, without a range`,
+  );
 
 if (values.tag !== undefined && values.tag !== `v${version}`)
   problems.push(
