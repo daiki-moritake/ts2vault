@@ -94,6 +94,8 @@ fps は rAF 間隔の指数移動平均を ref に持ち、`getStats()` は呼�
 canvas フックの「毎フレーム再描画しない」設計を崩さない。rAF ループと `tick()` を try/catch で包み、VM trap ではない JS 例外
 （メモリ detach・描画失敗など）はループを止めて `error`/`onError` に出す。描画バックエンドは
 `createBackend` が WebGPU→WebGL→2D のフォールバックを `onBackendFallback({from,to,error})` で通知する。
+`"auto"` は、GPU を使わないソフトウェア実装の WebGPU も飛ばす。Linux の Chromium では、エラーを出さずに
+キャンバスが空のままになるためである。
 
 GPU ドライバーのクラッシュなどで、ブラウザが描画コンテキストを取り上げることがある。そのとき canvas
 ドライバーは、同じキャンバスに同じレンダラーを作り直し、最後の絵を描き直す。それが終わるまでループは

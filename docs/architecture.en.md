@@ -101,7 +101,8 @@ fps keeps an exponential moving average of the rAF interval in a ref, and `getSt
 only when called, so it does not break the canvas hook's "do not re-render every frame" design. The rAF loop and `tick()` are wrapped
 in try/catch; a JS exception that is not a VM trap (memory detach, a backend render failure) stops the
 loop and surfaces via `error`/`onError`. The drawing backend's `createBackend` reports its
-WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`.
+WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`. `"auto"` also passes over a WebGPU
+that runs in software, without a GPU: in Chromium on Linux its canvas stays empty without an error.
 
 A browser can take the drawing context away, for example when the GPU driver crashes. The canvas driver
 then builds the same renderer again on the same canvas and repaints the last picture. Until that is
