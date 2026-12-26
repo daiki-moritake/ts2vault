@@ -100,7 +100,8 @@ cd examples/my-app
 - If [Releases](https://github.com/daiki-moritake/ts2vault/releases) lists a published release, the
   three tarballs are attached to it. Download them into a folder named `ts2vault-pkgs` and start at
   "Then add them to your app" in method A. You need no Rust to get as far as the dev server
-  (step 4).
+  (step 4). The production build in step 5 does need Rust, and a copy of the repository; it says how
+  to get the matching one.
 
 ## 2. Write the logic to protect in `.ts2`
 
@@ -343,6 +344,18 @@ As it stands, `npm run build` **fails**. The VM that comes with the package was 
 default key, so anybody could decrypt your module. Before you publish, **build a VM with a key of
 your own**.
 
+**If you installed the tarballs of a release**, you do not have the ts2vault repository yet. Install
+Rust, and run this once in the folder of your app. It gets the source of the version you installed. (A
+clone of `main` may hold a VM that is newer than your packages.)
+
+<!-- smoke: get-source -->
+```bash
+git clone --branch "v$(node -p 'require("@ts2vault/vite/package.json").version')" \
+  https://github.com/daiki-moritake/ts2vault.git ../ts2vault
+```
+
+From here on, the steps are the same for everybody who used method A.
+
 <!-- smoke: release -->
 ```bash
 export TS2VAULT_KEY_B=$(node -p '"0x" + require("crypto").randomBytes(4).toString("hex")')
@@ -392,7 +405,7 @@ npm run dev
 - You can commit `vendor/ts2vault_vm.wasm` to your app's repository, because it is served to browsers
   anyway. Your app's CI then needs no Rust. Do not commit the key itself; keep it in a CI secret.
 - Before you pack the tarballs again, run `unset TS2VAULT_KEY_B` and `npm run build:vm`. Packing
-  refuses a VM that was built with a key of your own.
+  refuses a VM that was built with a key of your own, and one that is older than the Rust sources.
 - Only if you want to build with the default key, for example for a demo you do not publish, pass
   `ts2vault({ allowDefaultKeyB: true })`. You then need no Rust, and you lose the protection of the
   split key.

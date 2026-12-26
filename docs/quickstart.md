@@ -100,7 +100,8 @@ cd examples/my-app
 - [Releases](https://github.com/daiki-moritake/ts2vault/releases) に公開済みのリリースがあれば、
   そのページに 3 つの tarball が添付されています。ダウンロードして `ts2vault-pkgs` フォルダに
   置けば、手段 A の「アプリに入れます」から始められます。開発サーバで動かすところ（4 まで）には
-  Rust は要りません。
+  Rust は要りません。5 の本番用ビルドには、Rust とリポジトリが必要です。同じバージョンの
+  リポジトリの取り方は、そこに書いてあります。
 
 ## 2. 守りたいロジックを `.ts2` で書く
 
@@ -339,6 +340,18 @@ export default function App() {
 このままでは `npm run build` は**失敗します**。同梱の VM は公開の既定鍵でビルドされていて、誰でも
 モジュールを復号できるからです。公開する前に、**自分だけの鍵で VM をビルド**します。
 
+**リリースの tarball から導入した場合**は、手元にまだ ts2vault のリポジトリがありません。Rust を
+入れたうえで、アプリのフォルダで次を 1 回だけ実行し、導入したバージョンのソースを取得します
+（`main` を clone すると、入れたパッケージより新しい VM になることがあります）。
+
+<!-- smoke: get-source -->
+```bash
+git clone --branch "v$(node -p 'require("@ts2vault/vite/package.json").version')" \
+  https://github.com/daiki-moritake/ts2vault.git ../ts2vault
+```
+
+ここから先は、手段 A で導入した人に共通の手順です。
+
 <!-- smoke: release -->
 ```bash
 export TS2VAULT_KEY_B=$(node -p '"0x" + require("crypto").randomBytes(4).toString("hex")')
@@ -387,7 +400,7 @@ npm run dev
   ファイルだからです。こうしておけば、アプリの CI には Rust が要りません。鍵の値そのものは
   コミットせず、CI のシークレットに置いてください。
 - tarball を作り直すときは、先に `unset TS2VAULT_KEY_B` して `npm run build:vm` を実行します。
-  自分の鍵の VM が入ったパッケージは、pack に失敗するようになっています。
+  自分の鍵でビルドした VM や、Rust のソースより古い VM が残っていると、pack は失敗します。
 - 公開しないデモなどで既定の鍵のままビルドしたいときだけ、`ts2vault({ allowDefaultKeyB: true })`
   を渡します。Rust は不要ですが、分割鍵による保護はなくなります。
 

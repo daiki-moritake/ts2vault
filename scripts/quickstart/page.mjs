@@ -12,8 +12,9 @@ export const PAGES = {
 
 // One path through the page per scenario, in the order a reader meets the blocks. A name is
 // the step of a block, set by the comment above it (`<!-- smoke: score -->`, which a
-// rendered page does not show). "rebuild" is not on the page: it is `npm run build` again,
-// for an app that already has its VM and key.
+// rendered page does not show). Two steps are not blocks of the page. "rebuild" is
+// `npm run build` again, for an app that already has its VM and key. "deploy" installs the
+// app the way a server does, without its development dependencies.
 export const SCENARIOS = {
   // Method A. "pack" has run before each of these, in the folder that holds the app.
   react: [
@@ -32,6 +33,11 @@ export const SCENARIOS = {
     ...["app-vanilla", "score", "config-vanilla", "types", "quiz-vanilla"],
     ...["dev", "release", "preview"],
   ],
+  // The tarballs of a release, downloaded: there is no clone until the production build.
+  downloaded: [
+    ...["app-vanilla", "score", "config-vanilla", "types", "quiz-vanilla"],
+    ...["dev", "get-source", "release", "preview"],
+  ],
   // Method B, in a clone of its own.
   workspace: [
     ...["app-workspace", "score", "config-workspace", "quiz-react"],
@@ -41,7 +47,7 @@ export const SCENARIOS = {
   // the VM of a production build, as it does for a reader who comes from the quickstart.
   cli: [
     ...["cli-install", "cli-logic", "cli-compile", "cli-node", "cli-check"],
-    ...["cli-release", "cli-check"],
+    ...["cli-release", "cli-check", "deploy", "cli-check"],
   ],
 };
 
@@ -86,7 +92,7 @@ export function parsePage(markdown, page = "page") {
 export function pageProblems(blocks) {
   const problems = [];
   const used = new Set(["pack", ...ELSEWHERE, ...Object.values(SCENARIOS).flat()]);
-  const seen = new Set(["rebuild"]);
+  const seen = new Set(["rebuild", "deploy"]);
   for (const { page, step, line, lang, file } of blocks) {
     const at = `${page}:${line}`;
     if (!step) problems.push(`${at}: no "<!-- smoke: step -->" above this code block`);

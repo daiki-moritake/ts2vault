@@ -8,16 +8,16 @@
 // It takes the commands and the files out of the page and runs them in an empty folder
 // outside this repository, the way a reader would: clone, pack, create an app, install,
 // write the files, start the dev server, build for production with a new key, preview. The
-// `git clone` on the page is answered with a snapshot of this working tree, so that it
-// tests the change at hand and not what is on GitHub. Everything else is real, including
-// the downloads from npm.
+// `git clone` on the page is answered with a snapshot of this working tree, tagged as the
+// release of its version, so that it tests the change at hand and not what is on GitHub.
+// Everything else is real, including the downloads from npm.
 //
 // What it proves for each app: the dev server and the production build both run the logic
 // in a real browser, a production build without a private key is refused, the hidden answer
 // is not in the bundle, and Rust is needed exactly where the page says so.
 
 import { spawn, execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -111,6 +111,11 @@ async function runPage(lang) {
       );
       shell = packed;
     }
+    if (scenario === "downloaded") {
+      shell = await newShell(join(root, lang, "downloaded"));
+      const tarballs = "ts2vault-pkgs";
+      await cp(join(packed.cwd, tarballs), join(shell.cwd, tarballs), { recursive: true });
+    }
     if (scenario === "cli") {
       const other = "mkdir my-other-app && cd my-other-app && npm init --yes";
       shell = await run(shell, { code: other }, `${label}: an app without Vite`);
@@ -146,6 +151,8 @@ async function runScenario(label, shell, steps, answer) {
       await expectSecret(shell, answer, name);
     } else if (step === "rebuild") {
       shell = await run(shell, { code: "npm run build" }, name, { rust: false });
+    } else if (step === "deploy") {
+      shell = await run(shell, { code: "npm ci --omit=dev" }, name, { rust: false });
     } else {
       // Method A gets this far without Rust. The others build the VM here.
       const rust = ["app-workspace", "cli-compile", "cli-release"].includes(step);
@@ -311,6 +318,10 @@ async function snapshot() {
   git(dir, "add", "--all");
   const who = ["-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid"];
   git(dir, ...who, "-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "snapshot");
+  const { version } = JSON.parse(
+    await readFile(join(dir, "packages/compiler/package.json"), "utf8"),
+  );
+  git(dir, "-c", "tag.gpgsign=false", "tag", `v${version}`);
   return dir;
 }
 

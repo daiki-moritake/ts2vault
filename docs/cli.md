@@ -14,9 +14,13 @@ CLI は `@ts2vault/compiler` に、実行側は `@ts2vault/runtime` に入って
 
 <!-- smoke: cli-install -->
 ```bash
-npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz
-npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
+npm install ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-runtime-*.tgz
 ```
+
+**サーバーで成果物を読み込むなら、コンパイラに `-D` を付けないでください。** 読み込むコードは、
+実行時に `@ts2vault/compiler/artifact` を import します。本番用のインストール
+（`npm ci --omit=dev`）では開発用の依存が入らないので、`-D` だと起動に失敗します。成果物を読むのが
+ブラウザ向けのバンドルだけなら、コンパイラは `-D` でも構いません。
 
 コンパイルだけなら Rust は不要です。一緒に配信する VM の wasm は、`ts2vault` のリポジトリで
 `npm run build:vm` を実行して作ります。こちらには Rust が必要です。

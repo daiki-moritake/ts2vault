@@ -15,9 +15,13 @@ and run this in the folder of your app.
 
 <!-- smoke: cli-install -->
 ```bash
-npm install -D ../ts2vault-pkgs/ts2vault-compiler-*.tgz
-npm install ../ts2vault-pkgs/ts2vault-runtime-*.tgz
+npm install ../ts2vault-pkgs/ts2vault-compiler-*.tgz ../ts2vault-pkgs/ts2vault-runtime-*.tgz
 ```
+
+**Do not install the compiler with `-D` if a server reads the artifact.** The code that reads it
+imports `@ts2vault/compiler/artifact` when it runs, and an install for production
+(`npm ci --omit=dev`) leaves development dependencies out. If only the bundle for the browser reads
+it, `-D` is fine for the compiler.
 
 Compiling alone needs no Rust. The VM's wasm, which you serve with it, comes from `npm run build:vm`
 in the `ts2vault` repository, and that does need Rust.
