@@ -38,7 +38,8 @@
     "test:e2e:vue": "npm -w ts2vault-demo-vue run test:e2e",
     "test:e2e:svelte": "npm -w ts2vault-demo-svelte run test:e2e",
     "test:e2e:playground": "npm -w ts2vault-playground run test:e2e",
-    "test:e2e:all": "npm run test:e2e && npm run test:e2e:vue && npm run test:e2e:svelte && npm run test:e2e:playground",
+    "test:e2e:packages": "playwright test -c packages/playwright.config.js",
+    "test:e2e:all": "npm run test:e2e && npm run test:e2e:vue && npm run test:e2e:svelte && npm run test:e2e:playground && npm run test:e2e:packages",
     "test": "npm run build:vm && npm run test:vm && npm run test:js",
     "precertify": "node scripts/require-wasm.mjs",
     "certify": "node packages/compiler/bench/equivalence-cert/run.mjs",
@@ -61,6 +62,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
+    "@playwright/test": "^1.49.1",
     "eslint": "^9.17.0",
     "eslint-plugin-react-hooks": "^5.1.0",
     "globals": "^15.14.0",

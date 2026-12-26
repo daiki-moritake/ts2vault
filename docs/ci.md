@@ -124,7 +124,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   失敗時は再現シードを表示 → node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
-npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド
+npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド + パッケージ
+npm run test:e2e:packages # パッケージだけ: 読み込み・Worker・ピクセル（packages/*/e2e）
 
 # 測定三部作（手元で 1 コマンド再現できる検証）
 npm run certify           # 等価性証明書（独立オラクル差分 + Z3 SMT）。要 build:vm
@@ -144,6 +145,8 @@ npm run protection-report # 保護レポート（適用難読化の集計）
 | `FUZZ_START` | 1 | 最初のシード（CLI 第 2 引数が優先）。CI は run 番号 N に対して `N*2000+1` を使い、実行どうしのシードが重ならない |
 | `FUZZ_TICKS` | 150 | 1 プログラムあたりの比較 tick 数 |
 | `FUZZ_MIN_OK` | （未設定） | ジェネレータ縮退ガード。**1 未満なら比率**（例 `0.4`＝比較 tick の 40%）、1 以上なら絶対数。下回ると exit 3 |
+
+数値でない値や 0 シードのように、何も検査しない指定も exit 3 で止まります。
 
 ミスマッチが出ると、再現用の正確なシードが表示されます：
 `node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。CI で同じ run を

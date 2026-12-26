@@ -404,14 +404,15 @@ test("vaultTarget matches ?vault and Vite's ?import&vault, ignores others", asyn
     const ctx = {
       emitFile: () => "REF",
       error: (m) => {
-        throw new Error(m);
+        throw new Error(m.message);
       },
     };
 
     assert.notEqual(await plugin.load.call(ctx, src + "?vault"), null);
     assert.notEqual(await plugin.load.call(ctx, src + "?import&vault"), null);
     assert.equal(await plugin.load.call(ctx, src + "?url"), null);
-    assert.equal(await plugin.load.call(ctx, src), null);
+    assert.equal(await plugin.load.call(ctx, join(dir, "game.js")), null);
+    await assert.rejects(plugin.load.call(ctx, src), /without "\?vault"/);
   });
 });
 

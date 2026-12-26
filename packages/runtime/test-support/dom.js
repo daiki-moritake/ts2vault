@@ -159,6 +159,10 @@ export async function withBrowser(fn) {
 function context2d({ log }) {
   return {
     setTransform() {},
+    save() {},
+    scale() {},
+    restore() {},
+    clearRect() {},
     fillRect() {
       log.push("paint");
     },
@@ -174,6 +178,7 @@ function contextWebgl({ log }) {
         if (/^[A-Z_0-9]+$/.test(String(name))) return 1;
         return () => {
           if (name === "drawArraysInstanced") log.push("paint");
+          if (name === "isContextLost") return false;
           return {};
         };
       },

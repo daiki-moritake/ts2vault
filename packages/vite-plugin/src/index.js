@@ -7,8 +7,8 @@
 //     const vm = useVaultCanvas(logic, { width, height, initial });
 //
 // The returned `logic` object carries EVERYTHING the runtime needs — the
-// encrypted bytecode, the build seed, the state-slot name map, AND a URL to the
-// VM wasm — so the app never hand-wires `fetch(wasmUrl)` or threads the seed by
+// encrypted bytecode, the build seed, the state-slot name map, AND where to get
+// the VM wasm — so the app never hand-wires `fetch(wasmUrl)` or threads the seed by
 // hand. The plaintext .ts2 never reaches the browser; only the encrypted bytes
 // (base64 in the emitted JS) and the opaque wasm do.
 //
@@ -43,7 +43,7 @@
 //               build leaves it empty unless this is true.
 
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve, isAbsolute, basename } from "node:path";
+import { resolve, isAbsolute, basename, posix, relative } from "node:path";
 import { compile, parseU32, DEFAULT_KEY_B } from "./compiler.js";
 import { selectVm, opens } from "./vm.js";
 
@@ -95,6 +95,31 @@ function errorFromCompile(ctx, e, file) {
   out.cause = e;
   return out;
 }
+
+// The VM wasm in development, as a module of its own: `export default` its bytes.
+// No URL is involved, so it does not matter who is asking. Vitest runs modules
+// without serving any URL, and on a page rendered by another server a path like
+// "/vm.wasm" would lead to that server.
+const DEV_VM = "virtual:ts2vault/vm";
+const DEV_VM_ID = `\0${DEV_VM}`;
+
+// JS source for the bytes of a base64 string held in the variable `name`.
+const decoded = (name) => `(typeof atob === "function"
+  ? Uint8Array.from(atob(${name}), c => c.charCodeAt(0))
+  : Uint8Array.from(Buffer.from(${name}, "base64")))`;
+
+/**
+ * Stands for the URL of the VM until the names of the output files are known. What
+ * follows it is Rollup's reference to the file.
+ */
+const VM_URL = "__TS2VAULT_VM_URL__";
+
+const NAME = "vite-plugin-ts2vault";
+
+// Vite bundles every web worker apart, with plugins of its own, but the seed ledger
+// and the report are about the whole app. So the instance of a worker adds to the
+// lists of the one that builds the page, found by the page's config.
+const listsOf = new WeakMap();
 
 function rnd() {
   return (Math.random() * 0xffffffff) >>> 0;
@@ -185,13 +210,19 @@ export default function ts2vault(opts = {}) {
 
   let root = process.cwd();
   let isBuild = false;
-  /** per-build seed ledger, filled as modules compile */
-  const ledger = [];
-  /** M54: per-module protection reports, filled as modules compile (report:true) */
-  const reports = [];
+  /** the resolved config of the bundle this instance works on */
+  let bundle = {};
+  /**
+   * Filled as modules compile: the seed ledger of this build and (M54) the
+   * protection reports of its modules (report: true). `written` is when the last
+   * write to their files is done.
+   */
+  let lists = { ledger: [], reports: [], written: Promise.resolve() };
   let notice = (msg) => console.warn(msg);
   /** the checked VM wasm this build ships, as a promise (chosen once) */
   let vmP = null;
+  /** id of a .ts2 imported without ?vault -> the path as written, and the importing file */
+  const bareImports = new Map();
   const getVm = () => {
     vmP ??= selectVm(
       { wasm, wasmPath, root },
@@ -209,11 +240,49 @@ export default function ts2vault(opts = {}) {
     return vmP;
   };
 
+  /** A path as developers know it: from the project root, with "/". */
+  const fromRoot = (file) => relative(root, file).replaceAll("\\", "/");
+  const explainBareImport = (file) => {
+    const { source, importer } = bareImports.get(file) ?? {};
+    let path = source;
+    // An alias has already been replaced by a full path here, which nobody would write.
+    // Vite also takes a path from the project root.
+    if (!source || isAbsolute(source)) path = `/${fromRoot(file)}`;
+    const where = importer ? ` in ${fromRoot(importer)}` : "";
+    return (
+      `[ts2vault] ${basename(file)} is imported without "?vault"${where}, so it is not compiled.\n` +
+      `  Write the import like this:\n\n    import logic from "${path}?vault";\n`
+    );
+  };
+
+  // Several workers can finish at the same moment, so the instances write in turn.
+  const save = (file, contents) => {
+    const write = () => writeFile(file, JSON.stringify(contents(), null, 2));
+    lists.written = lists.written.then(write, write);
+    return lists.written;
+  };
+
   return {
-    name: "vite-plugin-ts2vault",
+    name: NAME,
     enforce: "pre",
 
+    // Vite does not use an app's plugins for its web workers. If the app does list
+    // this one in worker.plugins, that instance comes first and does the work.
+    config: () => ({ worker: { plugins: () => [ts2vault(opts)] } }),
+
     configResolved(config) {
+      bundle = config;
+      if (config.isWorker) lists = listsOf.get(config.mainConfig) ?? lists;
+      else listsOf.set(config, lists);
+      // Vite 4 has a plain array here, made before it asked config() above.
+      const workerPlugins = config.worker?.plugins;
+      if (!config.isWorker && Array.isArray(workerPlugins)) {
+        if (!workerPlugins.some((p) => p.name === NAME)) {
+          const forWorkers = ts2vault(opts);
+          forWorkers.configResolved({ ...config, isWorker: true, mainConfig: config });
+          workerPlugins.unshift(forWorkers);
+        }
+      }
       root = config.root || root;
       isBuild = config.command === "build";
       if (config.logger) notice = (msg) => config.logger.warn(msg);
@@ -261,9 +330,32 @@ export default function ts2vault(opts = {}) {
       }
     },
 
+    async resolveId(source, from) {
+      if (source === DEV_VM) return DEV_VM_ID;
+      if (!from || !source.endsWith(".ts2")) return null;
+      // Not for us, but load() can only show the right import if it knows this one.
+      const found = await this.resolve(source, from, { skipSelf: true });
+      // In dev Vite asks again, by the full path. It then says index.html for want of
+      // an importer.
+      const known = resolve(from) !== resolve(root, "index.html");
+      if (found && known) bareImports.set(found.id, { source, importer: from.split("?")[0] });
+      return found;
+    },
+
     async load(id) {
+      if (id === DEV_VM_ID) {
+        const { bytes } = await getVm();
+        const b64 = Buffer.from(bytes).toString("base64");
+        return `const _b64 = "${b64}";\nexport default ${decoded("_b64")};\n`;
+      }
       const file = vaultTarget(id);
-      if (!file) return null;
+      if (!file) {
+        // It would go on to a JavaScript parser, which stops at the first type with a
+        // message that does not say what is wrong. (An import with another query, such
+        // as ?raw, is meant for somebody else.)
+        if (id.endsWith(".ts2")) this.error({ message: explainBareImport(id), id });
+        return null;
+      }
       // Rollup only knows the id with its query, which is not a file on disk, so
       // `vite build --watch` would not notice an edit.
       this.addWatchFile?.(file);
@@ -324,7 +416,7 @@ export default function ts2vault(opts = {}) {
 
       if (rotateSeed) {
         // Named like compile()'s options, so that an entry can be passed to it.
-        ledger.push({
+        lists.ledger.push({
           source: file,
           ...seeds,
           ...shape,
@@ -343,15 +435,13 @@ export default function ts2vault(opts = {}) {
       // what was applied and ALWAYS prints the dynamic-tracing caveat — it never
       // estimates a de-obfuscation cost in time or money.
       if (report && moduleReport) {
-        reports.push({ source: file, ...moduleReport });
+        lists.reports.push({ source: file, ...moduleReport });
         // stderr, so machine-readable stdout (e.g. `npm pack --json`) stays clean.
         console.error(formatReport(file, moduleReport));
       }
 
-      // Emit the VM wasm as a Vite asset so the app gets a URL it can fetch,
-      // without importing the .wasm itself. In build, this goes through Rollup's
-      // asset pipeline (hashed filename); in dev, we expose it via a stable
-      // virtual id resolved in resolveId/load below.
+      // In a build the VM wasm goes through Rollup's asset pipeline (hashed file
+      // name), and the app gets a URL it can fetch. In dev it gets the bytes.
       let wasmRef;
       if (isBuild) {
         const refId = this.emitFile({
@@ -359,21 +449,26 @@ export default function ts2vault(opts = {}) {
           name: basename(vmPath),
           source: vmBytes, // the very bytes that were checked
         });
-        // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL.
-        wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
+        // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL. In the format
+        // Vite gives workers by default, that URL is computed from `document`, which a
+        // worker does not have: there renderChunk() below writes it. From 8.3 on Vite
+        // does so itself, and knows about more options.
+        const viteDoes = () =>
+          bundle.plugins.some((p) => p.name === "vite:asset" && p.resolveFileUrl);
+        if (bundle.isWorker && !viteDoes()) {
+          wasmRef = VM_URL + refId;
+        } else {
+          wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
+        }
       } else {
-        // dev: the bytes are served by configureServer at a fixed URL.
-        wasmRef = JSON.stringify(DEV_WASM_URL);
+        wasmRef = "_vm";
       }
 
       const b64 = Buffer.from(module).toString("base64");
       const indexEntries = [...globalIndex.entries()];
-
-      return `
+      return `${isBuild ? "" : `import _vm from "${DEV_VM}";`}
 const _b64 = "${b64}";
-const _bin = typeof atob === "function"
-  ? Uint8Array.from(atob(_b64), c => c.charCodeAt(0))
-  : Uint8Array.from(Buffer.from(_b64, "base64"));
+const _bin = ${decoded("_b64")};
 export const module = _bin;
 export const seed = ${seed >>> 0};
 // Per-session key rotation (M12). The runtime passes this to the VM's loader so
@@ -384,13 +479,33 @@ export const globalIndex = new Map(${JSON.stringify(indexEntries)});
 // VM code offset -> .ts2 position, for trap reports. Empty in a production build
 // unless the plugin was given { srcMap: true }.
 export const srcMap = ${JSON.stringify(outSrcMap)};
-// Where the VM wasm is, as a function: nothing is fetched or even resolved until
-// loadVm() calls it, so importing this module is safe on a server, and it can be
-// loaded again for every mount. Passing the whole logic object to
-// useVault/useVaultCanvas wires this automatically.
+// Which .ts2 this is, for messages. A production build does not say, but it has the
+// export, because importing one that is missing would stop the build.
+export const file = ${isBuild ? "undefined" : JSON.stringify(fromRoot(file))};
+// The VM wasm, as a function returning its URL (in dev, its bytes): nothing is
+// fetched or even resolved until loadVm() calls it, so importing this module is
+// safe on a server, and it can be loaded again for every mount. Passing the whole
+// logic object to useVault/useVaultCanvas wires this automatically.
 export const wasm = () => ${wasmRef};
-export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
+export default { module, seed, nonce, globals, globalIndex, srcMap, wasm${isBuild ? "" : ", file"} };
 `;
+    },
+
+    // The URL of the VM in a worker.
+    renderChunk(code, chunk, { format }) {
+      if (!code.includes(VM_URL)) return null;
+      // Only the references in this chunk: one instance can serve several workers, and
+      // Rollup does not know the files of another bundle.
+      code = code.replace(new RegExp(`${VM_URL}([\\w$]+)`, "g"), (_, ref) => {
+        const fileName = this.getFileName(ref);
+        // With an absolute base, say where the file is, as Vite does for other assets. An
+        // inline worker has no address that a relative path could start from.
+        if (/^(\/|https?:)/.test(bundle.base)) return JSON.stringify(bundle.base + fileName);
+        const path = JSON.stringify(posix.relative(posix.dirname(chunk.fileName), fileName));
+        const from = format === "es" ? "import.meta.url" : "self.location.href";
+        return `new URL(${path}, ${from}).href`;
+      });
+      return { code, map: null }; // nothing after it on its line that a map could be about
     },
 
     // --- HMR: a .ts2 edit should invalidate its ?vault module ----------------
@@ -404,62 +519,41 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
     },
 
     async buildEnd() {
-      if (rotateSeed && ledger.length) {
-        const out = isAbsolute(manifest) ? manifest : resolve(root, manifest);
-        await writeFile(
-          out,
-          JSON.stringify(
-            {
-              generatedAt: new Date().toISOString(),
-              note:
-                "Private build output: do not deploy it. The split key (keyB) is not recorded; " +
-                "to reproduce a module, call compile() of the same ts2vault version on the same " +
-                "source, with its entry below and your own keyB as the options.",
-              modules: ledger,
-            },
-            null,
-            2,
-          ),
-        );
+      if (rotateSeed && lists.ledger.length) {
+        await save(isAbsolute(manifest) ? manifest : resolve(root, manifest), () => ({
+          generatedAt: new Date().toISOString(),
+          note:
+            "Private build output: do not deploy it. The split key (keyB) is not recorded; " +
+            "to reproduce a module, call compile() of the same ts2vault version on the same " +
+            "source, with its entry below and your own keyB as the options.",
+          modules: lists.ledger,
+        }));
       }
       // M54: write the protection report (what obfuscation was applied per
       // module) when report:true. The limits note travels WITH the data so the
       // file can't be read as an over-claim.
-      if (report && reports.length) {
+      if (report && lists.reports.length) {
         const out = isAbsolute(reportFile) ? reportFile : resolve(root, reportFile);
-        await writeFile(
-          out,
-          JSON.stringify(
-            {
-              generatedAt: new Date().toISOString(),
-              metric: "obfuscation applied per module (counts, not a de-obfuscation cost)",
-              limits:
-                "Obfuscation raises the cost of STATIC analysis; it does not make analysis " +
-                "impossible. Runtime dynamic tracing (observing the VM instruction by " +
-                "instruction) is NOT prevented. See docs/security.md §7.",
-              modules: reports,
-            },
-            null,
-            2,
-          ),
-        );
+        await save(out, () => ({
+          generatedAt: new Date().toISOString(),
+          metric: "obfuscation applied per module (counts, not a de-obfuscation cost)",
+          limits:
+            "Obfuscation raises the cost of STATIC analysis; it does not make analysis " +
+            "impossible. Runtime dynamic tracing (observing the VM instruction by " +
+            "instruction) is NOT prevented. See docs/security.md §7.",
+          modules: lists.reports,
+        }));
         console.error(`[ts2vault] wrote protection report: ${out}`);
       }
     },
 
-    configureServer(server) {
-      server.middlewares.use(async (req, res, next) => {
-        if (!req.url || req.url.split("?")[0] !== DEV_WASM_URL) return next();
-        try {
-          const { bytes } = await getVm();
-          res.setHeader("Content-Type", "application/wasm");
-          res.end(bytes);
-        } catch (e) {
-          server.config.logger.error(`[ts2vault] ${e.message}`);
-          res.statusCode = 404;
-          res.end("ts2vault: wasm not available");
-        }
-      });
+    // Vitest keeps transformed modules on disk and reuses them while the file is
+    // the same. What these two contain depends on the key, the options and the VM as
+    // well, and a module encrypted with one key does not open in a VM with another.
+    configureVitest(context) {
+      const define =
+        context.defineCacheKeyGenerator ?? context.experimental_defineCacheKeyGenerator;
+      define?.(({ id }) => (id === DEV_VM_ID || vaultTarget(id) ? false : undefined));
     },
   };
 }
@@ -518,7 +612,3 @@ export function formatReport(file, r) {
   ];
   return lines.join("\n");
 }
-
-// Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the
-// bytes are served from memory by configureServer.
-const DEV_WASM_URL = "/@ts2vault/vm.wasm";

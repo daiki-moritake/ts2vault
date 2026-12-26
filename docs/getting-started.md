@@ -147,6 +147,8 @@ const { state, tick, set } = useVault(logic, { initial: { key: 0, today: 0 } });
 `backendName`・`getStats`）。`<canvas ref={canvasRef} />` をマウントすると、
 `requestAnimationFrame` ループが毎フレーム `tick()` して VM が emit した描画
 コマンドを描きます。`backend` は `"auto"`（既定）｜`"webgpu"`｜`"webgl"`｜`"2d"`。
+`"auto"` は WebGPU → WebGL → 2D の順に試します。GPU を使わない WebGPU
+（ソフトウェア実装）は選びません。
 
 ```jsx
 import { useVaultCanvas } from "@ts2vault/runtime/react";

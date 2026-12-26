@@ -150,7 +150,8 @@ const { state, tick, set } = useVault(logic, { initial: { key: 0, today: 0 } });
 `{ canvasRef, set, trap, recover }` (plus `ready`, `error`, `backendName`, and
 `getStats`). Mount `<canvas ref={canvasRef} />` and a `requestAnimationFrame`
 loop `tick()`s every frame and paints the draw commands the VM emits. `backend`
-is `"auto"` (default) | `"webgpu"` | `"webgl"` | `"2d"`.
+is `"auto"` (default) | `"webgpu"` | `"webgl"` | `"2d"`. `"auto"` tries WebGPU,
+then WebGL, then 2D, and passes over a WebGPU that runs in software, without a GPU.
 
 ```jsx
 import { useVaultCanvas } from "@ts2vault/runtime/react";

@@ -89,11 +89,17 @@ VM を変えずランタイム（`packages/runtime/`）だけで本番向けに�
   作り直しても同じ失敗になる（コンパイラ/鍵/seed が不整合、またはバイトコードが壊れている）。
 
 観測性は React フックの `onTrap(info)`/`onError(err)` コールバックと、**再レンダーを起こさない**
-pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fps は rAF 間隔の指数移動
-平均を ref に持ち、`getStats()` は呼ばれたときだけ ref を読むので、canvas フックの「毎フレーム
-再描画しない」設計を崩さない。rAF ループと `tick()` を try/catch で包み、VM trap ではない JS 例外
+pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps, lastSteps, peakSteps, stepLimit }`）で提供する。
+fps は rAF 間隔の指数移動平均を ref に持ち、`getStats()` は呼ばれたときだけ ref を読むので、
+canvas フックの「毎フレーム再描画しない」設計を崩さない。rAF ループと `tick()` を try/catch で包み、VM trap ではない JS 例外
 （メモリ detach・描画失敗など）はループを止めて `error`/`onError` に出す。描画バックエンドは
 `createBackend` が WebGPU→WebGL→2D のフォールバックを `onBackendFallback({from,to,error})` で通知する。
+
+GPU ドライバーのクラッシュなどで、ブラウザが描画コンテキストを取り上げることがある。そのとき canvas
+ドライバーは、同じキャンバスに同じレンダラーを作り直し、最後の絵を描き直す。それが終わるまでループは
+止まり、ロジックは状態を保つ。アプリ側の対応は要らない。次の 2 つの場合は `error`/`onError` で知らせる。
+作り直しが 4 回続けて失敗したか、5 秒もたずに終わった場合と、ブラウザが WebGL のコンテキストを 10 秒
+たっても返さない場合である。後者では、その後コンテキストが戻れば、絵も自動的に戻る。
 
 ## 品質保証と CI
 
@@ -174,7 +180,8 @@ tick がトラップすると、VM は原因の命令のオフセットを `j()`
 Vite プラグインは、この表を `?vault` モジュールの `srcMap` として出力する。
 
 - **開発時**は、各エントリにソース行のテキストも付ける。バインディングは、その行とキャレットを
-  `console.error` に表示する。
+  `console.error` に表示する。また、プロジェクトのルートから見た `.ts2` のパスを `file` として出力し、
+  バインディングはそれを `frame` に入れる。
 - **本番ビルド**では、表は空になる。この表があると、ソースから生まれたコードと、デコイやダミー命令を
   見分けられてしまうため（[security.md](security.md) §7）。トラップには名前と `pc` が付くが、行は
   付かず、`frame` は名前だけの 1 行になる。`ts2vault({ srcMap: true })` を指定すると位置が入る。

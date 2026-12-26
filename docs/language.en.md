@@ -210,6 +210,23 @@ written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md)
   the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
   folded, so they still trap at runtime as before. Obfuscation is unaffected.
 
+**The instruction count differs between builds of the same source**, because the obfuscation passes are
+randomized. A loop that passes today can trap after the next build. For example, this is a loop with one
+`if`/`else` in its body, with the default options, in 600 builds each:
+
+| Iterations per tick | Builds that trapped with `step-limit` |
+| --- | --- |
+| 1,000 | none (the highest count was about 720,000) |
+| 1,500 | 2 |
+| 2,000 | 32 |
+| 3,000 | 285 |
+
+With 1,000 iterations, the build that needed the most took more than four times the instructions of the
+one that needed the least. `getStats()` therefore returns the count of the last tick (`lastSteps`), the
+highest so far (`peakSteps`) and the limit (`stepLimit`). In development, the browser console shows a
+warning, once per module, when a tick passes a quarter of the limit. Then do less in one tick, or spread
+the work over several.
+
 ### Build-time limits
 
 These are fixed by the VM and the module format. A program over one of them is a `CompileError`
@@ -428,6 +445,20 @@ point of the language. They merely append commands to an output buffer the host 
 VM's `EMIT` instruction), typically used for `<canvas>` rendering. The VM itself does not interpret
 the contents (see [bytecode.md](bytecode.md)). Bit-pattern values such as colors are passed as
 `0xRRGGBBAA` i32s. Logic that needs no output never calls them.
+
+The runtime's renderers (Canvas 2D, WebGL and WebGPU) paint the same picture from these commands:
+
+- **Every tick describes the whole picture.** It starts from an empty, transparent canvas. Nothing of
+  the previous tick stays, even if the tick does not call `clear()`.
+- **`clear(c)` is the background**, wherever in the tick it is called. If it is called twice, the last
+  color counts. With a translucent color, the page behind the canvas shows through.
+- **`rect` and `number` paint in the order of the calls.** A translucent color is blended with what is
+  below it, by the usual rule (source-over, as `fillRect` does).
+- **Edges are sharp.** With a display scale of 125 %, or on a zoomed page, an edge can fall between two
+  pixels of the screen. It then goes to the nearest one. A thin line never gets thinner than one pixel,
+  so it does not vanish.
+
+To leave a trail or to keep something on screen, draw it again in every tick.
 
 ## Unsupported (= build error)
 

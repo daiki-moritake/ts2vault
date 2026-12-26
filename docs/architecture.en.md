@@ -96,12 +96,19 @@ recover:
   bytes yields the same failure (the compiler/key/seed are inconsistent, or the bytecode is broken).
 
 Observability comes from the React hooks' `onTrap(info)`/`onError(err)` callbacks and a **re-render-
-free** pull-style `getStats()` (`{ ticks, traps, lastTrap, fps }`). fps keeps an exponential moving
-average of the rAF interval in a ref, and `getStats()` reads the ref only when called, so it does not
-break the canvas hook's "do not re-render every frame" design. The rAF loop and `tick()` are wrapped
+free** pull-style `getStats()` (`{ ticks, traps, lastTrap, fps, lastSteps, peakSteps, stepLimit }`).
+fps keeps an exponential moving average of the rAF interval in a ref, and `getStats()` reads the ref
+only when called, so it does not break the canvas hook's "do not re-render every frame" design. The rAF loop and `tick()` are wrapped
 in try/catch; a JS exception that is not a VM trap (memory detach, a backend render failure) stops the
 loop and surfaces via `error`/`onError`. The drawing backend's `createBackend` reports its
 WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`.
+
+A browser can take the drawing context away, for example when the GPU driver crashes. The canvas driver
+then builds the same renderer again on the same canvas and repaints the last picture. Until that is
+done, the loop stands still and the logic keeps its state; the app does not have to do anything. The
+app gets an `error`/`onError` in two cases: when four attempts in a row fail or do not last five
+seconds, and when the browser has not given a WebGL context back within ten seconds. In the second case
+the picture still returns by itself if the context does.
 
 ## Quality assurance and CI
 
@@ -186,7 +193,8 @@ with and without it. When a tick traps, the VM exports the offset of the faultin
 The Vite plugin emits the table as the `srcMap` export of a `?vault` module:
 
 - **In dev** each entry also carries the text of its source line, and the bindings print the line with
-  a caret to `console.error`.
+  a caret to `console.error`. The module also exports `file`, the path of the `.ts2` from the project
+  root, which the bindings put into `frame`.
 - **In a production build** the table is empty, because it tells code that came from the source apart
   from decoys and filler ([security.en.md](security.en.md) §7). A trap then has its name and `pc` but
   no line, and `frame` is one line with the name. `ts2vault({ srcMap: true })` puts the positions in,

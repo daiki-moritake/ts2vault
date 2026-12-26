@@ -1,10 +1,25 @@
-// Backend-agnostic geometry: turn a VM draw-command buffer into a flat list of
-// colored rectangles (plus the clear color), in LOGICAL pixel coordinates.
+// Backend-agnostic geometry: turn a VM draw-command buffer, which counts in logical
+// pixels, into a flat list of colored rectangles in DEVICE pixels (plus the clear color).
 //
 // Every backend (Canvas 2D, WebGL, WebGPU) consumes this same output, so the
 // picture is identical regardless of how it's painted. The VM stays agnostic
 // to all of it: it only EMITs [tag, ...args] records; the DRAW tag convention
 // lives here and in the compiler.
+//
+// What a buffer means, on every backend:
+//   - It is a whole picture. Painting starts from an empty, transparent canvas, so
+//     nothing is left of the picture before, with or without a CLEAR.
+//   - CLEAR is the color of the canvas behind everything else. It replaces what is
+//     there: where it is translucent, the page shows through, not an older picture.
+//   - The rects follow in order, each blended over what is below it ("source over",
+//     as fillRect does): color = src * a + dst * (1 - a), alpha = a + dstAlpha * (1 - a).
+// The canvas holds premultiplied colors, which is why the GPU backends multiply the
+// clear color by its alpha and blend the alpha channel with factors of its own.
+//
+// The rects have whole numbers, also where one logical pixel is 1.25 device pixels.
+// Left to themselves, the backends treat a pixel that is covered in part differently:
+// Canvas 2D mixes the colors, which shows as seams between the cells of a digit, and
+// WebGL and WebGPU paint it or not, each by a rule of its own.
 //
 //   [CLEAR,  color]
 //   [RECT,   x, y, w, h, color]
@@ -58,16 +73,32 @@ export function cssRgba(c) {
   return `rgba(${(u >>> 24) & 0xff},${(u >>> 16) & 0xff},${(u >>> 8) & 0xff},${(u & 0xff) / 255})`;
 }
 
+// The device pixels from `at` to `at + length`. Each end goes to the nearest one, so that
+// rects which touch still do. What has a length keeps at least one pixel: a thin line
+// must not come and go as it moves over a page that is zoomed out.
+function span(at, length, scale) {
+  const start = Math.round(at * scale);
+  return [start, Math.round((at + length) * scale) - start || Math.sign(length)];
+}
+
 /**
  * Parse a draw-command buffer into { clear, rects }.
  *   clear: the last CLEAR color seen (i32), or null.
- *   rects: [{ x, y, w, h, color }] in logical pixels, in paint order.
+ *   rects: [{ x, y, w, h, color }] in device pixels, in paint order.
+ * `sx` and `sy` are the device pixels per logical pixel in each direction. Take them
+ * from the real size of the canvas, which is a whole number and so not exactly the
+ * logical size times devicePixelRatio: a rect that ends at the edge has to reach it.
  * A NUMBER is expanded into its lit font cells as small rects, so a backend
  * only ever has to draw rectangles — no text, no per-backend font code.
  * Returns early (silently) on an unknown tag, since arity is then unknown.
  */
-export function buildRects(cmds) {
+export function buildRects(cmds, sx, sy) {
   const rects = [];
+  const add = (x, y, width, height, color) => {
+    const [left, w] = span(x, width, sx);
+    const [top, h] = span(y, height, sy);
+    rects.push({ x: left, y: top, w, h, color });
+  };
   let clear = null;
   let i = 0;
   const n = cmds.length;
@@ -81,13 +112,13 @@ export function buildRects(cmds) {
         w = cmds[i++],
         h = cmds[i++];
       const color = cmds[i++];
-      rects.push({ x, y, w, h, color });
+      add(x, y, w, h, color);
     } else if (tag === DRAW.NUMBER) {
       const x = cmds[i++],
         y = cmds[i++],
         value = cmds[i++];
       const color = cmds[i++];
-      emitNumberRects(rects, x, y, value, color);
+      addNumber(add, x, y, value, color);
     } else {
       break; // unknown tag: can't know its arity
     }
@@ -95,7 +126,7 @@ export function buildRects(cmds) {
   return { clear, rects };
 }
 
-function emitNumberRects(out, x, y, value, color) {
+function addNumber(add, x, y, value, color) {
   const s = String(value);
   let cx = x;
   for (const ch of s) {
@@ -105,13 +136,7 @@ function emitNumberRects(out, x, y, value, color) {
         const bits = glyph[row];
         for (let col = 0; col < 3; col++) {
           if (bits & (1 << (2 - col))) {
-            out.push({
-              x: cx + col * CELL,
-              y: y + row * CELL,
-              w: CELL,
-              h: CELL,
-              color,
-            });
+            add(cx + col * CELL, y + row * CELL, CELL, CELL, color);
           }
         }
       }

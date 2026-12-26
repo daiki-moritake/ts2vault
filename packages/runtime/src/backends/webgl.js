@@ -12,16 +12,16 @@
 //
 // Same interface as Canvas2DBackend: resize / render / destroy / name. A unit
 // quad in [0,1]^2 is scaled+translated per instance; a projection uniform maps
-// logical pixels to clip space (y-down to match 2D).
+// device pixels to clip space (y-down to match 2D).
 
 import { buildRects, unpackColor } from "./geometry.js";
 
 const VERT = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aCorner;   // unit quad corner in [0,1]
-layout(location = 1) in vec4 aRect;      // per-instance x,y,w,h (logical px)
+layout(location = 1) in vec4 aRect;      // per-instance x,y,w,h (device px)
 layout(location = 2) in vec4 aColor;     // per-instance rgba in [0,1]
-uniform vec2 uViewport;                  // logical width,height
+uniform vec2 uViewport;                  // canvas width,height
 out vec4 vColor;
 void main() {
   vec2 px = aRect.xy + aCorner * aRect.zw;      // pixel position
@@ -48,6 +48,18 @@ function compile(gl, type, src) {
   return sh;
 }
 
+/** The error for a lost context. Its `restored` resolves when the browser gives it back. */
+function lossOf(canvas) {
+  const error = new Error("ts2vault: the browser took the WebGL context away");
+  error.restored = new Promise((resolve) => {
+    canvas.addEventListener("webglcontextrestored", resolve, { once: true });
+  });
+  return error;
+}
+
+// Without this the browser never gives the context back.
+const askForItBack = (event) => event.preventDefault();
+
 export class WebGLBackend {
   name = "webgl";
 
@@ -68,11 +80,26 @@ export class WebGLBackend {
     this.w = 0;
     this.h = 0;
     this.capacity = 0; // instance buffer capacity (rects)
-    this._initGL();
+    try {
+      this._initGL();
+    } catch (e) {
+      if (!gl.isContextLost()) throw e;
+      // Lost before we could listen. The event may still be on its way.
+      canvas.addEventListener("webglcontextlost", askForItBack, { once: true });
+      throw lossOf(canvas);
+    }
+    this.lost = new Promise((resolve) => {
+      this._onLost = (event) => {
+        askForItBack(event);
+        resolve(lossOf(canvas));
+      };
+    });
+    canvas.addEventListener("webglcontextlost", this._onLost);
   }
 
   _initGL() {
     const gl = this.gl;
+    if (gl.isContextLost()) throw new Error("ts2vault: webgl context lost");
     const vs = compile(gl, gl.VERTEX_SHADER, VERT);
     const fs = compile(gl, gl.FRAGMENT_SHADER, FRAG);
     const prog = gl.createProgram();
@@ -111,7 +138,9 @@ export class WebGLBackend {
     gl.bindVertexArray(null);
 
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // Alpha apart from color: SRC_ALPHA would square it, and an opaque canvas would
+    // become see-through under a translucent rect.
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
   resize(width, height, dpr = 1) {
@@ -138,11 +167,12 @@ export class WebGLBackend {
 
   render(cmds) {
     const gl = this.gl;
-    const { clear, rects } = buildRects(cmds);
+    const { width, height } = this.canvas;
+    const { clear, rects } = buildRects(cmds, width / this.w, height / this.h);
 
     if (clear !== null) {
       const c = unpackColor(clear);
-      gl.clearColor(c.r, c.g, c.b, c.a);
+      gl.clearColor(c.r * c.a, c.g * c.a, c.b * c.a, c.a); // premultiplied
     } else {
       gl.clearColor(0, 0, 0, 0);
     }
@@ -171,12 +201,13 @@ export class WebGLBackend {
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, s.subarray(0, n * 8));
-    gl.uniform2f(this.uViewport, this.w, this.h);
+    gl.uniform2f(this.uViewport, width, height);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
     gl.bindVertexArray(null);
   }
 
   destroy() {
+    this.canvas.removeEventListener("webglcontextlost", this._onLost);
     const gl = this.gl;
     gl.deleteBuffer(this.quad);
     gl.deleteBuffer(this.inst);

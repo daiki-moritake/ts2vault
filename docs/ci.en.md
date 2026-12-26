@@ -134,7 +134,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   on a mismatch it prints a reproducing seed -> node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # Browser e2e (the CI browser job; needs Playwright)
-npm run test:e2e:all      # React + Vue + Svelte demos + the playground
+npm run test:e2e:all      # React + Vue + Svelte demos + the playground + the packages
+npm run test:e2e:packages # the packages only: loading, workers, pixels (packages/*/e2e)
 
 # The measurement trilogy (verification reproducible in one command)
 npm run certify           # equivalence certificate (independent-oracle differential + Z3 SMT). Needs build:vm
@@ -155,6 +156,8 @@ args win):
 | `FUZZ_START` | 1 | first seed (CLI arg 2 wins). CI uses `N*2000+1` for run number N, so no two runs share a seed |
 | `FUZZ_TICKS` | 150 | compared ticks per program |
 | `FUZZ_MIN_OK` | (unset) | generator-shrink guard. **A ratio when < 1** (e.g. `0.4` = 40% of compared ticks), an absolute count when >= 1. Below it, exit 3 |
+
+A value that would make it check nothing, such as no number or 0 seeds, also stops it with exit 3.
 
 On a mismatch it prints the exact reproducing seed:
 `node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. Re-running a CI
