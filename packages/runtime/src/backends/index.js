@@ -49,6 +49,8 @@ export async function createBackend(canvas, { prefer = "auto", onFallback } = {}
   try {
     return new WebGLBackend(canvas);
   } catch (e2) {
+    // The canvas has a WebGL context, only a lost one, so it cannot get a 2d context.
+    if (e2.restored) throw e2;
     report("webgl", "2d", e2);
     return new Canvas2DBackend(canvas);
   }

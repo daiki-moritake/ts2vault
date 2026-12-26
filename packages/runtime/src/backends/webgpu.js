@@ -65,6 +65,9 @@ export class WebGPUBackend {
 
     const be = new WebGPUBackend(canvas);
     be.device = device;
+    be.lost = device.lost.then(
+      ({ message }) => new Error(`ts2vault: the browser took the WebGPU device away. ${message}`),
+    );
     be.format = navigator.gpu.getPreferredCanvasFormat();
     be.ctx = canvas.getContext("webgpu");
     if (!be.ctx) {

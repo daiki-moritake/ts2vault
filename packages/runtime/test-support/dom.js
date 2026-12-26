@@ -175,6 +175,7 @@ function contextWebgl({ log }) {
         if (/^[A-Z_0-9]+$/.test(String(name))) return 1;
         return () => {
           if (name === "drawArraysInstanced") log.push("paint");
+          if (name === "isContextLost") return false;
           return {};
         };
       },

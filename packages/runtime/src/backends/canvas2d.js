@@ -5,6 +5,10 @@
 //   render(cmds)                 paint one VM draw-command buffer
 //   destroy()                    release resources
 //   readonly name
+//   readonly lost                a promise that resolves, with an Error, when the
+//                                browser has taken the context away. The backend is of
+//                                no use then: destroy it and create another. If the
+//                                error has a promise `restored`, wait for that first.
 //
 // Built on the shared geometry: a NUMBER is already expanded to rects, so this
 // backend only fills rectangles — identical output to the GPU backends.
@@ -50,7 +54,18 @@ export class Canvas2DBackend {
     }
   }
 
+  // The browser restores a 2d context by itself, but blank and without the transform
+  // from resize(). Only asked for by callers that react, because setupCanvas() makes a
+  // backend per call and never destroys it.
+  get lost() {
+    this._lost ??= new Promise((resolve) => {
+      this._onRestored = () => resolve(new Error("ts2vault: the browser reset the 2d context"));
+      this.canvas.addEventListener("contextrestored", this._onRestored);
+    });
+    return this._lost;
+  }
+
   destroy() {
-    /* nothing to release for 2d */
+    if (this._onRestored) this.canvas.removeEventListener("contextrestored", this._onRestored);
   }
 }

@@ -48,6 +48,18 @@ function compile(gl, type, src) {
   return sh;
 }
 
+/** The error for a lost context. Its `restored` resolves when the browser gives it back. */
+function lossOf(canvas) {
+  const error = new Error("ts2vault: the browser took the WebGL context away");
+  error.restored = new Promise((resolve) => {
+    canvas.addEventListener("webglcontextrestored", resolve, { once: true });
+  });
+  return error;
+}
+
+// Without this the browser never gives the context back.
+const askForItBack = (event) => event.preventDefault();
+
 export class WebGLBackend {
   name = "webgl";
 
@@ -68,11 +80,26 @@ export class WebGLBackend {
     this.w = 0;
     this.h = 0;
     this.capacity = 0; // instance buffer capacity (rects)
-    this._initGL();
+    try {
+      this._initGL();
+    } catch (e) {
+      if (!gl.isContextLost()) throw e;
+      // Lost before we could listen. The event may still be on its way.
+      canvas.addEventListener("webglcontextlost", askForItBack, { once: true });
+      throw lossOf(canvas);
+    }
+    this.lost = new Promise((resolve) => {
+      this._onLost = (event) => {
+        askForItBack(event);
+        resolve(lossOf(canvas));
+      };
+    });
+    canvas.addEventListener("webglcontextlost", this._onLost);
   }
 
   _initGL() {
     const gl = this.gl;
+    if (gl.isContextLost()) throw new Error("ts2vault: webgl context lost");
     const vs = compile(gl, gl.VERTEX_SHADER, VERT);
     const fs = compile(gl, gl.FRAGMENT_SHADER, FRAG);
     const prog = gl.createProgram();
@@ -179,6 +206,7 @@ export class WebGLBackend {
   }
 
   destroy() {
+    this.canvas.removeEventListener("webglcontextlost", this._onLost);
     const gl = this.gl;
     gl.deleteBuffer(this.quad);
     gl.deleteBuffer(this.inst);
