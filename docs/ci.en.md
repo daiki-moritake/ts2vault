@@ -69,7 +69,7 @@ npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D w
 ```
 
 `npm test` runs `build:vm` first. To run pieces individually, see §4. The fuzzer, the
-browser e2e and the quickstart run are not part of `npm test` (§4).
+browser e2e and the run through the quickstart and the CLI page are not part of `npm test` (§4).
 
 CI installs ts2vault's own dependencies with `npm ci` only, which fails when
 `package.json` and `package-lock.json` disagree. After changing a dependency, update the lockfile with `npm install` and
@@ -141,7 +141,7 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 # Browser e2e (the CI browser job; needs Playwright)
 npm run test:e2e:all      # React + Vue + Svelte demos + the playground
 
-# Following the quickstart (the CI install job; needs Playwright and a network)
+# Following the quickstart and the CLI page (the CI install job; needs Playwright and a network)
 npm run test:install                      # all steps in both languages; about 2 min on an 8-core Mac
 npm run test:install -- ja react          # only the React steps of the Japanese page
 npm run test:install -- --keep en vue     # keep the apps it creates

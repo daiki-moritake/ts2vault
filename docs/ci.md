@@ -64,7 +64,7 @@ npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D w
 ```
 
 `npm test` は内部で `build:vm` を先に走らせます。個別に回すなら §4 を参照。fuzz、ブラウザ e2e、
-クイックスタートの実行は `npm test` に含まれません（§4）。
+クイックスタートと CLI の手順の実行は `npm test` に含まれません（§4）。
 
 ts2vault 自体の依存は、CI では `npm ci` だけで入れます。`package.json` と `package-lock.json` が食い違うと失敗するので、
 依存を変えたら `npm install` で lockfile を更新し、一緒にコミットしてください。
@@ -130,7 +130,7 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
 npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド
 
-# クイックスタートの実行（CI の install ジョブ相当。Playwright とネットワークが必要）
+# クイックスタートと CLI の手順の実行（CI の install ジョブ相当。Playwright とネットワークが必要）
 npm run test:install                      # 日本語・英語の全手順。8 コアの Mac で約 2 分
 npm run test:install -- ja react          # 日本語の React の手順だけ
 npm run test:install -- --keep en vue     # 作ったアプリを消さずに残す

@@ -227,7 +227,7 @@ packages/compiler/      TS subset → custom bytecode compiler
 packages/runtime/       JS runtime (wasm load, linear-memory boundary, React hooks, drawing backends)
 packages/vite-plugin/   @ts2vault/vite (.ts2 → encrypted bytecode, also serves the VM wasm)
 examples/               demos (React / Vue / Svelte), the playground, and non-game recipes
-scripts/                running the quickstart (test:install), and the release check
+scripts/                running the quickstart and the CLI page (test:install), and the release check
 tools/                  in-house LLVM pass plugin + Docker (opt-in obfuscation of the VM itself)
 docs/                   documentation
 ```

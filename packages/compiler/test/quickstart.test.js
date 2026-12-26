@@ -39,6 +39,16 @@ test("quickstart: both languages give the same steps, commands and logic", () =>
     if (!/^(quiz|game)-|^cli-artifact$/.test(b.step)) assert.equal(code(b), code(en[i]), b.step);
 });
 
+// Whoever edits one of these pages has to know that this run will check it.
+test("quickstart: the guide for contributors names every page that the smoke test runs", () => {
+  const guide = read("CONTRIBUTING.md");
+  const template = read(".github/PULL_REQUEST_TEMPLATE.md");
+  for (const page of [...PAGES.ja, ...PAGES.en])
+    assert.ok(guide.includes(`\`${page}\``), `CONTRIBUTING.md does not name ${page}`);
+  for (const page of PAGES.ja)
+    assert.ok(template.includes(page.replace(".md", "*")), `the PR template leaves out ${page}`);
+});
+
 test("quickstart: a block that no scenario runs is reported", () => {
   const cli = blocksOf(["docs/cli.en.md"]);
   const problems = (md) => pageProblems([...parsePage(md), ...cli]).join("\n");

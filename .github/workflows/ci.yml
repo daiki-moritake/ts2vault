@@ -159,5 +159,5 @@ jobs:
       - name: Install Playwright Chromium
         run: npx --no -- playwright install --with-deps chromium
 
-      - name: Follow the quickstart (Japanese and English)
+      - name: Follow the quickstart and the CLI page (Japanese and English)
         run: npm run test:install

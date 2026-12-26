@@ -213,7 +213,7 @@ packages/compiler/      TS サブセット → 独自バイトコード コン�
 packages/runtime/       JS ランタイム（wasm ロード・線形メモリ境界・React フック・描画バックエンド）
 packages/vite-plugin/   @ts2vault/vite（.ts2 を暗号化バイトコードへ、VM wasm 配信も自動）
 examples/               動作デモ（React / Vue / Svelte）・プレイグラウンド・非ゲームのレシピ
-scripts/                クイックスタートの実行（test:install）・リリースの検査
+scripts/                クイックスタートと CLI の手順の実行（test:install）・リリースの検査
 tools/                  自前 LLVM パスプラグイン + Docker（VM 自体の難読化。任意）
 docs/                   ドキュメント
 ```
