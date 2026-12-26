@@ -23,7 +23,7 @@ import type { VaultLogic } from "@ts2vault/runtime/react";
 import * as vue from "@ts2vault/runtime/vue";
 import { createVault, vaultCanvas } from "@ts2vault/runtime/svelte";
 import { loadVm, VaultController } from "@ts2vault/runtime";
-import { deserializeArtifact } from "@ts2vault/compiler";
+import { deserializeArtifact } from "@ts2vault/compiler/artifact";
 import { ref } from "vue";
 
 declare const logic: VaultLogic;

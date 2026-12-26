@@ -12,6 +12,7 @@ import {
   readFile,
   realpath,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -169,3 +170,49 @@ test("vite.config.js works in a project without type: module", { skip }, async (
     assert.ok((await readdir(join(dir, "dist"))).length > 0, `${style}: built`);
   }
 });
+
+test(
+  "the documented way to read a CLI artifact works, without bundling the compiler",
+  { skip },
+  async (t) => {
+    for (const doc of ["cli.md", "cli.en.md"]) {
+      const text = await readFile(join(packages, "../docs", doc), "utf8");
+      const example = text.match(/```js\n([^`]*deserializeArtifact[^`]*)```/)[1];
+      const dir = await project(t, {
+        "package.json": '{"type":"module"}',
+        "logic.ts2":
+          "let a: i32;\nlet b: i32;\nlet sum: i32;\nexport function tick(): void { sum = a + b; }\n",
+        "example.js": example,
+      });
+      const cli = join(packages, "compiler/bin/ts2vault.js");
+      const args = ["compile", "logic.ts2", "-o", "logic.vault.json", "--copy-wasm"];
+      await run(process.execPath, [cli, ...args, "--wasm", CRATE_WASM], { cwd: dir });
+
+      await build({
+        root: dir,
+        configFile: false,
+        logLevel: "error",
+        build: {
+          target: "esnext",
+          lib: { entry: "example.js", formats: ["es"], fileName: "example" },
+        },
+      });
+      const { size } = await stat(join(dir, "dist/example.js"));
+      assert.ok(size < 40_000, `${doc}: the bundle is ${size} bytes, is the compiler in it?`);
+
+      // Run the bundle, with just enough of a page: a location, and a fetch() that
+      // serves the project folder.
+      const out = await node(
+        dir,
+        `import { readFile } from "node:fs/promises";
+       globalThis.location = new URL("https://app.example/");
+       globalThis.fetch = async (url) => new Response(
+         await readFile("." + new URL(url, location).pathname),
+         { headers: { "content-type": "application/wasm" } },
+       );
+       await import("./dist/example.js");`,
+      );
+      assert.equal(out, "13", doc);
+    }
+  },
+);

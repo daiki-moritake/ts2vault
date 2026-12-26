@@ -60,7 +60,8 @@ TS2VAULT_KEY_B=0x... ts2vault compile src/logic.ts2 -o logic.vault.json --requir
 ## 任意のバンドラで読み込む
 
 ```js
-import { deserializeArtifact } from "@ts2vault/compiler";
+// /artifact から import すると、コンパイラ（と TypeScript）がバンドルに入りません。
+import { deserializeArtifact } from "@ts2vault/compiler/artifact";
 import { loadVm, VaultController } from "@ts2vault/runtime";
 
 // 1. バンドラがアセットを公開する方法で JSON を読む（import / fetch / fs など）
