@@ -31,7 +31,10 @@ declare module "*.ts2?vault" {
   export const globals: string[];
   /** State variable name to slot number. */
   export const globalIndex: Map<string, number>;
-  /** Where each trap location is in the source. */
+  /**
+   * Where each trap location is in the source. Empty in a production build unless
+   * the plugin was given `{ srcMap: true }`.
+   */
   export const srcMap: SourcePosition[];
   /** Returns the URL of the VM wasm. Pass the function itself to `loadVm()`. */
   export const wasm: () => string;

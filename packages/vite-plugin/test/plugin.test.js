@@ -86,7 +86,10 @@ export function tick(): void {
 }`;
     const srcPath = join(dir, "game.ts2");
     await writeFile(srcPath, src);
-    const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath);
+    const out = await compileVia(
+      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, srcMap: true }),
+      srcPath,
+    );
 
     // Pull the literal array out of the `export const srcMap = [...]` line.
     const srcMap = parseEmittedSrcMap(out);
@@ -144,10 +147,14 @@ export function tick(): void {
     assert.ok(divEntry, "the division maps to line 4");
     assert.equal(divEntry.text, "  a = a / b;");
 
-    // PRODUCTION (command: "build"): NO entry carries any source text — the
-    // shipped table stays {pc, line, col} exactly as M36 decided.
+    // PRODUCTION (command: "build") with the table asked for: NO entry carries
+    // any source text, only {pc, line, col}.
     const prod = parseEmittedSrcMap(
-      await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), srcPath, "build"),
+      await compileVia(
+        ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, srcMap: true }),
+        srcPath,
+        "build",
+      ),
     );
     assert.ok(prod.length > 0, "prod srcMap is non-empty");
     for (const e of prod) {
@@ -156,11 +163,32 @@ export function tick(): void {
     }
     // And the production module source never contains the source line as text.
     const prodOut = await compileVia(
-      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }),
+      ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, srcMap: true }),
       srcPath,
       "build",
     );
     assert.ok(!prodOut.includes("a = a / b"), "no .ts2 source text leaks into a production build");
+  });
+});
+
+test("a production build ships no pc→source table unless asked, and dev has one", async () => {
+  await withTmp(async (dir) => {
+    const srcPath = join(dir, "game.ts2");
+    await writeFile(srcPath, SRC);
+    const entries = async (command, opts) =>
+      parseEmittedSrcMap(
+        await compileVia(
+          ts2vault({ wasmPath: WASM, allowDefaultKeyB: true, ...opts }),
+          srcPath,
+          command,
+        ),
+      ).length;
+
+    // The table names every span of code that came from the source and no decoy.
+    assert.equal(await entries("build", {}), 0, "production leaves it out by default");
+    assert.ok((await entries("serve", {})) > 0, "dev has it by default");
+    assert.ok((await entries("build", { srcMap: true })) > 0, "production can opt in");
+    assert.equal(await entries("serve", { srcMap: false }), 0, "dev can opt out");
   });
 });
 

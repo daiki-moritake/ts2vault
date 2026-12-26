@@ -50,6 +50,17 @@ export interface Ts2VaultOptions {
    */
   flatten?: boolean;
   /**
+   * Emit the table that turns a runtime trap into a `.ts2` line and column.
+   * Default: `true` in dev, `false` in a production build.
+   *
+   * The table lists only code that came from the source, never the decoys and
+   * filler the obfuscation adds, so whoever has decoded the bytecode can use it to
+   * tell the two apart. Without it a trap still reports its name and VM offset
+   * (`pc`), with `line` `-1`. `true` puts the positions into production builds
+   * too. The source text itself is only ever attached in dev.
+   */
+  srcMap?: boolean;
+  /**
    * Split-key secret (M7-A) that must match the value baked into the VM wasm
    * (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option, else
    * `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
