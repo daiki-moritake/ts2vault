@@ -427,6 +427,17 @@ VM's `EMIT` instruction), typically used for `<canvas>` rendering. The VM itself
 the contents (see [bytecode.md](bytecode.md)). Bit-pattern values such as colors are passed as
 `0xRRGGBBAA` i32s. Logic that needs no output never calls them.
 
+The runtime's renderers (Canvas 2D, WebGL and WebGPU) paint the same picture from these commands:
+
+- **Every tick describes the whole picture.** It starts from an empty, transparent canvas. Nothing of
+  the previous tick stays, even if the tick does not call `clear()`.
+- **`clear(c)` is the background**, wherever in the tick it is called. If it is called twice, the last
+  color counts. With a translucent color, the page behind the canvas shows through.
+- **`rect` and `number` paint in the order of the calls.** A translucent color is blended with what is
+  below it, by the usual rule (source-over, as `fillRect` does).
+
+To leave a trail or to keep something on screen, draw it again in every tick.
+
 ## Unsupported (= build error)
 
 The **core value** of this subset is "everything i32, a custom-bytecode VM, obfuscation

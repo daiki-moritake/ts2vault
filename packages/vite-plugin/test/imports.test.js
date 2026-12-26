@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { loadVm, VaultController } from "../../runtime/src/index.js";
-import { vite, viteDir } from "../test-support/browser.js";
+import { vite, viteDir } from "../test-support/vite.js";
 import { config, project, remove } from "../test-support/project.js";
 import { crateWasm } from "../test-support/vm.js";
 

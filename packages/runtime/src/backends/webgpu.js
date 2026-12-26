@@ -186,7 +186,7 @@ export class WebGPUBackend {
       colorAttachments: [
         {
           view,
-          clearValue: { r: bg.r, g: bg.g, b: bg.b, a: bg.a },
+          clearValue: { r: bg.r * bg.a, g: bg.g * bg.a, b: bg.b * bg.a, a: bg.a }, // premultiplied
           loadOp: "clear",
           storeOp: "store",
         },

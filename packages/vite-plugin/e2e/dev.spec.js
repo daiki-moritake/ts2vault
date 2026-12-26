@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { listen, vite, viteDir } from "../test-support/browser.js";
+import { listen } from "../../runtime/test-support/serve.js";
 import { config, project, remove } from "../test-support/project.js";
+import { vite, viteDir } from "../test-support/vite.js";
 import { keyedWasm } from "../test-support/vm.js";
 
 const score = (answer) => `

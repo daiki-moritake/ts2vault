@@ -37,6 +37,9 @@ export class Canvas2DBackend {
   render(cmds) {
     const { clear, rects } = buildRects(cmds);
     const ctx = this.ctx;
+    // A tick describes the whole picture (see geometry.js). A fill alone would leave the
+    // last one visible under a translucent background, and all of it without clear().
+    ctx.clearRect(0, 0, this.w, this.h);
     if (clear !== null) {
       ctx.fillStyle = cssRgba(clear);
       ctx.fillRect(0, 0, this.w, this.h);

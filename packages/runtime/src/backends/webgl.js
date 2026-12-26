@@ -111,7 +111,9 @@ export class WebGLBackend {
     gl.bindVertexArray(null);
 
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // Alpha apart from color: SRC_ALPHA would square it, and an opaque canvas would
+    // become see-through under a translucent rect.
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
   resize(width, height, dpr = 1) {
@@ -142,7 +144,7 @@ export class WebGLBackend {
 
     if (clear !== null) {
       const c = unpackColor(clear);
-      gl.clearColor(c.r, c.g, c.b, c.a);
+      gl.clearColor(c.r * c.a, c.g * c.a, c.b * c.a, c.a); // premultiplied
     } else {
       gl.clearColor(0, 0, 0, 0);
     }

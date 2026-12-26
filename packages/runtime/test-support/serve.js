@@ -1,18 +1,8 @@
-// What the browser tests need around a project: the Vite to use and two servers.
+// A web server for the browser tests, on a free port of its own.
 
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { dirname, extname, join } from "node:path";
-import { pathToFileURL } from "node:url";
-
-// TS2VAULT_TEST_VITE=<folder of an installed vite> runs these tests on another
-// version than the one in this repository. The plugin supports several majors, and
-// they differ in how they bundle workers.
-export const viteDir =
-  process.env.TS2VAULT_TEST_VITE ??
-  dirname(createRequire(import.meta.url).resolve("vite/package.json"));
-export const vite = await import(pathToFileURL(join(viteDir, "dist/node/index.js")).href);
+import { extname, join } from "node:path";
 
 /** Listen on a free port. `answer(path)` returns { body, type }, or null for a 404. */
 export async function listen(answer) {
@@ -37,12 +27,15 @@ const TYPES = {
   ".wasm": "application/wasm",
 };
 
+/** The answer for a file in a folder. `headers` are further response headers. */
+export async function fileIn(folder, path, headers) {
+  const body = await readFile(join(folder, path)).catch(() => null);
+  return body && { body, type: TYPES[extname(path)] ?? "application/octet-stream", headers };
+}
+
 /** Serve a folder, under a path that ends with "/". `headers` go with every file. */
 export function listenOn(folder, { at = "/", headers } = {}) {
-  return listen(async (path) => {
-    if (!path.startsWith(at)) return null;
-    const file = path.slice(at.length) || "index.html";
-    const body = await readFile(join(folder, file)).catch(() => null);
-    return body && { body, type: TYPES[extname(file)] ?? "application/octet-stream", headers };
-  });
+  return listen((path) =>
+    path.startsWith(at) ? fileIn(folder, path.slice(at.length) || "index.html", headers) : null,
+  );
 }

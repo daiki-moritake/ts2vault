@@ -3,7 +3,10 @@
 // Backwards-compatible shim entry point. New code should prefer `useVaultCanvas`
 // or `createBackend` from ./backends. Keep in sync with src/canvas.js.
 
-/** Paint a draw-command buffer to a 2D context (via the Canvas 2D backend). */
+/**
+ * Paint a draw-command buffer to a 2D context (via the Canvas 2D backend). The buffer
+ * is a whole picture: what was on the canvas before is erased, also without a `clear()`.
+ */
 export function renderDrawBuffer(
   ctx: CanvasRenderingContext2D,
   cmds: Int32Array

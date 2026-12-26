@@ -6,6 +6,16 @@
 // to all of it: it only EMITs [tag, ...args] records; the DRAW tag convention
 // lives here and in the compiler.
 //
+// What a buffer means, on every backend:
+//   - It is a whole picture. Painting starts from an empty, transparent canvas, so
+//     nothing is left of the picture before, with or without a CLEAR.
+//   - CLEAR is the color of the canvas behind everything else. It replaces what is
+//     there: where it is translucent, the page shows through, not an older picture.
+//   - The rects follow in order, each blended over what is below it ("source over",
+//     as fillRect does): color = src * a + dst * (1 - a), alpha = a + dstAlpha * (1 - a).
+// The canvas holds premultiplied colors, which is why the GPU backends multiply the
+// clear color by its alpha and blend the alpha channel with factors of its own.
+//
 //   [CLEAR,  color]
 //   [RECT,   x, y, w, h, color]
 //   [NUMBER, x, y, value, color]

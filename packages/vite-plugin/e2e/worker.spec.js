@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { listenOn, vite, viteDir } from "../test-support/browser.js";
+import { listenOn } from "../../runtime/test-support/serve.js";
 import { config, filesIn, plugin, project, remove } from "../test-support/project.js";
+import { vite, viteDir } from "../test-support/vite.js";
 
 // The page and each worker have a module of their own, so that the files the plugin
 // writes show whose modules they list.
