@@ -104,14 +104,29 @@ export interface Vm {
   memory: WebAssembly.Memory;
 }
 
+/** The VM wasm itself: its bytes, a fetched response or a URL. */
+export type VmWasm = BufferSource | Response | string | URL;
+
 /**
- * Instantiate the VM wasm.
- * @param wasmSource  the wasm bytes (ArrayBuffer/TypedArray) or a fetch
- *   `Response` (or a promise of one — what the Vite plugin emits).
+ * Everything {@link loadVm} accepts: a {@link VmWasm}, a promise of one, or a
+ * function returning either. The Vite plugin emits a function that returns the
+ * wasm's URL, so that importing a `?vault` module does nothing by itself.
  */
-export function loadVm(
-  wasmSource: BufferSource | Response | Promise<Response>
-): Promise<Vm>;
+export type VmSource = VmWasm | Promise<VmWasm> | (() => VmWasm | Promise<VmWasm>);
+
+/**
+ * Load the VM wasm and return a fresh, independent VM instance.
+ *
+ * Call it as often as you like with the same source: the wasm is fetched and
+ * compiled once, and each call gets its own memory. A failed load is not cached,
+ * so calling again retries (except for a bare `Response`, whose body can be read
+ * only once). A relative URL string is resolved against the page. The server
+ * should send `application/wasm`, which allows streaming compilation; any other
+ * content type works too.
+ *
+ * One VM holds ONE module: call this once per {@link VaultModule}.
+ */
+export function loadVm(wasmSource: VmSource): Promise<Vm>;
 
 /**
  * A loaded, running logic module. Create with {@link VaultModule.create}.
@@ -122,6 +137,11 @@ export class VaultModule {
 
   /**
    * Load an encrypted `.b2v` module into the VM.
+   *
+   * A VM holds one module. A second `create()` on the same `vm` replaces the
+   * first (that is how a recover/reset works), and using the replaced
+   * `VaultModule` then throws. Call {@link loadVm} once for each module that must
+   * stay usable; repeated calls with the same source are cheap.
    * @param vm              result of {@link loadVm}.
    * @param encryptedModule the compiler's encrypted module bytes.
    * @param seed            the compiler's per-build seed (unsigned 32-bit).
@@ -204,6 +224,15 @@ export class VaultModule {
    * Run one tick of game logic. Never throws for a VM trap — it returns the
    * trap name (`"ok"` on success); classify it with {@link classifyTrap}. Also
    * maintains the `ticks`/`trapCount`/`lastTrap` counters.
+   * @throws if this module was replaced on its VM (see {@link create}).
    */
   tick(): string;
 }
+
+export { VaultController } from "./binding-shared.js";
+export type {
+  TrapEvent,
+  VaultLogic,
+  VaultStats,
+  VaultControllerCallbacks,
+} from "./binding-shared.js";
