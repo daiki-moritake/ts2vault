@@ -7,6 +7,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { compile, CompileError } from "../src/index.js";
 import { generate, tsParseRejects } from "../fuzz/generate.js";
@@ -105,5 +107,46 @@ test("fuzz: a program broken in one place is refused there", () => {
       const wrong = checkRefused((s) => compile(s, { flatten: false }), CompileError, bad);
       assert.equal(wrong, null, `seed ${seed}, fragment ${bad.what}`);
     }
+  }
+});
+
+test("fuzz: a program is not broken where TypeScript itself would misread it", () => {
+  // In place of `c`, a fragment in parentheses gives `a < (b > (`, which TypeScript takes
+  // for type arguments. The error is then at the `<`, before the fragment.
+  const src = `
+const KH: i32 = 5;
+const LUT: i32[] = [3, -5, 11, 7, 0, 42];
+enum Dir { Up, Down }
+let a: i32; let b: i32; let c: i32;
+let arr: i32[6];
+let grid: i32[3][4];
+function f(x: i32): i32 { return x; }
+function noop(x: i32): void { a = x; }
+export function tick(): void { a = (a < (b > c)) ? b : c; }
+`;
+  const compiles = (s) => compile(s, { flatten: false });
+  assert.ok(compiles(src), "nothing but the fragment is wrong");
+  assert.ok(tsParseRejects(src.replace("b > c", "b > (c)")), "TypeScript still misreads it");
+  for (let n = 0; n < 8 * CORRUPTIONS; n++) {
+    const bad = corrupt(src, n);
+    assert.equal(checkRefused(compiles, CompileError, bad), null, `fragment ${bad.what}`);
+  }
+});
+
+test("fuzz: run.mjs refuses numbers that would make it check nothing", () => {
+  const run = fileURLToPath(new URL("../fuzz/run.mjs", import.meta.url));
+  for (const [args, env, message] of [
+    [["many"], {}, /count must be a whole number/],
+    [["0"], {}, /count must be a whole number/],
+    [["1", "x"], {}, /start seed must be a whole number/],
+    [["1"], { FUZZ_TICKS: "" }, /FUZZ_TICKS must be a whole number/],
+    [["1"], { FUZZ_MIN_OK: "half" }, /FUZZ_MIN_OK must be a number/],
+  ]) {
+    const { status, stderr } = spawnSync(process.execPath, [run, ...args], {
+      env: { ...process.env, ...env },
+      encoding: "utf8",
+    });
+    assert.match(stderr, message);
+    assert.equal(status, 3, args.join(" "));
   }
 });
