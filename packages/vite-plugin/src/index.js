@@ -39,7 +39,7 @@
 //               build leaves it empty unless this is true.
 
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve, isAbsolute, basename } from "node:path";
+import { resolve, isAbsolute, basename, posix } from "node:path";
 import { compile, parseU32, DEFAULT_KEY_B } from "./compiler.js";
 import { selectVm, opens } from "./vm.js";
 
@@ -103,6 +103,9 @@ const DEV_VM_ID = `\0${DEV_VM}`;
 const decoded = (name) => `(typeof atob === "function"
   ? Uint8Array.from(atob(${name}), c => c.charCodeAt(0))
   : Uint8Array.from(Buffer.from(${name}, "base64")))`;
+
+/** Stands for the URL of the VM until the names of the output files are known. */
+const VM_URL = "__TS2VAULT_VM_URL__";
 
 const NAME = "vite-plugin-ts2vault";
 
@@ -405,9 +408,18 @@ export default function ts2vault(opts = {}) {
           name: basename(vmPath),
           source: vmBytes, // the very bytes that were checked
         });
-        vmRefs.add(refId);
-        // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL.
-        wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
+        // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL. In the format
+        // Vite gives workers by default, that URL is computed from `document`, which a
+        // worker does not have: there renderChunk() below writes it. From 8.3 on Vite
+        // does so itself, and knows about more options.
+        const viteDoes = () =>
+          bundle.plugins.some((p) => p.name === "vite:asset" && p.resolveFileUrl);
+        if (bundle.isWorker && !viteDoes()) {
+          vmRefs.add(refId);
+          wasmRef = VM_URL + refId;
+        } else {
+          wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
+        }
       } else {
         wasmRef = "_vm";
       }
@@ -437,17 +449,21 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
 `;
     },
 
-    // The URL of the VM in a worker. Rollup computes it from `document` in the format
-    // Vite gives workers by default, and there is no document in a worker.
-    resolveFileUrl({ referenceId, fileName, relativePath, format }) {
-      if (!bundle.isWorker || !vmRefs.has(referenceId)) return null;
-      // Vite 8 does it by itself, and knows about more options.
-      if (bundle.plugins.some((p) => p.name === "vite:asset" && p.resolveFileUrl)) return null;
-      // With an absolute base, say where the file is, as Vite does for other assets. An
-      // inline worker has no address that a relative path could start from.
-      if (/^(\/|https?:)/.test(bundle.base)) return JSON.stringify(bundle.base + fileName);
-      if (format === "es") return null; // import.meta.url
-      return `new URL(${JSON.stringify(relativePath)}, self.location.href).href`;
+    // The URL of the VM in a worker.
+    renderChunk(code, chunk, { format }) {
+      if (!code.includes(VM_URL)) return null;
+      for (const ref of vmRefs) {
+        const fileName = this.getFileName(ref);
+        const path = JSON.stringify(posix.relative(posix.dirname(chunk.fileName), fileName));
+        let url;
+        // With an absolute base, say where the file is, as Vite does for other assets. An
+        // inline worker has no address that a relative path could start from.
+        if (/^(\/|https?:)/.test(bundle.base)) url = JSON.stringify(bundle.base + fileName);
+        else if (format === "es") url = `new URL(${path}, import.meta.url).href`;
+        else url = `new URL(${path}, self.location.href).href`;
+        code = code.replaceAll(VM_URL + ref, () => url);
+      }
+      return { code, map: null }; // nothing after it on its line that a map could be about
     },
 
     // --- HMR: a .ts2 edit should invalidate its ?vault module ----------------
