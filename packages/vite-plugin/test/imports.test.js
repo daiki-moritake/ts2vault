@@ -3,6 +3,7 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadVm, VaultController } from "../../runtime/src/index.js";
 import { vite, viteDir } from "../test-support/vite.js";
@@ -43,6 +44,8 @@ export function tick(): void {
   score = 100 / score;
 }
 `,
+    "src/all.js":
+      'export * from "./game.ts2?vault";\nexport { default } from "./game.ts2?vault";\n',
     "src/text.js": 'export { default } from "./game.ts2?raw";\n',
     ...Object.fromEntries(pages),
   };
@@ -90,4 +93,21 @@ test("in dev a trap names its .ts2 file, and a build does not contain it", { ski
   const [{ code }] = output;
   assert.match(code, /srcMap/);
   assert.doesNotMatch(code, /game\.ts2|\bfile\b/);
+});
+
+test("a build has every export that the types promise", { skip }, async (t) => {
+  // A missing one stops the build of an app that imports it.
+  const types = await readFile(new URL("../client.d.ts", import.meta.url), "utf8");
+  const promised = [...types.matchAll(/^ {2}export (?:const (\w+)|(default))/gm)]
+    .map(([, name, main]) => name ?? main)
+    .sort();
+  assert.ok(promised.includes("wasm") && promised.includes("default"), promised);
+
+  const server = await serve();
+  t.after(() => server.close());
+  assert.deepEqual(Object.keys(await server.ssrLoadModule("/src/game.ts2?vault")).sort(), promised);
+  const { output } = await bundle("src/all.js", { build: { minify: true } });
+  const [{ code, exports }] = output;
+  assert.deepEqual(exports.sort(), promised);
+  assert.doesNotMatch(code, /game\.ts2/);
 });

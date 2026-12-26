@@ -457,11 +457,7 @@ export default function ts2vault(opts = {}) {
 
       const b64 = Buffer.from(module).toString("base64");
       const indexEntries = [...globalIndex.entries()];
-      const forDev = `import _vm from "${DEV_VM}";
-// Which .ts2 this is, for messages. Never in a production build.
-export const file = ${JSON.stringify(fromRoot(file))};`;
-
-      return `${isBuild ? "" : forDev}
+      return `${isBuild ? "" : `import _vm from "${DEV_VM}";`}
 const _b64 = "${b64}";
 const _bin = ${decoded("_b64")};
 export const module = _bin;
@@ -474,6 +470,9 @@ export const globalIndex = new Map(${JSON.stringify(indexEntries)});
 // VM code offset -> .ts2 position, for trap reports. Empty in a production build
 // unless the plugin was given { srcMap: true }.
 export const srcMap = ${JSON.stringify(outSrcMap)};
+// Which .ts2 this is, for messages. A production build does not say, but it has the
+// export, because importing one that is missing would stop the build.
+export const file = ${isBuild ? "undefined" : JSON.stringify(fromRoot(file))};
 // The VM wasm, as a function returning its URL (in dev, its bytes): nothing is
 // fetched or even resolved until loadVm() calls it, so importing this module is
 // safe on a server, and it can be loaded again for every mount. Passing the whole
