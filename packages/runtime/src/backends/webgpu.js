@@ -67,7 +67,12 @@ export class WebGPUBackend {
     be.device = device;
     be.format = navigator.gpu.getPreferredCanvasFormat();
     be.ctx = canvas.getContext("webgpu");
-    if (!be.ctx) throw new Error("ts2vault: webgpu context unavailable");
+    if (!be.ctx) {
+      // The canvas already has another context type. No backend will own the
+      // device, so release it here.
+      if (typeof device.destroy === "function") device.destroy();
+      throw new Error("ts2vault: webgpu context unavailable");
+    }
     be._initPipeline();
     return be;
   }

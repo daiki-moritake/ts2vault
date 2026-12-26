@@ -8,26 +8,38 @@ import type { Ref } from "vue";
 import type {
   TrapEvent,
   VaultLogic,
+  UnnamedVaultLogic,
+  VaultState,
   VaultStats,
   VaultOptions,
   VaultCanvasOptions,
 } from "./binding-shared.js";
 
-export type { TrapEvent, VaultLogic, VaultStats, VaultOptions, VaultCanvasOptions };
+export type {
+  TrapEvent,
+  VaultLogic,
+  UnnamedVaultLogic,
+  VaultStats,
+  VaultOptions,
+  VaultCanvasOptions,
+};
 
 /** The return value of {@link useVault} (refs are Vue reactive refs). */
-export interface UseVaultResult {
+export interface UseVaultResult<S extends VaultState = Record<string, number>> {
   ready: Ref<boolean>;
   error: Ref<Error | null>;
   /** `null` while healthy; the trap name once a tick trapped. */
   trap: Ref<string | null>;
-  /** Current state: an object (with a `globalIndex`) or a slot array. */
-  state: Ref<Record<string, number> | number[]>;
+  /**
+   * Current state by slot name (a slot array if the logic has no
+   * `globalIndex`). Empty until `ready`.
+   */
+  state: Ref<S>;
   /** Advance the VM one tick. Returns `"ok"` or a trap name. */
   tick: () => string;
   /** Write a state slot by name. */
   set: (name: string, v: number) => void;
-  /** Rebuild a fresh VM, reseed, clear the trap. Returns `"ok"`. */
+  /** Rebuild a fresh VM, reseed, clear the trap and any error. Returns `"ok"`. */
   recover: (initial?: Record<string, number>) => string;
   /** Pull cumulative observability counters. */
   getStats: () => VaultStats;
@@ -41,9 +53,35 @@ export function useVault(
   logic: VaultLogic | (VaultLogic & VaultOptions),
   extra?: VaultOptions
 ): UseVaultResult;
+export function useVault(
+  logic: UnnamedVaultLogic | (UnnamedVaultLogic & VaultOptions),
+  extra?: VaultOptions
+): UseVaultResult<number[]>;
+
+/** A plain value, a ref or a getter. */
+export type Live<T> = T | Ref<T> | (() => T);
+
+/**
+ * Per-call extras for {@link useVaultCanvas}. `width`, `height` and `loop` may be
+ * refs or getters; a change is applied in place, without resetting the logic.
+ * `backend` is read once, when the component mounts.
+ */
+export interface UseVaultCanvasOptions
+  extends Omit<VaultCanvasOptions, "width" | "height" | "loop"> {
+  /** Logical width in pixels. Default: the canvas element's own `width`. */
+  width?: Live<number | undefined>;
+  /** Logical height in pixels. Default: the canvas element's own `height`. */
+  height?: Live<number | undefined>;
+  /** Run the requestAnimationFrame loop (default `true`); `false` pauses it. */
+  loop?: Live<boolean | undefined>;
+}
 
 /** The return value of {@link useVaultCanvas}. */
 export interface UseVaultCanvasResult {
+  /**
+   * `true` once painting can start, or, while no `<canvas>` is rendered, once
+   * the logic is loaded.
+   */
   ready: Ref<boolean>;
   error: Ref<Error | null>;
   trap: Ref<string | null>;
@@ -51,8 +89,12 @@ export interface UseVaultCanvasResult {
   backendName: Ref<string | null>;
   /** Bind to a `<canvas>` via a template ref (`ref="..."`/`:ref`). */
   canvasRef: Ref<HTMLCanvasElement | null>;
+  /** Advance and paint one step by hand (for `loop: false`). */
+  tick: () => string;
   set: (name: string, v: number) => void;
   recover: (initial?: Record<string, number>) => string;
+  /** Change the logical size in place. */
+  resize: (width?: number, height?: number) => void;
   getStats: () => VaultStats;
 }
 
@@ -62,6 +104,6 @@ export interface UseVaultCanvasResult {
  * stops and `trap` is set; `recover()` restarts it.
  */
 export function useVaultCanvas(
-  logic: VaultLogic | (VaultLogic & VaultCanvasOptions),
-  extra?: VaultCanvasOptions
+  logic: VaultLogic | UnnamedVaultLogic | (VaultLogic & UseVaultCanvasOptions),
+  extra?: UseVaultCanvasOptions
 ): UseVaultCanvasResult;

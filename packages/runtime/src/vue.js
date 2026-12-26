@@ -8,12 +8,15 @@
 //
 // `vue` is an OPTIONAL peer dependency: it is imported here, so this entry point
 // is only pulled in by apps that import "@ts2vault/runtime/vue". The core logic
-// lives in binding-shared.js (shared with the other framework bindings).
+// lives in binding-shared.js and canvas-driver.js (shared with the other
+// framework bindings).
 
-import { ref, shallowRef, onMounted, onUnmounted } from "vue";
+import { ref, shallowRef, unref, watch, onMounted, onUnmounted } from "vue";
 import { loadVm } from "./index.js";
-import { createBackend } from "./backends/index.js";
+import { createCanvasDriver } from "./canvas-driver.js";
 import { normalize, VaultController } from "./binding-shared.js";
+
+const NO_STATS = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
 
 /**
  * Load a logic module and expose its state as a reactive ref plus a `tick`.
@@ -25,6 +28,8 @@ import { normalize, VaultController } from "./binding-shared.js";
  * @param {{ initial?: Record<string,number>,
  *           onTrap?: (info: object) => void,
  *           onError?: (err: Error) => void }} [extra]
+ *   `onError` is called if the module fails to load or a tick throws a JS error;
+ *   `error` is set as well.
  * @returns {{
  *   ready: import('vue').Ref<boolean>,
  *   error: import('vue').Ref<Error|null>,
@@ -42,6 +47,7 @@ export function useVault(logic, extra) {
   const error = ref(null);
   const trap = ref(null);
   const state = shallowRef(opts.globalIndex ? {} : []);
+  let alive = false;
   let ctl = null;
 
   const sync = () => {
@@ -50,23 +56,30 @@ export function useVault(logic, extra) {
       trap.value = ctl.trap;
     }
   };
+  const fail = (e) => {
+    error.value = e;
+    opts.onError?.(e);
+  };
 
   onMounted(async () => {
+    alive = true;
     try {
       const vm = await loadVm(opts.wasm);
+      if (!alive) return;
       ctl = new VaultController(vm, opts, {
         onTrap: (info) => opts.onTrap?.(info),
-        onError: (e) => {
-          error.value = e;
-          opts.onError?.(e);
-        },
+        onError: fail,
         onTick: sync,
       });
       sync();
       ready.value = true;
     } catch (e) {
-      error.value = e;
+      if (alive) fail(e);
     }
+  });
+  onUnmounted(() => {
+    alive = false;
+    ctl = null;
   });
 
   const tick = () => (ctl ? ctl.tick() : "no-module");
@@ -79,10 +92,11 @@ export function useVault(logic, extra) {
   const recover = (init) => {
     if (!ctl) return "no-module";
     const r = ctl.recover(init);
+    error.value = null;
     sync();
     return r;
   };
-  const getStats = () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 });
+  const getStats = () => (ctl ? ctl.getStats() : { ...NO_STATS });
 
   return { ready, error, trap, state, tick, set, recover, getStats };
 }
@@ -94,113 +108,74 @@ export function useVault(logic, extra) {
  * "webgl" | "2d"). On a trap the loop stops and `trap` is set; `recover()`
  * rebuilds and restarts it.
  *
+ * `width`, `height` and `loop` may be refs or getters (or `extra` may be a
+ * reactive object); changing them resizes or pauses in place, without resetting
+ * the logic. `resize(width, height)` does the same by hand. While `loop` is
+ * false, `tick()` advances and paints one step. `backend` is read once, when the
+ * component mounts.
+ *
+ * `ready` becomes true once the first frame can be painted, or, if no <canvas>
+ * is rendered yet, as soon as the logic is loaded.
+ *
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
- * @param {{ width?: number, height?: number,
- *           initial?: Record<string,number>, loop?: boolean,
+ * @param {{ width?: any, height?: any,
+ *           initial?: Record<string,number>, loop?: any,
  *           backend?: "auto"|"webgpu"|"webgl"|"2d",
  *           onTrap?: (info: object) => void, onError?: (err: Error) => void,
  *           onBackendFallback?: (info: { from: string, to: string, error: Error }) => void }} [extra]
- * @returns {{ ready, error, trap, backendName, canvasRef, set, recover, getStats }}
+ *   `width`/`height` default to the canvas element's own width/height.
+ * @returns {{ ready, error, trap, backendName, canvasRef, tick, set, recover, resize, getStats }}
  */
 export function useVaultCanvas(logic, extra) {
-  const opts = normalize(logic, extra);
-  const { width, height, loop = true, backend = "auto" } = opts;
   const ready = ref(false);
   const error = ref(null);
   const trap = ref(null);
   const backendName = ref(null);
-  const canvasRef = ref(null);
+  const canvasRef = shallowRef(null);
+  let driver = null;
 
-  let ctl = null;
-  let be = null;
-  let alive = false;
-  let raf = 0;
-  const fps = { last: 0, ema: 0 };
-
-  const frame = () => {
-    if (!alive || !ctl || !be) return;
-    let r;
-    try {
-      r = ctl.tick();
-      if (r === "ok") be.render(ctl.drawCommands());
-    } catch (e) {
-      raf = 0;
-      error.value = e;
-      opts.onError?.(e);
-      return;
-    }
-    if (r === "ok") {
-      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      if (fps.last) {
-        const dt = now - fps.last;
-        if (dt > 0) {
-          const inst = 1000 / dt;
-          fps.ema = fps.ema ? fps.ema * 0.9 + inst * 0.1 : inst;
-          ctl.stats.fps = Math.round(fps.ema);
-        }
-      }
-      fps.last = now;
-      if (loop) raf = requestAnimationFrame(frame);
-    } else {
-      raf = 0;
-      trap.value = r;
-    }
+  const read = (v) => (typeof v === "function" ? v() : unref(v));
+  // Read again on every use, so that refs, getters and reactive props are both
+  // current and tracked by the watcher below.
+  const live = () => {
+    const o = normalize(logic, extra);
+    return { width: read(o.width), height: read(o.height), loop: read(o.loop) ?? true };
   };
 
-  onMounted(async () => {
-    alive = true;
-    try {
-      const vm = await loadVm(opts.wasm);
-      if (!alive || !canvasRef.value) return;
-      ctl = new VaultController(vm, opts, {
-        onTrap: (info) => opts.onTrap?.(info),
-        onError: (e) => {
-          error.value = e;
-          opts.onError?.(e);
+  onMounted(() => {
+    const opts = normalize(logic, extra);
+    driver = createCanvasDriver(
+      { ...opts, ...live() },
+      {
+        change: (v) => {
+          ready.value = v.ready;
+          error.value = v.error;
+          trap.value = v.trap;
+          backendName.value = v.backendName;
         },
-      });
-      be = await createBackend(canvasRef.value, {
-        prefer: backend,
-        onFallback: (info) => opts.onBackendFallback?.(info),
-      });
-      if (!alive) {
-        be.destroy();
-        be = null;
-        return;
-      }
-      const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
-      be.resize(width, height, dpr);
-      backendName.value = be.name;
-      ready.value = true;
-      frame();
-    } catch (e) {
-      if (alive) error.value = e;
-    }
+        trap: (info) => opts.onTrap?.(info),
+        error: (e) => opts.onError?.(e),
+        fallback: (info) => opts.onBackendFallback?.(info),
+      },
+    );
+    driver.attach(canvasRef.value);
   });
-
+  // The canvas may be rendered later than the component, or be replaced (v-if).
+  watch(canvasRef, (el) => driver?.attach(el), { flush: "post" });
+  watch(live, (o) => {
+    driver?.resize(o.width, o.height);
+    driver?.setLoop(o.loop);
+  });
   onUnmounted(() => {
-    alive = false;
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    if (be) {
-      be.destroy();
-      be = null;
-    }
+    driver?.destroy();
+    driver = null;
   });
 
-  const set = (name, v) => {
-    if (ctl) ctl.set(name, v);
-  };
-  const recover = (init) => {
-    if (!ctl) return "no-module";
-    ctl.recover(init);
-    fps.last = 0;
-    fps.ema = 0;
-    trap.value = null;
-    if (alive && !raf && loop) frame();
-    return "ok";
-  };
-  const getStats = () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 });
+  const tick = () => (driver ? driver.tick() : "no-module");
+  const set = (name, v) => driver?.set(name, v);
+  const recover = (init) => (driver ? driver.recover(init) : "no-module");
+  const resize = (width, height) => driver?.resize(width, height);
+  const getStats = () => (driver ? driver.getStats() : { ...NO_STATS });
 
-  return { ready, error, trap, backendName, canvasRef, set, recover, getStats };
+  return { ready, error, trap, backendName, canvasRef, tick, set, recover, resize, getStats };
 }

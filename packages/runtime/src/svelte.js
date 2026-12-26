@@ -22,7 +22,7 @@
 //   <canvas use:vaultCanvas={{ logic, width: 320, height: 180, initial }}></canvas>
 
 import { loadVm } from "./index.js";
-import { createBackend } from "./backends/index.js";
+import { createCanvasDriver } from "./canvas-driver.js";
 import { normalize, VaultController } from "./binding-shared.js";
 
 // A minimal writable "store value": a readable store contract plus a setter.
@@ -52,11 +52,16 @@ function makeStore(initial) {
  * imperative methods `tick`/`set`/`recover`/`getStats`, so you can call
  * `vault.set(...)` directly in an event handler.
  *
+ * During server-side rendering the store stays at its initial, not-ready view:
+ * the VM runs in the browser, so nothing is fetched on the server.
+ *
  * @param {object} logic  the @ts2vault/vite plugin's logic object, OR a legacy
  *   options object (module/seed/globalIndex/wasm + initial).
  * @param {{ initial?: Record<string,number>,
  *           onTrap?: (info: object) => void,
  *           onError?: (err: Error) => void }} [extra]
+ *   `onError` is called if the module fails to load or a tick throws a JS error;
+ *   the view's `error` is set as well.
  * @returns {{
  *   subscribe: (run: (v: object) => void) => (() => void),
  *   tick: () => string,
@@ -85,24 +90,30 @@ export function createVault(logic, extra) {
     store.set({ ...view });
   };
 
-  loadVm(opts.wasm)
-    .then((vm) => {
-      ctl = new VaultController(vm, opts, {
-        onTrap: (info) => opts.onTrap?.(info),
-        onError: (e) => {
-          view.error = e;
-          opts.onError?.(e);
-          push();
-        },
-        onTick: push,
-      });
-      view.ready = true;
-      push();
-    })
-    .catch((e) => {
-      view.error = e;
-      push();
-    });
+  const fail = (e) => {
+    view.error = e;
+    opts.onError?.(e);
+    push();
+  };
+
+  // A Svelte component's script also runs on the server. There a source that
+  // still has to be fetched has no page to be relative to, and the result would
+  // be thrown away with the request.
+  const { wasm } = opts;
+  const wouldFetch = typeof wasm === "function" || typeof wasm === "string" || wasm instanceof URL;
+  if (typeof window !== "undefined" || !wouldFetch) {
+    loadVm(wasm)
+      .then((vm) => {
+        ctl = new VaultController(vm, opts, {
+          onTrap: (info) => opts.onTrap?.(info),
+          onError: fail,
+          onTick: push,
+        });
+        view.ready = true;
+        push();
+      })
+      .catch(fail);
+  }
 
   return {
     subscribe: store.subscribe,
@@ -116,6 +127,7 @@ export function createVault(logic, extra) {
     recover: (init) => {
       if (!ctl) return "no-module";
       const r = ctl.recover(init);
+      view.error = null;
       push();
       return r;
     },
@@ -131,100 +143,66 @@ export function createVault(logic, extra) {
  * A requestAnimationFrame loop ticks the VM and paints its draw commands through
  * a pluggable backend ("auto" | "webgpu" | "webgl" | "2d"). The action cleans up
  * the loop and backend on destroy. The params object may also carry callbacks
- * `onReady({ set, recover, getStats, backendName })`, `onTrap`, `onError`, and
- * `onBackendFallback`, since a Svelte action can't return reactive values.
+ * `onReady({ set, tick, recover, resize, getStats, backendName })`, `onTrap`,
+ * `onError`, and `onBackendFallback`, since a Svelte action can't return reactive
+ * values. Without an `onError`, errors go to console.error.
+ *
+ * When the params change, `width`, `height`, `loop` and the callbacks are applied
+ * in place, without resetting the logic. A different `logic` starts over (and
+ * calls `onReady` again). A different `backend` needs a new <canvas>, because a
+ * canvas keeps its first context type: wrap it in `{#key backend}`.
  *
  * @param {HTMLCanvasElement} node
  * @param {object} params  { logic, width?, height?, initial?, loop?, backend?,
  *   onReady?, onTrap?, onError?, onBackendFallback? }
- * @returns {{ destroy: () => void }}
+ *   `width`/`height` default to the canvas element's own width/height.
+ * @returns {{ update: (params: object) => void, destroy: () => void }}
  */
 export function vaultCanvas(node, params) {
-  const opts = normalize(params.logic, params);
-  const { width, height, loop = true, backend = "auto" } = opts;
+  let driver = null;
 
-  let ctl = null;
-  let be = null;
-  let alive = true;
-  let raf = 0;
-  const fps = { last: 0, ema: 0 };
-
-  const frame = () => {
-    if (!alive || !ctl || !be) return;
-    let r;
-    try {
-      r = ctl.tick();
-      if (r === "ok") be.render(ctl.drawCommands());
-    } catch (e) {
-      raf = 0;
-      params.onError?.(e);
-      return;
-    }
-    if (r === "ok") {
-      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      if (fps.last) {
-        const dt = now - fps.last;
-        if (dt > 0) {
-          const inst = 1000 / dt;
-          fps.ema = fps.ema ? fps.ema * 0.9 + inst * 0.1 : inst;
-          ctl.stats.fps = Math.round(fps.ema);
-        }
-      }
-      fps.last = now;
-      if (loop) raf = requestAnimationFrame(frame);
-    } else {
-      raf = 0;
-      params.onTrap?.(ctl.stats.lastTrap);
-    }
+  const start = () => {
+    const opts = normalize(params.logic, params);
+    const mine = createCanvasDriver(opts, {
+      attached: (backendName) =>
+        params.onReady?.({
+          backendName,
+          tick: mine.tick,
+          set: mine.set,
+          recover: mine.recover,
+          resize: mine.resize,
+          getStats: mine.getStats,
+        }),
+      trap: (info) => params.onTrap?.(info),
+      error: (e) => {
+        // An action has nowhere to show an error, so an unhandled one must at
+        // least not vanish behind an empty canvas.
+        if (params.onError) params.onError(e);
+        else console.error(e);
+      },
+      fallback: (info) => params.onBackendFallback?.(info),
+    });
+    driver = mine;
+    driver.attach(node);
   };
-
-  (async () => {
-    try {
-      const vm = await loadVm(opts.wasm);
-      if (!alive) return;
-      ctl = new VaultController(vm, opts, {
-        onTrap: (info) => params.onTrap?.(info),
-        onError: (e) => params.onError?.(e),
-      });
-      be = await createBackend(node, {
-        prefer: backend,
-        onFallback: (info) => params.onBackendFallback?.(info),
-      });
-      if (!alive) {
-        be.destroy();
-        be = null;
-        return;
-      }
-      const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
-      be.resize(width, height, dpr);
-      params.onReady?.({
-        backendName: be.name,
-        set: (name, v) => ctl && ctl.set(name, v),
-        recover: (init) => {
-          if (!ctl) return "no-module";
-          ctl.recover(init);
-          fps.last = 0;
-          fps.ema = 0;
-          if (alive && !raf && loop) frame();
-          return "ok";
-        },
-        getStats: () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 }),
-      });
-      frame();
-    } catch (e) {
-      if (alive) params.onError?.(e);
-    }
-  })();
+  start();
 
   return {
-    destroy() {
-      alive = false;
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-      if (be) {
-        be.destroy();
-        be = null;
+    update(next) {
+      const reload = next.logic?.module !== params.logic?.module;
+      params = next;
+      if (reload) {
+        driver.destroy();
+        start();
+        return;
       }
+      const { width, height, loop = true, backend = "auto" } = normalize(params.logic, params);
+      driver.resize(width, height);
+      driver.setLoop(loop);
+      driver.attach(node, backend);
+    },
+    destroy() {
+      driver.destroy();
     },
   };
 }
