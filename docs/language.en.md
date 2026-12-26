@@ -220,14 +220,19 @@ that points at the construct responsible.
   the obfuscation passes push. A recursive function is counted once, because its depth is not known
   at build time, so deep recursion can still trap with `stack-overflow` or `call-overflow`.
 - **Code size**: these are the constructs that grow with the data you write. With the default
-  options, a module containing nothing else holds roughly this many (measured over 12 seeds):
-  - about 500 elements of a const array **read with a runtime index**. Every such read emits the
-    whole table again, so read it once into a local, or put the read in a function;
-  - about 300 `case` clauses;
-  - about 500 elements of `hash(buf, N)`.
-- The obfuscation passes are randomized, so the size of the same source moves by a few percent from
-  build to build. A program just under the limit can fit in one build and not in the next. Leave
-  some room, or fix the seeds.
+  options, a module containing nothing else holds roughly this many (measured over 100 seeds):
+  - about 1,500 elements of a const array that is **iterated or read with a runtime index**. Every such
+    read or loop emits the whole table again, so read it once into a local, or put the read in a
+    function;
+  - about 290 `case` clauses;
+  - about 1,400 elements of `hash(buf, N)`.
+
+  With `flatten: false` the code outside loops is woven and fused much more densely, so a table read
+  or a `hash()` there holds only about 480 elements.
+- The obfuscation passes are randomized, so the size of the same source changes from build to build.
+  Near the limit it moved by up to about 10% either way in those measurements. A program just under
+  the limit can fit in one build and not in the next. Leave some room, or fix the seeds (`--seed` on
+  the CLI, or `layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`).
 
 ## Statements
 

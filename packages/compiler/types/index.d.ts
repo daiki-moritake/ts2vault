@@ -60,7 +60,8 @@ export interface CompileOptions {
   weave?: boolean;
   /**
    * Probability of a snippet before any one instruction, in `(0, 1)`; divided by
-   * 8 inside loop bodies. Default `1/16`. Higher costs more steps per tick.
+   * 8 inside loop bodies. With `flatten` on, nearly all code is inside the
+   * dispatcher's loop. Default `1/16`. Higher costs more steps per tick.
    */
   weaveRate?: number;
   /**
@@ -75,7 +76,8 @@ export interface CompileOptions {
   fuse?: boolean;
   /**
    * Probability of fusing an eligible op, in `(0, 1)`; divided by 8 inside loop
-   * bodies. Default `1/2`.
+   * bodies. With `flatten` on, nearly all code is inside the dispatcher's loop.
+   * Default `1/2`.
    */
   fuseRate?: number;
   /**

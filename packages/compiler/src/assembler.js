@@ -54,6 +54,16 @@ export const DEFAULT_SPLIT_DEPTH = 2;
 export const DEFAULT_FUSE_RATE = 1 / 2;
 export const FUSE_LOOP_DIVISOR = 8;
 
+// How many instructions of FLATTENED code may get the full, outside-a-loop rates
+// of the two passes above. The dispatcher is a loop, and its arms are laid out at
+// random: all of them fall inside its span except an arm that ends the tick (or
+// the function) and happens to be laid out last. At the full rates an arm takes
+// about 3.5 times the bytes. Without this cap a read of a 600-element table, one
+// such arm, would be a third of the 64 KB limit in most builds and over it in one
+// of five. With it, chance moves the size by a few KB at most, and an arm of
+// ordinary size is woven and fused exactly as it would be without the cap.
+export const FLATTENED_DENSE_OPS = 256;
+
 /** The code region outgrew the u16 offsets jumps are encoded with. */
 export class CodeTooLarge extends Error {
   constructor(bytes) {
@@ -79,14 +89,17 @@ export class Assembler {
   /**
    * @param {number} numGlobals
    * @param {number} layoutSeed  per-build opcode permutation seed (u32)
-   * @param {{ weave?: boolean, weaveRate?: number }} [opts]
+   * @param {{ weave?: boolean, weaveRate?: number, splitDepth?: number,
+   *   fuse?: boolean, fuseRate?: number, denseOps?: number }} [opts]
    *   `weave` (default true): enable M33 dummy-op weaving. Disable it to
    *   assemble a stream containing only its own instructions — used by unit
    *   tests that assert on exact op windows or pool contents and so need each
    *   obfuscation layer isolated. `weaveRate` (default DEFAULT_WEAVE_RATE) is the
    *   probability of weaving a snippet before any one instruction boundary, in
    *   (0, 1); a higher rate obfuscates more but costs more steps per tick,
-   *   multiplied inside hot loops.
+   *   multiplied inside hot loops. `denseOps`: how many instructions outside
+   *   loops get the full weave and fuse rates before the loop rates apply to them
+   *   too (compile() passes FLATTENED_DENSE_OPS for flattened code).
    */
   constructor(
     numGlobals,
@@ -97,6 +110,7 @@ export class Assembler {
       splitDepth = DEFAULT_SPLIT_DEPTH,
       fuse = true,
       fuseRate = DEFAULT_FUSE_RATE,
+      denseOps = Infinity,
     } = {},
   ) {
     this.numGlobals = numGlobals >>> 0;
@@ -127,6 +141,7 @@ export class Assembler {
       throw new Error(`splitDepth must be a non-negative integer, got ${splitDepth}`);
     }
     this.splitDepth = splitDepth;
+    this.denseOps = denseOps;
   }
 
   /** Physical byte for a logical op name ("ADD", "PUSHI", ...). */
@@ -410,6 +425,19 @@ export class Assembler {
     return n;
   }
 
+  // Which instructions get the loop rates: those in a loop body, and those past
+  // the first `denseOps` outside one.
+  #sparseMask(instrs) {
+    const mask = loopBodyMask(instrs);
+    let dense = 0;
+    for (let i = 0; i < instrs.length; i++) {
+      if (mask[i] || instrs[i].op === undefined) continue;
+      if (dense < this.denseOps) dense += 1;
+      else mask[i] = true;
+    }
+    return mask;
+  }
+
   #weavePass(instrs) {
     const r = weaveRng(this.layoutSeed);
     // Uniform in [0, 1) from the 32-bit PRNG.
@@ -417,7 +445,7 @@ export class Assembler {
     // M38: mark which instruction indices sit inside a loop body, so we can
     // weave there more sparsely. A loop body is the span a BACKWARD jump closes:
     // from the index of the label it targets, up to (and including) the jump.
-    const loopBody = loopBodyMask(instrs);
+    const sparse = this.#sparseMask(instrs);
     const out = [];
     for (let i = 0; i < instrs.length; i++) {
       const ins = instrs[i];
@@ -429,7 +457,7 @@ export class Assembler {
       // M38: inside a loop body the effective rate is divided (still > 0, so a
       // loop body is woven — just sparsely — and carries no "no filler here"
       // tell), because a snippet there costs once per iteration.
-      const rate = loopBody[i] ? this.weaveRate / LOOP_WEAVE_DIVISOR : this.weaveRate;
+      const rate = sparse[i] ? this.weaveRate / LOOP_WEAVE_DIVISOR : this.weaveRate;
       if (!ins.noWeave && uniform() < rate) {
         for (const d of dummySnippet(r)) out.push(d);
         if (this.report) this.report.weaveSnippets += 1;
@@ -598,10 +626,10 @@ export class Assembler {
   #fusePass(instrs) {
     const r = fuseRng(this.layoutSeed);
     const uniform = () => (r() >>> 0) / 0x100000000;
-    const loopBody = loopBodyMask(instrs);
+    const sparse = this.#sparseMask(instrs);
     const out = [];
     for (let i = 0; i < instrs.length; i++) {
-      const rate = loopBody[i] ? this.fuseRate / FUSE_LOOP_DIVISOR : this.fuseRate;
+      const rate = sparse[i] ? this.fuseRate / FUSE_LOOP_DIVISOR : this.fuseRate;
       out.push(...this.#fuseOne(instrs[i], r, uniform, rate));
     }
     return out;

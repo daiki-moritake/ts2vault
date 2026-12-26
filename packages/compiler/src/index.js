@@ -16,7 +16,13 @@ import {
 } from "./frontend-ts.js";
 import { generate } from "./codegen.js";
 import { flatten } from "./flatten.js";
-import { Assembler, CodeTooLarge, DEFAULT_SPLIT_DEPTH, MAX_CODE_BYTES } from "./assembler.js";
+import {
+  Assembler,
+  CodeTooLarge,
+  DEFAULT_SPLIT_DEPTH,
+  FLATTENED_DENSE_OPS,
+  MAX_CODE_BYTES,
+} from "./assembler.js";
 import { stackNeed, codeByFunction, STACK_CAP, STACK_RESERVE } from "./limits.js";
 import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 import { VERSION } from "./opcodes.js";
@@ -62,7 +68,10 @@ import { VERSION } from "./opcodes.js";
  *   `fuse: false` to disable. `fuseRate` (in (0,1), default DEFAULT_FUSE_RATE) is
  *   the per-op fuse probability outside loops; inside a loop body it is divided by
  *   FUSE_LOOP_DIVISOR, because each FUSE adds an opaque-key run that costs once per
- *   iteration (the same hot-loop limiting weave does). `srcMap: false` (M36)
+ *   iteration (the same hot-loop limiting weave does). With `flatten` the
+ *   dispatcher is a loop, so nearly all code gets the divided rates; what lies
+ *   outside it gets the full ones for at most FLATTENED_DENSE_OPS instructions.
+ *   `srcMap: false` (M36)
  *   leaves the returned `srcMap` table empty; the module bytes do not change.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
@@ -93,7 +102,7 @@ export function compile(source, opts = {}) {
   const keyB = opts.keyB !== undefined ? opts.keyB >>> 0 : DEFAULT_KEY_B;
   const nonce = opts.nonce !== undefined ? opts.nonce >>> 0 : 0;
 
-  const asmOpts = {};
+  const asmOpts = opts.flatten === false ? {} : { denseOps: FLATTENED_DENSE_OPS };
   if (opts.weave !== undefined) asmOpts.weave = opts.weave;
   if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
   if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;
@@ -192,7 +201,7 @@ function oversize(e, source) {
     ? `the statement at line ${src.line}, in ${largest.name}() (${share(largest.statement.bytes)})`
     : `${largest.name}() (${share(largest.bytes)})`;
   return new CompileError(
-    `code too large for u16 jump targets: ${e.bytes} bytes, and a module holds at most ${MAX_CODE_BYTES}. The largest part is ${where}. Every case of a switch, element of a const array read with a runtime index, and element of a hash() costs code; the total also moves by a few percent with the random seeds of each build`,
+    `code too large for u16 jump targets: ${e.bytes} bytes, and a module holds at most ${MAX_CODE_BYTES}. The largest part is ${where}. Every case of a switch, element of a const array that is iterated or read with a runtime index, and element of a hash() costs code; the total also moves by up to about 10% with the random seeds of each build`,
     one ? at : program.positionOf(largest.name),
   );
 }

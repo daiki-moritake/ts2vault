@@ -6,7 +6,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compile, CompileError } from "../src/index.js";
-import { Assembler } from "../src/assembler.js";
+import { Assembler, FLATTENED_DENSE_OPS } from "../src/assembler.js";
+import { flatten } from "../src/flatten.js";
+import { compileSource } from "../src/frontend-ts.js";
 import { load, CODEGENS } from "../fuzz/vm.js";
 
 const rejects = (src, line, reason, opts) =>
@@ -143,6 +145,44 @@ export function tick(): void {
     3,
     /The largest part is tick\(\) \(\d+% of the code\)/,
   );
+});
+
+const SIZE_SEEDS = Array.from({ length: 40 }, (_, i) => i + 1);
+const pinned = (s) => ({ seed: s, layoutSeed: s, flattenSeed: s * 7 + 1, hashSeed: s });
+
+test("limits: whether a program fits does not depend on where a big statement is laid out", () => {
+  // Each is about a third to a half of the limit. The arm that ends the tick or
+  // the function used to take 3.5 times the bytes in the builds that lay it out
+  // last, so about one build in five failed.
+  const y = "let b: i32[800]; let x: i32; let y: i32;";
+  const programs = {
+    "a table read": `const T: i32[] = ${table(600)}; ${y}
+      export function tick(): void { y = T[x]; }`,
+    "a table read in a function": `const T: i32[] = ${table(600)}; ${y}
+      function at(i: i32): i32 { return T[i]; }
+      export function tick(): void { y = at(x) + at(y); }`,
+    "table reads in several functions": `const T: i32[] = ${table(150)}; ${y}
+      function a(i: i32): i32 { return T[i]; } function c(i: i32): i32 { return T[i]; }
+      function d(i: i32): i32 { return T[i]; } function e(i: i32): i32 { return T[i]; }
+      export function tick(): void { y = a(x) + c(y) + d(x) + e(y); }`,
+    "a hash": `${y} export function tick(): void { y = hash(b, 800); }`,
+  };
+  for (const [name, src] of Object.entries(programs)) {
+    const sizes = SIZE_SEEDS.map((s) => compile(src, pinned(s)).report.codeBytes);
+    const [least, most] = [Math.min(...sizes), Math.max(...sizes)];
+    assert.ok(most < 1.4 * least, `${name}: ${least} to ${most} bytes`);
+  }
+});
+
+test("limits: a small program is obfuscated at the full rates wherever it is laid out", () => {
+  // The cap that evens out the sizes must not reach code of ordinary size.
+  const src = `let x: i32; let y: i32;
+    export function tick(): void { x = x * 3 + y; y = (x ^ y) - 7; if (x > 9) { x = x & 7; } }`;
+  const instrs = (s) => flatten(compileSource(src), s);
+  for (const s of SIZE_SEEDS) {
+    const module = (opts) => new Assembler(2, s, opts).assemble(instrs(s));
+    assert.deepEqual(module({ denseOps: FLATTENED_DENSE_OPS }), module({}));
+  }
 });
 
 test("limits: the position is found with the source map turned off too", () => {
