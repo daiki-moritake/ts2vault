@@ -42,6 +42,15 @@ export function Game({ paused }: { paused: boolean }) {
   return <canvas ref={canvasRef} onClick={() => tick()} width={box?.width} />;
 }
 
+export function CombinedRef({ mine }: { mine: (el: HTMLCanvasElement | null) => void }) {
+  const { canvasRef } = useVaultCanvas(logic);
+  const both = (el: HTMLCanvasElement | null) => {
+    canvasRef.current = el;
+    mine(el);
+  };
+  return <canvas ref={both} />;
+}
+
 export function FromCli({ json }: { json: string }) {
   const v = useVault(deserializeArtifact(json));
   return <p>{v.state.sum}</p>;
