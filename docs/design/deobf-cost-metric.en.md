@@ -93,8 +93,8 @@ run in a loop. Decoy arms get the rates of a real arm, so that they do not stand
 
 **For a lighter module** lower the rates: with `fuseRate: 1/8` and `weaveRate: 1/64` the nine programs
 grow by 1.3× on average, and take 1.2 to 1.4 times the bytes
-(`npm run deobf-cost -- --fuse-rate 0.125 --weave-rate 0.015625`). `compile()` takes
-both as options. Turning flattening off instead is the
+(`npm run deobf-cost -- --fuse-rate 0.125 --weave-rate 0.015625`). `compile()` and the Vite plugin take
+both as options, the CLI as `--fuse-rate` and `--weave-rate`. Turning flattening off instead is the
 wrong trade: it is what hides the order of the program, and no figure here counts it.
 
 ## 3. What the number is not

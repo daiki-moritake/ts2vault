@@ -257,21 +257,22 @@ test("a module can be reproduced from its rotateSeed ledger entry, the source an
   if (!crateWasm()) return t.skip("VM not built (npm run build:vm)");
   // hash() is folded with a seed of its own while compiling.
   const source = 'let h: i32;\nexport function tick(): void { h = hash("WIN") + 3; }\n';
-  for (const flatten of [true, false]) {
+  for (const shape of [{}, { flatten: false }, { fuseRate: 0.9, weaveRate: 0.4 }]) {
     const root = await tempDir(t);
     const src = await put(join(root, "game.ts2"), source);
-    const plugin = ts2vault({ allowDefaultKeyB: true, rotateSeed: true, flatten, nonce: 5 });
+    const plugin = ts2vault({ allowDefaultKeyB: true, rotateSeed: true, ...shape, nonce: 5 });
     const ctx = await start(plugin, { root });
     const out = await plugin.load.call(ctx, `${src}?vault`);
     await plugin.buildEnd.call(ctx);
 
     const text = await readFile(join(root, "ts2vault-build-manifest.json"), "utf8");
     const [entry] = JSON.parse(text).modules;
+    for (const [option, value] of Object.entries(shape)) assert.equal(entry[option], value);
     const again = compile(source, { ...entry, keyB: DEFAULT_KEY_B });
     assert.equal(
       Buffer.from(again.module).toString("base64"),
       out.match(/_b64 = "([^"]+)"/)[1],
-      `flatten: ${flatten}`,
+      JSON.stringify(shape),
     );
   }
 });
