@@ -1,11 +1,20 @@
 // The plugin inside real Vite projects: rendering on a server, loading the VM in
-// the client more than once, and rebuilding on an edit. The project sees the
-// packages through node_modules, as an installed app does.
+// the client more than once, rebuilding on an edit, and a CommonJS config. The
+// project sees the packages through node_modules, as an installed app does.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -143,4 +152,20 @@ test("vite build --watch rebuilds when the .ts2 file changes", { skip }, async (
   await writeFile(join(dir, "game.ts2"), GAME.replaceAll("score", "lives"));
   await again;
   assert.deepEqual([...(await globals())], ['["lives"]']);
+});
+
+test("vite.config.js works in a project without type: module", { skip }, async (t) => {
+  const configs = {
+    import: `import ts2vault from "@ts2vault/vite";
+      export default { logLevel: "error", plugins: [ts2vault(${OPTIONS})] };`,
+    require: `const ts2vault = require("@ts2vault/vite");
+      module.exports = { logLevel: "error", plugins: [ts2vault(${OPTIONS})] };`,
+  };
+  for (const [style, config] of Object.entries(configs)) {
+    const dir = await project(t, { "package.json": "{}", "vite.config.js": config });
+    // Vite's CLI, because that is where the config is loaded the way users see it.
+    const cli = join(viteDir, "bin/vite.js");
+    await run(process.execPath, [cli, "build", "--ssr", "page.js"], { cwd: dir });
+    assert.ok((await readdir(join(dir, "dist"))).length > 0, `${style}: built`);
+  }
 });
