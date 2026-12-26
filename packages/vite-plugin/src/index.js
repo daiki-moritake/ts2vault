@@ -135,7 +135,7 @@ function rnd() {
  *   name and VM offset (`pc`), but no line. `true` ships positions in production
  *   too (never source text); `false` leaves the table out in dev as well.
  *   `report` (default false): emit a protection report. When on, each compiled
- *   module logs a summary of the obfuscation actually applied to it (real ops,
+ *   module logs a summary of the obfuscation actually applied to it (VM ops,
  *   MBA, FUSE, const splits, pool size, surviving plaintext immediates) to
  *   stderr, and an aggregated JSON file is written to `reportFile` in buildEnd.
  *   It is a pure side channel — enabling it does NOT change the emitted bytes —
@@ -485,7 +485,8 @@ export function formatReport(file, r) {
   // Fixed-width labels so the colons line up in a terminal.
   const row = (label, value) => `  ${label.padEnd(24)}: ${value}`;
   const lines = [
-    `[ts2vault] ${name} — protection report (${r.realOps} real ops protected)`,
+    // With flattening on, realOps includes the dispatcher and the decoy arms.
+    `[ts2vault] ${name} — protection report (${r.realOps} VM ops${r.flattenEnabled ? ", dispatcher and decoys included" : ""})`,
     row("control-flow flattening", on(r.flattenEnabled)),
     row("MBA substitutions", String(r.mbaRewrites)),
     row("handler fusion (FUSE)", String(r.fuseEmitted) + (r.fuseEnabled ? "" : " (disabled)")),

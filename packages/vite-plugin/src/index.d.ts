@@ -89,7 +89,7 @@ export interface Ts2VaultOptions {
   /**
    * Emit a protection report (M54). When `true`, every compiled `.ts2` module
    * logs a human-readable summary of the obfuscation actually applied to it
-   * (real ops protected, MBA substitutions, FUSE fusions, const splits, pool
+   * (VM ops, MBA substitutions, FUSE fusions, const splits, pool
    * size, surviving plaintext immediates) to stderr during the build, and a
    * machine-readable JSON file aggregating all modules is written at
    * {@link reportFile} in `buildEnd`. The report is a pure side channel:
@@ -110,7 +110,10 @@ export interface Ts2VaultOptions {
 export interface ProtectionReportModule {
   /** Absolute path of the `.ts2` source. */
   source: string;
-  /** Real (source-derived) VM ops the module compiled to, after obfuscation. */
+  /**
+   * VM ops before the assembler adds MBA, FUSE, constant splits and dummy ops. With
+   * flattening on this includes the dispatcher and its decoy arms.
+   */
   realOps: number;
   /** FUSE superoperators emitted. */
   fuseEmitted: number;
