@@ -48,9 +48,53 @@ test("names: a value used before it exists is refused, not guessed", () => {
   rejects(`enum A { X = B.Y }\nenum B { Y = 1 }${TICK}`, /enum 'B' is used before its/, [1, 14]);
   rejects(`enum A { X = B.Y }\nenum B { Y = A.X }${TICK}`, /enum 'B' is used before its/);
   rejects(`const K: i32 = B.Y;\nenum A { X = B.Y }\nenum B { Y = A.X }${TICK}`, /used before its/);
-  rejects(`enum A { X = A.Y, Y }${TICK}`, /enum 'A' has no member 'Y'/, [1, 16]);
+  rejects(
+    `enum A { X = A.Y, Y }${TICK}`,
+    /enum member 'A\.Y' is used before it has a value/,
+    [1, 16],
+  );
   rejects(`enum A { X = K }\nconst K: i32 = 1;${TICK}`, /'K' is not a constant/, [1, 14]);
   rejects(`const K: i32 = A.X;\nenum A { X = K }${TICK}`, /'K' is not a constant/, [2, 14]);
+});
+
+test("names: an enum member hides a const of its name before it has a value too", () => {
+  // Each of these used to compile, with the outer const's value.
+  const later = /enum member 'E\.B' is used before it has a value/;
+  rejects(`const B: i32 = 5;\nenum E { A = B, B = 1 }${TICK}`, later, [2, 14]);
+  rejects(`const B: i32 = 5;\nenum E { A = max(B, 0) + 1, C, B = 1 }${TICK}`, later, [2, 18]);
+  rejects(`const B: i32 = 5;\nenum E { B = B }${TICK}`, later, [2, 14]);
+  // Evaluated early, for a const above it.
+  rejects(`const B: i32 = 5;\nconst K: i32 = E.A;\nenum E { A = B, B }${TICK}`, later, [3, 14]);
+  // A const of that name is still an ordinary const everywhere else.
+  const src = `
+    const B: i32 = 5;
+    enum E { B = 1, A = B + 1 }
+    enum F { X = B }
+    let a: i32; let b: i32;
+    export function tick(): void { a = E.A; b = F.X; }`;
+  for (const { state } of runTick(src)) assert.deepEqual([state.a, state.b], [2, 5]);
+});
+
+test("names: an enum used early may need only constants above that use", () => {
+  const between = "const X: i32 = E.A;\nconst Y: i32 = 1;\nenum E { A = Y }";
+  rejects(
+    between + TICK,
+    /'Y' is not a constant yet .*enum 'E' is needed on line 1, so it may use only constants declared above/,
+    [3, 14],
+  );
+  rejects(
+    `const X: i32 = E.A;\nconst Y: i32 = 1;\nenum F { B = Y }\nenum E { A = F.B }${TICK}`,
+    /'Y' is not a constant yet .*enum 'F' is needed on line 1/,
+    [3, 14],
+  );
+  // No enum is involved here, so none is named.
+  assert.throws(
+    () => compile(`const X: i32 = Y;\nconst Y: i32 = 1;${TICK}`),
+    (e) => /'Y' is not a constant yet \([^;]*\)$/.test(e.reason),
+  );
+  const src = `const Y: i32 = 6;\nconst X: i32 = E.A;\nenum E { A = Y }\nlet a: i32;
+    export function tick(): void { a = X; }`;
+  for (const { state } of runTick(src)) assert.equal(state.a, 6);
 });
 
 const KINDS = {

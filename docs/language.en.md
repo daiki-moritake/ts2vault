@@ -75,8 +75,9 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
   costs nothing.
 - No reassignment. A constant expression containing `/0` or `%0` is a compile error.
 - Constants and enums are evaluated **in source order**, so an initializer may use the ones declared
-  above it, enum members included. A `const` may also name an enum declared further down, as long
-  as that enum does not need the `const` in turn.
+  above it, enum members included. A `const` may also name an enum declared further down. That enum is
+  then evaluated where the `const` stands, so every constant it uses, directly or through another
+  enum, must be declared above that `const`.
 - In constant expressions you may also use `~` (bitwise not) and char literals / enum members.
 
 ### Enums
@@ -94,6 +95,8 @@ enum State { Idle, Active, Done }      // 0, 1, 2
 - An explicit initializer is a constant expression (earlier members, consts and enums declared
   above, literals, operators). String members and runtime computation are not allowed. You cannot assign to or
   mutate the enum name itself.
+- As in TS, all members of the enum are in scope in its initializers and hide a `const` of the same
+  name. Using the member itself or one declared below it is a build error.
 
 ### Const arrays (lookup tables)
 

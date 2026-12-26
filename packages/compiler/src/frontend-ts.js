@@ -298,9 +298,13 @@ class Builder {
     // Every enum declaration: name -> node. A const may name an enum declared
     // further down, which is then evaluated on the spot.
     this.enumNodes = new Map();
-    // The enum whose initializers are being evaluated: { name, node, members }.
-    // Its earlier members are in scope, bare (`A`) or qualified (`E.A`).
+    // The enum whose initializers are being evaluated: { name, node, members,
+    // usedAt }. Its members are in scope, bare (`A`) or qualified (`E.A`), and the
+    // ones evaluated so far have a value. `usedAt` is the const's reference that
+    // asked for it, if that came before the declaration.
     this.enumScope = null;
+    // Names of the top-level consts that have no value yet.
+    this.pendingConsts = new Set();
     this.stmts = []; // tick() body
     this.tickLocals = 0; // local slot count used by tick()
     this.tickSeen = false;
@@ -417,7 +421,10 @@ class Builder {
         declare(st, st.name, "function");
       } else if (ts.isVariableStatement(st)) {
         const kind = this.isConst(st) ? "const" : "state slot";
-        for (const d of st.declarationList.declarations) declare(d, d.name, kind);
+        for (const d of st.declarationList.declarations) {
+          declare(d, d.name, kind);
+          if (kind === "const" && ts.isIdentifier(d.name)) this.pendingConsts.add(d.name.text);
+        }
       }
     }
   }
@@ -811,6 +818,7 @@ class Builder {
       }
       const v = this.evalConst(decl.initializer);
       this.consts.set(name, v | 0);
+      this.pendingConsts.delete(name);
     }
   }
 
@@ -855,6 +863,7 @@ class Builder {
       throw this.err(decl, `const array '${name}' must have at least one element`);
     }
     this.constArrays.set(name, { values, len: values.length });
+    this.pendingConsts.delete(name);
   }
 
   // `enum Name { A, B = 5, C }` — an enum-like group of named i32 constants.
@@ -863,13 +872,15 @@ class Builder {
   // auto-increments continue from there). String-valued or computed-at-runtime
   // members are not supported. Members are referenced as `Name.Member` and fold
   // to their i32 value (no runtime slot). The enum name occupies no slot either.
-  collectEnum(node) {
+  //
+  // `usedAt`: the reference in a const further up that needs the enum already.
+  collectEnum(node, usedAt = undefined) {
     const name = node.name.text;
     if (this.enums.has(name)) return; // evaluated early, for a const above it
     this.at = node;
     const members = new Map();
     const outer = this.enumScope;
-    this.enumScope = { name, node, members };
+    this.enumScope = { name, node, members, usedAt: (outer && outer.usedAt) || usedAt };
     let nextAuto = 0;
     for (const m of node.members) {
       if (!ts.isIdentifier(m.name)) {
@@ -911,14 +922,25 @@ class Builder {
       throw this.err(node, "unsupported unary operator in a constant expression");
     }
     if (ts.isIdentifier(node)) {
-      // Inside an enum, an earlier member of it hides an outer name.
-      if (this.enumScope && this.enumScope.members.has(node.text)) {
-        return this.enumScope.members.get(node.text);
+      // Inside an enum every member of it is in scope and hides an outer name.
+      if (this.enumScope) {
+        if (this.enumScope.members.has(node.text)) return this.enumScope.members.get(node.text);
+        this.checkNotLaterMember(node);
       }
       // A local/param shadows a same-named const (as in expr()), and it is a
       // runtime value — so it is not a constant here, whatever the const holds.
       if (this.consts.has(node.text) && this.localSlot(node.text, node) === undefined) {
         return this.consts.get(node.text);
+      }
+      if (this.pendingConsts.has(node.text)) {
+        const { name, usedAt } = this.enumScope || {};
+        const early = usedAt
+          ? `; enum '${name}' is needed on line ${this.position(usedAt).line}, so it may use only constants declared above that line`
+          : "";
+        throw this.err(
+          node,
+          `'${node.text}' is not a constant yet (constants and enums are evaluated in source order${early})`,
+        );
       }
       throw this.err(
         node,
@@ -1628,8 +1650,6 @@ class Builder {
 
     // Bind the element value at the top of the body: `let/const x = arr[#foN];`.
     const elemSlot = this.declareLocal(decl, elemName, elemIsConst);
-    // A const array has no slots to read: select its value by the index, which
-    // needs no bounds check here because the loop condition keeps it in range.
     const index = { kind: "local-load", slot: idxSlot };
     const bindElem = {
       kind: "local-store",
@@ -2629,9 +2649,23 @@ class Builder {
     }
     const member = node.name.text;
     if (!members.has(member)) {
+      if (this.enumScope && this.enumScope.name === enumName) this.checkNotLaterMember(node.name);
       throw this.err(node.name, `enum '${enumName}' has no member '${member}'`);
     }
     return members.get(member);
+  }
+
+  // Refuse a member of the enum being evaluated that has no value yet: itself, or
+  // one further down. Looking past it would find an outer const of that name,
+  // which TS does not do.
+  checkNotLaterMember(id) {
+    const { name, node } = this.enumScope;
+    if (node.members.some((m) => ts.isIdentifier(m.name) && m.name.text === id.text)) {
+      throw this.err(
+        id,
+        `enum member '${name}.${id.text}' is used before it has a value (an initializer may use only the members above it)`,
+      );
+    }
   }
 
   // The members of a top-level enum, or undefined if there is none of that name.
@@ -2646,7 +2680,7 @@ class Builder {
       if (cur && decl.pos > cur.node.pos) {
         throw this.err(node, `enum '${name}' is used before its declaration`);
       }
-      this.collectEnum(decl);
+      this.collectEnum(decl, node);
     }
     return this.enums.get(name);
   }
