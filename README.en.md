@@ -203,6 +203,7 @@ ts2vault: only integer literals are allowed (no floats) (line 12:25)
 | [concepts.en.md](docs/concepts.en.md)               | What it solves, general use cases, limits, glossary               |
 | [quickstart.en.md](docs/quickstart.en.md)           | From install to production build (React / Vue / Svelte / none)    |
 | [getting-started.en.md](docs/getting-started.en.md) | Writing `.ts2`, build errors, plugin options, trap recovery       |
+| [integration.en.md](docs/integration.en.md)         | Testing (Vitest), web workers, server settings such as CSP        |
 | [cli.en.md](docs/cli.en.md)                         | Using it without Vite (Next.js, webpack, a server, …)             |
 | [examples/recipes/](examples/recipes/README.en.md)  | 7 practical examples you can use as they are                      |
 | [security.en.md](docs/security.en.md)               | Layered obfuscation, tamper detection, key rotation, threat model |
@@ -241,7 +242,7 @@ but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 <details>
-<summary>Implemented milestones (M1–M75)</summary>
+<summary>Implemented milestones (M1–M79)</summary>
 
 VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
 CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a
@@ -260,8 +261,9 @@ certificate) that turns obfuscation from asserted to measured & proven. Since th
 the work has been about getting ready for a release: the `ts2vault compile` CLI for use
 without Vite (M65), more recipes (M66), CI on GitHub-hosted runners and a release
 workflow (M68–M71), a more robust runtime and compiler (M72, M73), protection claims
-that match what a default build really ships (M74), and a quickstart that CI runs and
-checks (M75).
+that match what a default build really ships (M74), a quickstart that CI runs and
+checks (M75), denser obfuscation by default (M76), and fixes for problems found in real
+apps (M77, M78).
 
 </details>
 
