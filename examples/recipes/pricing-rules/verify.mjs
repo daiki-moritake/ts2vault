@@ -101,13 +101,13 @@ for (const [sub, items, coupon] of CASES) {
 }
 
 // A rounding error shows up in some amounts and not in others, so a few examples prove
-// little. Every subtotal up to $300, with every coupon.
+// little. Every subtotal up to $300, with every coupon, and all four outputs: a wrong
+// discount and a wrong tax can cancel out in the total.
 let carts = CASES.length;
 for (const coupon of [0, 1001, 2002]) {
   for (let sub = 1; sub <= 30000; sub++, carts++) {
-    const { totalCents } = price(rules, sub, 1, coupon);
-    const want = expected(sub, 1, coupon).totalCents;
-    if (totalCents !== want) assert.fail(`${sub} cents, coupon ${coupon}: ${totalCents}, ${want}`);
+    const got = price(rules, sub, 1, coupon);
+    assert.deepEqual(got, expected(sub, 1, coupon), `cart sub=${sub} coupon=${coupon}`);
   }
 }
 

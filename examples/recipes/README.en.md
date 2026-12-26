@@ -181,9 +181,10 @@ function pctOf(cents: i32, bps: i32): i32 {
 >
 > Coupon and tier discounts stack and stop at 50% in total. (The shipped rates reach 15% + 12%
 > = 27% at most, so the cap is a safety net for when somebody raises them.) `verify.mjs`
-> compares the VM with a BigInt reference that uses another formula: every amount up to $300
-> with three coupon choices (90,000 carts), plus the boundaries and the largest amount. It
-> checks the cap with a copy of the rules that has a higher rate.
+> compares the discount, the tax, the total and the tier with a BigInt reference that uses
+> another formula: every amount up to $300 with three coupon choices (90,000 carts), plus the
+> boundaries and the largest amount. It checks the cap with a copy of the rules that has a
+> higher rate.
 >
 > ⚠️ This is **defense in depth**, not a billing authority. Charge from a price
 > your server computes; use this to keep the displayed price honest and the rules
