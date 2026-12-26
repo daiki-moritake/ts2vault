@@ -90,9 +90,11 @@ Theorem** — the fine regularity of prime distribution.
 Not RH, but a quadratic-residue identity (e.g. **7x²−1 ≠ y²**; squares mod 7 are
 {0,1,2,4}, so y²≡−1 mod 7 is unsolvable) is cheap to evaluate and inserts bogus branches.
 Honest assessment:
-- Nonlinear + modular structure **stresses SMT/Z3** (Z3 does not simplify MBA, it
-  brute-forces; number-theoretic predicates push it toward nonlinear integer arithmetic,
-  often undecidable). It survives the **linear** MBA that GAMBA/MBA-Blast crush.
+- It is a different shape from the **linear** MBA that GAMBA/MBA-Blast crush. The original
+  assessment also expected it to stall SMT solvers. For the predicates that were then built
+  that proved **wrong**: they depend on a few low bits only, and Z3 proves them constant in a
+  fraction of a second
+  ([numtheory-opaque-predicates.en.md](numtheory-opaque-predicates.en.md)).
 - **The 2³² wrap is a real trap**: "x²" is computed under wrap, so each identity's truth
   must be **re-proved mod 2³²** (7x²−1≡y² still holds — 7 and 2³² are coprime, so it
   reduces mod 7 — but a naively ported identity can become false/solvable). Verify each
@@ -106,7 +108,7 @@ Honest assessment:
 One sentence: RH-the-theorem is NO-GO (a category error) and number-theoretic crypto on
 an i32 VM is NO-GO (RSA/DLOG don't rest on RH and can't exist under a 32-bit modulus), but
 RH-adjacent **number-theoretic opaque predicates** (7x²−1≠y² etc.) are PARTIAL as
-SMT-stressing cost/diversity — provided each identity is **verified under the 2³² wrap**
+diversity — provided each identity is **verified under the 2³² wrap**
 and the predicate family is **diversified** so one recognizer can't strip them all (not a
 guarantee).
 

@@ -5,8 +5,13 @@
 A record of implementing the one PARTIAL lever that
 [exotic-math-analogies.en.md](exotic-math-analogies.en.md) concluded was actually
 implementable — **number-theoretic opaque predicates**. The Riemann Hypothesis itself was
-NO-GO (a category error), but its neighborhood — **quadratic-residue identities** — is an
-effective, SMT/Z3-stressing cost increase. This note makes that concrete.
+NO-GO (a category error), but its neighborhood — **quadratic-residue identities** — gives
+cheap predicates of a different shape from the algebraic ones. This note makes that concrete.
+
+> **Correction.** This note used to say that the predicates stall SMT solvers. They do not.
+> Each one looks only at the low 2 to 4 bits of `s*s`, and Z3 proves every one of them
+> constant in a fraction of a second (`packages/compiler/test/mba.smt.test.js`). What they add
+> is variety against pattern matching.
 
 ## What was added
 
@@ -53,12 +58,10 @@ complement forms (#7/#8) are all-bits identities, checked over the dense sample 
 Also an RH-research requirement: "diversify the predicate family so one recognizer can't
 strip them all." The 11 variants differ structurally (subtract-compare, product-of-distances,
 affine-with-coefficient, complement BOR/BAND, BXOR equality test), so a single recognizer
-cannot peel them all. Nonlinear + modular structure pushes Z3 toward nonlinear integer
-arithmetic (often undecidable), imposing more. (Note: at i32's 32-bit width a
-**factorization-hardness predicate — the original §4-5 idea — is NO-GO** since a 32-bit
-composite factors instantly; the only safe material is low-bit quadratic residues and
-all-i32 algebraic identities, and M44-E maximizes op-fingerprint diversity within that.)
-analysis cost than the **linear** MBA that GAMBA/MBA-Blast handle well.
+cannot peel them all. (Note: at i32's 32-bit width a **factorization-hardness predicate — the
+original §4-5 idea — is NO-GO** since a 32-bit composite factors instantly; the only safe
+material is low-bit quadratic residues and all-i32 algebraic identities, and M44-E maximizes
+op-fingerprint diversity within that.)
 
 ## Stack discipline / invariants
 
@@ -72,16 +75,17 @@ analysis cost than the **linear** MBA that GAMBA/MBA-Blast handle well.
 
 ## Honest ceiling
 
-An attacker who **recognizes** an identity defeats it (SATURN/goomba target these). This
-is **diversity that raises identification/analysis cost**, not a cryptographic guarantee
+An attacker who **recognizes** an identity defeats it (SATURN/goomba target these), and so
+does one who hands the predicate to an SMT solver. This is **diversity against pattern
+matching**, not a cryptographic guarantee
 (same boundary as [exotic-math-analogies.en.md](exotic-math-analogies.en.md) and
 [hash-reduction.en.md](hash-reduction.en.md) §2). It thickens layer ⑤ (instruction
 substitution) and ② (CFG flattening) of the 6-layer obfuscation.
 
 ## Verification
 
-- Unit: all 7 predicates are constant over all i32 (residue coverage + dense sample) — the
-  real edge always fires.
+- Unit: all 11 predicates are constant over all i32 (residue coverage + dense sample) — the
+  real edge always fires. Z3 also proves the number-theoretic ones for every i32.
 - Structural: M26's test (guard-pushed decoy ids are reachable arm ids) is preserved.
 - Differential fuzzer: flattened code is compared on the real VM over many programs (a
   wrong predicate would drop a real arm ⇒ a VM↔ref mismatch would catch it).

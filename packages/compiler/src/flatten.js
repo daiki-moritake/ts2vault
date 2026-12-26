@@ -324,15 +324,16 @@ function flattenBody(
   // M26's algebraic ones; M44-E adds more, chosen to vary the OP FINGERPRINT —
   // complement ~s forms and a BXOR equality test, not just subtract-compare): a
   // single pattern-matcher that recognizes one identity must still prove each of
-  // the others, and the harder variants use quadratic residues, which push an SMT
-  // solver toward nonlinear integer arithmetic where it stalls
-  // (docs/design/exotic-math-analogies.md). The residue variants (3,4,5,6,9,10)
-  // rely ONLY on the LOW bits of s*s: squares modulo 2^k depend only on s mod 2^k
-  // and are UNAFFECTED by the 32-bit wrap (2^k | 2^32), so each identity proven
-  // over the integers holds bit-for-bit on the VM's wrapping MUL; the complement
-  // variants (7,8) are all-bits identities (s|~s==-1, s&~s==0, ~s lowered as
-  // -s-1). All 11 are verified exhaustively over the residues and a dense i32
-  // sample by the compiler test (docs/design/numtheory-opaque-predicates.md).
+  // the others. (Against an SMT solver none of them holds: each looks at a few low
+  // bits only, and Z3 proves them constant at once; see mba.smt.test.js.)
+  //
+  // The residue variants (3,4,5,6,9,10) rely ONLY on the LOW bits of s*s: squares
+  // modulo 2^k depend only on s mod 2^k and are UNAFFECTED by the 32-bit wrap
+  // (2^k | 2^32), so each identity proven over the integers holds bit-for-bit on
+  // the VM's wrapping MUL; the complement variants (7,8) are all-bits identities
+  // (s|~s==-1, s&~s==0, ~s lowered as -s-1). All 11 are verified exhaustively over
+  // the residues and a dense i32 sample by the compiler test
+  // (docs/design/numtheory-opaque-predicates.md).
   const decoyIds = decoys.map((d) => d.id);
   const NUM_OPAQUE_VARIANTS = 11;
   const emitOpaqueConsume = (realLabel) => {
