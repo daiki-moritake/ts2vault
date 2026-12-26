@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,18 +43,9 @@ export function tick(): void {
 }
 `;
 
-// Run the bin, capturing stdout; stderr is diagnostics. Returns { stdout, status }.
-function runBin(args, opts = {}) {
-  try {
-    const stdout = execFileSync(process.execPath, [BIN, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      ...opts,
-    });
-    return { stdout, status: 0 };
-  } catch (err) {
-    return { stdout: err.stdout || "", stderr: err.stderr || "", status: err.status ?? 1 };
-  }
+// Run the bin (or an installed copy of it). Returns { stdout, stderr, status }.
+function runBin(args, { bin = BIN, ...opts } = {}) {
+  return spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", ...opts });
 }
 
 async function withTmp(fn) {
@@ -249,4 +240,18 @@ test("--version prints the bytecode wire VERSION", () => {
   const r = runBin(["--version"]);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /bytecode VERSION \d+/);
+});
+
+test("compile --help and -h print the help", () => {
+  for (const args of [
+    ["compile", "--help"],
+    ["compile", "-h"],
+    ["compile", "x.ts2", "--help"],
+  ]) {
+    const r = runBin(args);
+    assert.equal(r.status, 0, r.stderr);
+    for (const option of ["--seed", "--src-map", "--diagnostics"]) {
+      assert.ok(r.stdout.includes(option), option);
+    }
+  }
 });

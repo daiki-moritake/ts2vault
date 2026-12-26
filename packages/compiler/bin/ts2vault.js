@@ -140,6 +140,11 @@ function parseArgs(argv) {
       return v;
     };
     switch (a) {
+      case "-h":
+      case "--help":
+        printHelp();
+        process.exit(0);
+        break;
       case "-o":
       case "--out":
         opts.out = next();
