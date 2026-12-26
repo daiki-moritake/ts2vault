@@ -37,6 +37,7 @@ Run `ts2vault compile --help` for the full option list. Highlights:
 | `--key-b <n>` | Split-key secret; must equal the value baked into the VM wasm. |
 | `--require-key-b` | Fail closed if `keyB` would be the public default (the same M39 hardening the plugin applies to a production build). |
 | `--no-flatten` | Disable control-flow flattening (smaller, less obfuscated). |
+| `--weave-rate <r>`, `--fuse-rate <r>` | The shares of dummy ops and of fused arithmetic: numbers between 0 and 1 (default 0.0625 and 0.5). Lower ones make a smaller, faster and less obfuscated module ([measurements](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs)). |
 | `--src-map` | Include the table that turns a runtime trap into a `.ts2` line. It also tells real code from decoys, so leave it out of public builds ([why](security.en.md#7-limits-stated-honestly)). |
 | `--diagnostics` | Include the layout, flatten and hash seeds and the protection report. The seeds undo much of the obfuscation: keep such an artifact private. |
 

@@ -2,52 +2,70 @@
   "defaultBuilds": {
     "metric": "VM instructions, relative to the same build without FUSE and weaving",
     "buildsPerProgram": 100,
-    "meanGrowth": 1.19,
+    "meanGrowth": 2.26,
     "programs": {
       "game": {
-        "growth": 1.15,
-        "p5": 1.04,
-        "p95": 1.29
+        "growth": 2,
+        "p5": 1.68,
+        "p95": 2.47,
+        "bytes": 8751,
+        "bytesWithout": 4509
       },
       "breakout": {
-        "growth": 1.18,
-        "p5": 1.09,
-        "p95": 1.27
+        "growth": 1.85,
+        "p5": 1.66,
+        "p95": 2.07,
+        "bytes": 24848,
+        "bytesWithout": 13641
       },
       "ab-bucketing": {
-        "growth": 1.2,
-        "p5": 1.05,
-        "p95": 1.37
+        "growth": 2.52,
+        "p5": 2.09,
+        "p95": 3.09,
+        "bytes": 5635,
+        "bytesWithout": 2228
       },
       "fixed-point": {
-        "growth": 1.22,
-        "p5": 1.08,
-        "p95": 1.38
+        "growth": 2.04,
+        "p5": 1.7,
+        "p95": 2.41,
+        "bytes": 8713,
+        "bytesWithout": 4326
       },
       "license-check": {
-        "growth": 1.24,
-        "p5": 1.1,
-        "p95": 1.41
+        "growth": 2.57,
+        "p5": 2.18,
+        "p95": 3.09,
+        "bytes": 10730,
+        "bytesWithout": 4166
       },
       "pricing-rules": {
-        "growth": 1.18,
-        "p5": 1.1,
-        "p95": 1.27
+        "growth": 2.34,
+        "p5": 2.02,
+        "p95": 2.66,
+        "bytes": 13684,
+        "bytesWithout": 5927
       },
       "quiz-grading": {
-        "growth": 1.19,
-        "p5": 1.05,
-        "p95": 1.36
+        "growth": 1.79,
+        "p5": 1.39,
+        "p95": 2.33,
+        "bytes": 4470,
+        "bytesWithout": 2520
       },
       "rate-limit": {
-        "growth": 1.18,
-        "p5": 1.03,
-        "p95": 1.36
+        "growth": 2.5,
+        "p5": 2,
+        "p95": 3.17,
+        "bytes": 5099,
+        "bytesWithout": 2102
       },
       "secret-code": {
-        "growth": 1.19,
-        "p5": 1.02,
-        "p95": 1.35
+        "growth": 2.71,
+        "p5": 2.23,
+        "p95": 3.27,
+        "bytes": 7032,
+        "bytesWithout": 2518
       }
     }
   },
@@ -86,7 +104,7 @@
         "max": 18
       }
     },
-    "default": {
+    "inLoop": {
       "ADD": {
         "mean": 6.76,
         "median": 4,
@@ -118,7 +136,7 @@
         "max": 71
       }
     },
-    "unflattened": {
+    "outsideLoops": {
       "ADD": {
         "mean": 28.93,
         "median": 27,

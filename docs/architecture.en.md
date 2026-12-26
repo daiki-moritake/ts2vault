@@ -198,11 +198,21 @@ The VM counts the instructions it executed in the last tick and exports the coun
 (`VaultModule.lastTickSteps`). It is deterministic and independent of the machine, so the cost of each
 layer can be compared: `node packages/compiler/bench/steps.mjs` prints it per program and layer.
 
-A dummy op or a fused operation inside a loop costs time on every pass. The assembler therefore finds
-loop bodies (`loopBodyMask`: every span closed by a backward jump) and applies weaving and fusion there
-at **an eighth of the rate**. It does not leave loops free of them, which would itself be a hint. In a
-flattened build the dispatcher is such a loop, so **nearly all code gets the low rate**, not just the
-loops of the source. What that means for the amount of obfuscation is measured in
+A dummy op or a fused operation costs time every time it runs. Weaving and fusion therefore apply their
+full rate to code that runs once per tick, divide it by n in a function called from n places, and use
+**an eighth of it** in loops, in functions that a loop calls, and in recursion. They do not leave loops
+free of them, which would itself be a hint.
+
+What counts is the loops of the source. Flattening turns every program into a dispatcher loop, so the
+emitted code cannot tell; the flattener passes on how often each instruction can run (`runs`). The
+dispatcher itself does get the low rate. In a `flatten: false` build the straight-line generator does the
+same: it finds the loops in its own code (`loopBodyMask`: every span closed by a backward jump) and the
+calls of each function in the call graph (`runsPerTick`).
+
+At the full rate code takes two to three times the bytes it takes at the loop rate. A module that would
+have more than about 32 KB of code gets a lower rate outside loops, down to the loop rate, so that
+programs near the 64 KB limit still fit. How much obfuscation this gives, and what it costs, is
+measured in
 [design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.md).
 
 ## Repository layout

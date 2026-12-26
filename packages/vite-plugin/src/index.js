@@ -33,6 +33,10 @@
 //               is private build output: the seeds in it help an analyst.
 //   flatten     Passed through to the compiler (default true). false emits
 //               straight-line bytecode for debugging.
+//   weaveRate, fuseRate
+//               Passed through to the compiler (default 1/16 and 1/2): how densely
+//               dummy ops and handler fusion are applied. Lower means a smaller and
+//               faster module with less obfuscation in it.
 //   srcMap      Whether the module carries the table that turns a trap into a
 //               .ts2 line. Default: in dev only. The table tells the code that
 //               came from the source apart from the decoys, so a production
@@ -103,6 +107,8 @@ function rnd() {
  *   rotateSeed?: boolean,
  *   manifest?: string,
  *   flatten?: boolean,
+ *   weaveRate?: number,
+ *   fuseRate?: number,
  *   srcMap?: boolean,
  *   keyB?: number|string,
  *   nonce?: number|string,
@@ -153,6 +159,8 @@ export default function ts2vault(opts = {}) {
     rotateSeed = false,
     manifest = "ts2vault-build-manifest.json",
     flatten = true,
+    weaveRate,
+    fuseRate,
     srcMap: wantSrcMap,
     keyB,
     nonce,
@@ -270,7 +278,8 @@ export default function ts2vault(opts = {}) {
         ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd(), hashSeed: rnd() }
         : {};
 
-      const compileOpts = { ...seeds, flatten, keyB: resolvedKeyB, nonce: resolvedNonce };
+      const shape = { flatten, weaveRate, fuseRate };
+      const compileOpts = { ...seeds, ...shape, keyB: resolvedKeyB, nonce: resolvedNonce };
       let compiled;
       try {
         compiled = compile(source, compileOpts);
@@ -318,7 +327,7 @@ export default function ts2vault(opts = {}) {
         ledger.push({
           source: file,
           ...seeds,
-          flatten,
+          ...shape,
           nonce: usedNonce >>> 0,
           // Not the key itself: together with `seed`, which is in the bundle, it
           // decrypts the module. (No hash of it either; all 32-bit values are tried

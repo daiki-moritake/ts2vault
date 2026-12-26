@@ -16,13 +16,7 @@ import {
 } from "./frontend-ts.js";
 import { generate } from "./codegen.js";
 import { flatten } from "./flatten.js";
-import {
-  Assembler,
-  CodeTooLarge,
-  DEFAULT_SPLIT_DEPTH,
-  FLATTENED_DENSE_OPS,
-  MAX_CODE_BYTES,
-} from "./assembler.js";
+import { Assembler, CodeTooLarge, DEFAULT_SPLIT_DEPTH, MAX_CODE_BYTES } from "./assembler.js";
 import { stackNeed, codeByFunction, STACK_CAP, STACK_RESERVE } from "./limits.js";
 import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 import { VERSION } from "./opcodes.js";
@@ -55,7 +49,7 @@ import { VERSION } from "./opcodes.js";
  *   true: it threads inert, net-zero dummy-op snippets through the stream so a
  *   disassembly no longer reads as all-live code. `weaveRate` (in (0,1), default
  *   DEFAULT_WEAVE_RATE) tunes how often; higher means more obfuscation at a
- *   higher per-tick step cost (multiplied inside hot loops). `splitDepth` (M44-D,
+ *   higher size and per-tick step cost. `splitDepth` (M44-D,
  *   §4-4) is how many times a split constant addend may itself be re-split (an
  *   integer >= 0, default DEFAULT_SPLIT_DEPTH): 0 reproduces M30's single-level
  *   split, higher turns a split constant into a deeper arithmetic tree whose
@@ -66,12 +60,10 @@ import { VERSION } from "./opcodes.js";
  *   superoperator so a static 1:1 opcode→semantics read no longer holds (docs/
  *   design/handler-semantic-merging.md). The rewrite is SMT-proven (M45-D). Pass
  *   `fuse: false` to disable. `fuseRate` (in (0,1), default DEFAULT_FUSE_RATE) is
- *   the per-op fuse probability outside loops; inside a loop body it is divided by
- *   FUSE_LOOP_DIVISOR, because each FUSE adds an opaque-key run that costs once per
- *   iteration (the same hot-loop limiting weave does). With `flatten` the
- *   dispatcher is a loop, so nearly all code gets the divided rates; what lies
- *   outside it gets the full ones for at most FLATTENED_DENSE_OPS instructions.
- *   `srcMap: false` (M36)
+ *   the per-op fuse probability. Both rates hold for code that runs once per tick;
+ *   in loops, repeatedly called functions and big modules they are lower (see
+ *   LOOP_WEAVE_DIVISOR and DENSE_CODE_BYTES in assembler.js). For a lighter module
+ *   pass lower rates. `srcMap: false` (M36)
  *   leaves the returned `srcMap` table empty; the module bytes do not change.
  * @returns {{ module: Uint8Array, seed: number, layoutSeed: number,
  *            flattenSeed: number, hashSeed: number, keyB: number, nonce: number,
@@ -102,7 +94,7 @@ export function compile(source, opts = {}) {
   const keyB = opts.keyB !== undefined ? opts.keyB >>> 0 : DEFAULT_KEY_B;
   const nonce = opts.nonce !== undefined ? opts.nonce >>> 0 : 0;
 
-  const asmOpts = opts.flatten === false ? {} : { denseOps: FLATTENED_DENSE_OPS };
+  const asmOpts = {};
   if (opts.weave !== undefined) asmOpts.weave = opts.weave;
   if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
   if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;

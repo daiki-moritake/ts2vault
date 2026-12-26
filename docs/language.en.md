@@ -117,9 +117,11 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
     range traps `bad-global` at runtime (recoverable).
 - So **no plaintext array sits in memory at rest** — the values fold into the bytecode and are
   subject to obfuscation.
-- **A read with a runtime index costs steps in proportion to the length**: about 25 instructions per
-  element, for every read. A loop that reads `KEY[i]` for each `i` therefore costs the square of the
-  length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
+- **A read with a runtime index costs steps in proportion to the length**, every time: about 25
+  instructions per element in a loop and about 80 outside one, where the code is
+  [obfuscated more densely](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs).
+  Beyond a few hundred elements the 80 falls, to about 25 at 1,000. A loop that reads `KEY[i]` for each
+  `i` costs the square of the length and reaches the per-tick `STEP_LIMIT` at about 180 elements.
 - `for (const v of KEY) { ... }` visits the elements in order, without that cost: about 500 instructions
   per element plus the body, so about 1,000 elements with a short body fit in one tick.
 - It cannot be mutated (`KEY[i] = …` is a build error). If you need mutable data, use a
@@ -201,8 +203,8 @@ written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md)
 | Operand stack (`STACK_CAP`) | 1,024 elements (including args and locals) | `stack-overflow` |
 
 - The default control-flow flattening routes each statement through a dispatcher, so it uses more
-  instructions than straight-line code (`flatten: false`) — roughly a few times as many. Give
-  heavy loops headroom under `STEP_LIMIT`.
+  instructions than straight-line code (`flatten: false`): 4 to 6 times as many in the four programs of
+  `node packages/compiler/bench/steps.mjs --seeds 300`. Give heavy loops headroom under `STEP_LIMIT`.
 - The compiler post-optimizes the emitted bytecode: it folds constant subexpressions and strips
   redundant `0`/`1` normalization and identity ops like `x + 0` / `x * 1` from desugaring, cutting
   the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
@@ -234,10 +236,10 @@ that points at the construct responsible.
   - about 290 `case` clauses;
   - about 1,400 elements of `hash(buf, N)`.
 
-  With `flatten: false` the code outside loops is woven and fused much more densely, so a table read
-  or a `hash()` there holds only about 480 elements.
+  With `flatten: false` a table or a `hash()` holds about as many elements, and a `switch` about 1,800
+  clauses.
 - The obfuscation passes are randomized, so the size of the same source changes from build to build.
-  Near the limit it moved by up to about 10% either way in those measurements. A program just under
+  Near the limit the largest build was about 10% bigger than the smallest, so a program just under
   the limit can fit in one build and not in the next. Leave some room, or fix the seeds
   (`layoutSeed`, `flattenSeed` and `hashSeed` in `compile()`; `--seed` on the CLI fixes them too, but
   [not for a public build](cli.en.md#rebuilding-a-public-artifact)).

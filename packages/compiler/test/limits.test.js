@@ -5,10 +5,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { compile, CompileError } from "../src/index.js";
-import { Assembler, FLATTENED_DENSE_OPS } from "../src/assembler.js";
-import { flatten } from "../src/flatten.js";
-import { compileSource } from "../src/frontend-ts.js";
+import { Assembler } from "../src/assembler.js";
 import { load, runTick, CODEGENS } from "../fuzz/vm.js";
 
 const rejects = (src, line, reason, opts) =>
@@ -174,14 +173,32 @@ test("limits: whether a program fits does not depend on where a big statement is
   }
 });
 
-test("limits: a small program is obfuscated at the full rates wherever it is laid out", () => {
-  // The cap that evens out the sizes must not reach code of ordinary size.
-  const src = `let x: i32; let y: i32;
-    export function tick(): void { x = x * 3 + y; y = (x ^ y) - 7; if (x > 9) { x = x & 7; } }`;
-  const instrs = (s) => flatten(compileSource(src), s);
-  for (const s of SIZE_SEEDS) {
-    const module = (opts) => new Assembler(2, s, opts).assemble(instrs(s));
-    assert.deepEqual(module({ denseOps: FLATTENED_DENSE_OPS }), module({}));
+test("limits: weaving and fusion never make a program too large", () => {
+  // Outside loops they can take up to four times the bytes, so a program that would
+  // grow past half the limit gets less of them. Every program here fits easily without.
+  const y = "let b: i32[900]; let x: i32; let y: i32;";
+  const programs = {
+    "a table read": `const T: i32[] = ${table(900)}; ${y}
+      export function tick(): void { y = T[x]; }`,
+    "a hash": `${y} export function tick(): void { y = hash(b, 900); }`,
+    statements: `${y} export function tick(): void {
+      ${Array.from({ length: 160 }, (_, i) => `x = (x * ${i + 3} + y) ^ ${i * 77}; y = y - x;`).join("\n")} }`,
+    "a switch": `${y} export function tick(): void { switch (x) {
+      ${Array.from({ length: 140 }, (_, i) => `case ${i}: y = ${i * 31}; break;`).join("\n")} } }`,
+  };
+  const half = 0xffff / 2;
+  for (const [name, src] of Object.entries(programs)) {
+    for (const flatten of [true, false]) {
+      const size = (s, opts) => compile(src, { ...pinned(s), flatten, ...opts }).report.codeBytes;
+      for (const s of SIZE_SEEDS.slice(0, 12)) {
+        const plain = size(s, { fuseRate: 1 / 16, weaveRate: 1 / 128 });
+        const shipped = size(s);
+        assert.ok(
+          shipped < 1.15 * Math.max(half, plain),
+          `${name}, flatten ${flatten}, seed ${s}: ${plain} bytes became ${shipped}`,
+        );
+      }
+    }
   }
 });
 
@@ -210,6 +227,47 @@ test("limits: a const array can be iterated whole within one tick", () => {
   };
   const [short, long] = [steps(100), steps(800)];
   long.forEach((most, i) => assert.ok(most < 16 * short[i], `${short[i]} to ${most} steps`));
+});
+
+test("limits: the language guide states what a table read costs", () => {
+  // How much filler a read carries depends on how often it runs and on the size of the
+  // module, so the guide has to give more than one figure, and they move with the rates.
+  const perElement = (n, tick, reads) => {
+    const src = `const T: i32[] = ${table(n)}; let x: i32; let y: i32;
+      export function tick(): void { ${tick} }`;
+    let steps = 0;
+    for (const s of SIZE_SEEDS.slice(0, 20)) {
+      const m = load(compile(src, pinned(s)));
+      assert.equal(m.tick(), "ok");
+      steps += m.lastTickSteps;
+    }
+    return steps / 20 / n / reads;
+  };
+  const once = perElement(200, "y = T[x];", 1);
+  const onceInBigTable = perElement(1000, "y = T[x];", 1);
+  const inLoop = perElement(150, "for (let i = 0; i < 150; i++) { y = y + T[i]; }", 150);
+
+  const guide = (doc, pattern) => {
+    const text = readFileSync(new URL(`../../../docs/${doc}`, import.meta.url), "utf8");
+    const quoted = text.replace(/\s+/g, " ").match(pattern);
+    assert.ok(quoted, `${doc} does not state the cost`);
+    const near = (measured, figure, what) =>
+      assert.ok(
+        Math.abs(measured / figure - 1) < 0.1,
+        `${doc}: ${what} ${measured.toFixed(1)}, not ${figure}`,
+      );
+    near(inLoop, quoted[1], "in a loop");
+    near(once, quoted[2], "outside loops");
+    near(onceInBigTable, quoted[3], "of 1,000 elements");
+  };
+  guide(
+    "language.en.md",
+    /about (\d+) instructions per element in a loop and about (\d+) outside one,.* to about (\d+) at 1,000\./,
+  );
+  guide(
+    "language.md",
+    /ループの中では約 (\d+) 命令、ループの外では約 (\d+) 命令.*1,000 要素では約 (\d+) になる/,
+  );
 });
 
 test("limits: the position is found with the source map turned off too", () => {

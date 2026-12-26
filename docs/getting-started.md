@@ -96,6 +96,7 @@ export default {
 | `rotateSeed` | ビルドごとに全 seed をローテーション |
 | `manifest` | seed 台帳（JSON）の出力先 |
 | `flatten` | `false` で直線バイトコード（デバッグ用。既定は平坦化有効） |
+| `weaveRate` / `fuseRate` | ダミー命令と演算の融合の割合（既定は `1/16` と `1/2`）。下げるとモジュールが小さく、1 tick が速くなる代わりに、難読化は薄くなる。何が増減するかは[実測](design/deobf-cost-metric.md#2-量は何で決まり何を代償にするか)を参照 |
 | `srcMap` | 実行時トラップを `.ts2` の行に対応づける表を出力する（既定は開発時のみ。`true` にする前に [security.md](security.md#7-限界正直に) を参照） |
 | `keyB` | 分割鍵の秘密（→ [security.md](security.md)） |
 | `nonce` | セッション／ビルド単位の鍵ローテーション（既定 `0`＝無効。→ [security.md](security.md)） |

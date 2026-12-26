@@ -6,12 +6,12 @@
 // filler included. That count is the amount of emitted arithmetic. It is not the size
 // of the expression that remains once constants are folded.
 //
-// A bare kernel is not what an app ships, because its rates depend on where the code
-// sits. So it is measured at both:
-//   default      the rates inside a loop, which flattening gives nearly all code
-//   unflattened  the full rates: straight-line code of a `flatten: false` build
-// Never quote the second as what a default build does. What a default build of a whole
-// program looks like is measured in programs.mjs.
+// The rates of FUSE and weaving depend on how often the code runs in one tick, so the
+// operation is measured at both ends:
+//   outsideLoops  code that runs once per tick
+//   inLoop        code in a loop, or in a function that a loop calls
+// Neither is what a default build of a whole program does: that has code of both kinds,
+// plus the dispatcher, which counts as a loop. programs.mjs measures it.
 //
 // Dev-only: `bench/` is in no package's `files`, and z3-solver is a devDependency.
 
@@ -31,19 +31,19 @@ import { mean, quantile, seedAt } from "./programs.mjs";
 // identity, same boundary as the SMT proof).
 export const KERNEL_OPS = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR"];
 
-// Most operations are not fused at the default rates, and a fused one is about ten
-// times as long, so the mean needs many builds.
+// In a loop most operations are not fused, and a fused one is about ten times as long,
+// so the mean needs many builds.
 export const KERNEL_BUILDS = 400;
 
 export const KERNEL_CONFIGS = {
   // FUSE and weaving off. The assembler has no switch for MBA, so this is not a bare
   // `a OP b` (3 values): MBA has already rewritten about half of the operations.
   baseline: { weave: false, fuse: false },
-  default: {
+  inLoop: {
     weaveRate: DEFAULT_WEAVE_RATE / LOOP_WEAVE_DIVISOR,
     fuseRate: DEFAULT_FUSE_RATE / FUSE_LOOP_DIVISOR,
   },
-  unflattened: {},
+  outsideLoops: {},
 };
 
 function kernelStream(op) {

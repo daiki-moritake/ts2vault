@@ -28,6 +28,7 @@ import { defineConfig, type Plugin } from "vite";
 const opts: Ts2VaultOptions = {
   wasm: "plain", wasmPath: "./vm.wasm", rotateSeed: true,
   manifest: "seeds.json", flatten: false, srcMap: true, keyB: 1234, nonce: 7,
+  weaveRate: 1 / 64, fuseRate: 1 / 8,
 };
 const p: Plugin = ts2vault(opts);
 const p2: Plugin = ts2vault(); // all options optional
