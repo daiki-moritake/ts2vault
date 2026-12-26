@@ -8,9 +8,9 @@ computes the same function as the source**. It does not ship (`files: ["src","ty
 excludes `bench/`) and does not change the emitted module bytes. z3-solver stays a
 devDependency.
 
-Third of the "measured, not asserted" trilogy: M53 (de-obfuscation cost = how hard to
-strip), M54 (protection report = what was applied), **M55 (equivalence = did it break
-the logic)**.
+Third of the "measured, not asserted" trilogy: M53 (de-obfuscation cost = how much code
+the arithmetic layers add), M54 (protection report = what was applied), **M55
+(equivalence = did it break the logic)**.
 
 ## The honesty crux: two halves of different scope, labelled explicitly
 

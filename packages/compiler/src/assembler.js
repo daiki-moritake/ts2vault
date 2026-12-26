@@ -50,7 +50,9 @@ export const DEFAULT_SPLIT_DEPTH = 2;
 // a FUSE there costs once per iteration (the same hot-loop tax weaving avoids via
 // LOOP_WEAVE_DIVISOR). A loop body is NOT fuse-free (that would be a static tell);
 // it is fused, just sparsely. 1/2 outside loops keeps a dense rewrite where it is
-// cheap; /8 inside brings the worst-case hot-loop inflation back toward ~1.1-1.2x.
+// cheap; /8 inside keeps hot loops affordable (bench/steps.mjs). Flattened code IS a
+// loop, the dispatcher's, so in a default build nearly every op gets the divided rate:
+// 1 in 16 is fused (bench/deobf-cost measures what that amounts to).
 export const DEFAULT_FUSE_RATE = 1 / 2;
 export const FUSE_LOOP_DIVISOR = 8;
 
@@ -786,10 +788,10 @@ const fuseRng = (layoutSeed) => makeRng(layoutSeed, 0x9e3779b1, 14, 0x7feb352d);
 // (JMP/JZ/JNZ) whose target label is defined at an EARLIER index closes a loop
 // running from that label's index through the jump's index. Ranges may nest or
 // overlap (nested loops, multiple back-edges); the union is marked. Operates on
-// the pre-assembly instruction stream (labels still symbolic), so it is the same
-// for straight-line and flattened code — a flattened dispatcher's loop is still
-// a backward goto to an earlier arm. Exported for direct testing; #weavePass
-// uses it to weave loop bodies more sparsely.
+// the pre-assembly instruction stream (labels still symbolic). In flattened code
+// every arm jumps back to the dispatcher, so the mask covers nearly all of it,
+// whether or not the source has a loop. Exported for direct testing; #weavePass and
+// #fusePass use it to treat loop bodies more sparsely.
 export function loopBodyMask(instrs) {
   // Index at which each label is DEFINED.
   const labelIndex = new Map();

@@ -1,118 +1,104 @@
-# Design note: obfuscation strength — from "asserted" to "measured" (De-obfuscation Cost)
+# Design note: measuring the obfuscation instead of asserting it (De-obfuscation Cost)
 
-> Context: every obfuscation layer so far (flattening, MBA, opaque predicates,
-> constant masking, FUSE merging …) has been argued "strong" in **prose**. This
-> note records the first mechanism (M53) that points the project's OWN Z3 pipeline
-> at the obfuscated arithmetic as an **automated analyst** and logs a
-> **reproducible strength number** per build — plus its **honest boundary**.
-> Verdict: **GO** — it touches no VM / wire format / VERSION; it is "measurement
-> only", in the same bucket as the SMT proof (M44-H).
+> 日本語: [deobf-cost-metric.md](deobf-cost-metric.md)
+>
+> Obfuscation is usually argued "strong" in prose. This note describes what
+> `npm run deobf-cost` measures (M53), what the number means, and what it does not mean.
+> Verdict: **GO**. It touches no VM, wire format or VERSION; it only measures.
 
-Background: automated de-obfuscation research (Loki, USENIX Sec'22; GAMBA, Denuvo)
-demonstrates strength only with one-off paper benchmarks. Almost no OSS obfuscator
-runs an automated de-obfuscator as a standing, per-build **regression** of
-strippability. This VM already has the machinery to **prove correctness with Z3**
-(`mba.js` `symEvalOps`/`proveRewrite`, `test/mba.smt.test.js`), so the same base
-can be **turned to the attacker side**.
+> **Correction.** The first version measured one arithmetic operation outside any program
+> and reported its result, several times the figure below, as what a build contains by
+> default. It does not: that operation got the rates of straight-line code, and a default
+> build has almost none. The measurement now starts from whole programs built with the
+> default options.
 
 ---
 
-## 1. What is measured — symbolic expression node count
+## 1. What is measured
 
-Decode a shipped module back to its op stream (`test-support/decode.js`
-`decodeModule`) and reduce it to a single Z3 BitVec(32) term over **symbolic
-inputs `a, b`** (`test-support/symbolic.js` `liftSymbolic` — a sibling of
-`evalStream` (concrete i32) and `symEvalOps` (Z3 terms for the proof); the stack
-walk is identical):
+**Main figure: how much longer a default build is because of FUSE and dummy ops.**
 
-- `LOADG idx` → the symbolic input `vars[idx]`
-- `PUSHC`/`PUSHI` → a concrete BitVec literal
-- `FUSE` → the key sub-expression is pure arithmetic over build constants, so it
-  folds to a literal (`Z3.simplify`); its low 3 bits pick the pool op (exactly the
-  VM's `h_fuse` `k & 7`).
+FUSE ([handler-semantic-merging.en.md](handler-semantic-merging.en.md)) and weaving (dummy
+ops) are the two layers that add arithmetic. `bench/deobf-cost/programs.mjs` takes the nine
+`.ts2` programs of the demos and recipes and builds each with `compile()` and no options, 100
+times with pinned seeds. It builds the same program with the same seeds once more with only
+those two layers off, and divides the numbers of VM instructions. Flattening, constant
+splitting and MBA are in both builds.
 
-**The metric is that term's node count** — the size of the expression an automated
-simplifier (or an analyst's tooling) must reduce to recover the bare `a OP b`.
-Fixed seeds and a deterministic fold make it **reproduce exactly** build-to-build
-(the premise of a regression gate).
+| | Growth |
+| --- | --- |
+| All nine programs | **1.2× on average** (1.19) |
+| Lowest and highest program | 1.15× (`game`) and 1.24× (`license-check`) |
+| Single builds, 5th to 95th percentile | 1.02× to 1.41×, over all programs |
 
-Measured (`bench/deobf-cost/run.mjs`, mean over 10 seeds): a bare binary op is ~3
-nodes; under the shipping defaults it is **4.3×–8×** larger (ADD 7.3x / SUB 8x /
-MUL 6.2x / BAND·BOR 4.8x / BXOR 4.3x, up to 70–79 nodes). The FUSE opaque-key chain
-dominates.
+**Second figure: one operation on its own.** `bench/deobf-cost/kernels.mjs` assembles just
+`g0 = g0 OP g1`, 400 times per operator, and counts the values that have to be computed to
+get back to `a OP b`: loads, constants and operators, including the FUSE key and dead filler.
+A bare operation has 3.
 
-## 2. Why node count — and why NOT solver time (the honest boundary)
+| | Layers off | At the rates of a default build | `flatten: false` (not the default) |
+| --- | --- | --- | --- |
+| ADD | 3.9 | 6.8 (1.75×) | 28.9 (7.5×) |
+| SUB | 3.9 | 6.8 (1.75×) | 30.3 (7.8×) |
+| MUL | 4.7 | 7.6 (1.6×) | 30.6 (6.5×) |
+| BAND, BOR | 5.8 | 8.5 (1.5×) | 31.1 (5.4×) |
+| BXOR | 6.6 | 9.3 (1.4×) | 31.5 (4.7×) |
 
-A PoC compared two candidate metrics:
+These are means, and at the default rates the mean hides an uneven picture: the median is 4
+to 7 values, because about 15 of 16 operations are not fused, while the largest seen is 71.
+"Layers off" is above 3 because MBA rewrites about half of the operations and has no switch.
 
-- **Node count**: discriminates obfuscation **cleanly and monotonically** (all-off
-  ~4 → +weave ~6.6 → +fuse ~18.5 → defaults ~30.6). An intrinsic, third-party-ish
-  structural quantity that is hard to game.
-- **Z3 solver time** (time to decide "is this term ADD?"): does **not**
-  discriminate. Once lifted to a bitvector term, Z3's decision procedure strips the
-  whole MBA/FUSE chain in **~1ms** whether obfuscated or not.
+## 2. Why the default build is so far from the unflattened one
 
-So this measures **static structural-simplification resistance** — the cost to
-*reach* a clean symbolic form (recover the opcode set, the per-build layout
-permutation, the FUSE pool semantics, fold the opaque key). **Measuring solver time
-would be theater** (near-zero delta), so it is not used.
+Weaving and fusion are applied at an eighth of their rate inside loops
+(`LOOP_WEAVE_DIVISOR`, `FUSE_LOOP_DIVISOR`), because there every added instruction costs time
+on every pass. Flattening is on by default and turns the program into a dispatcher loop, so
+nearly all of its code is inside one: 1 operation in 16 is fused instead of 1 in 2.
 
-## 3. Honest limits (always stated alongside)
+Turning flattening off raises these two figures and is still the wrong trade. Flattening is
+what hides the order of the program, and neither figure counts it. Raising `fuseRate` and
+`weaveRate` adds more of both, for more code and more steps per tick.
 
-- **Dynamic analysis is out of scope.** A symbolic executor + SMT that **already
-  has the VM-semantics lift** strips the lifted arithmetic in ~ms. This metric is
-  the static cost to *reach* that lift, not resistance to runtime instruction-level
-  tracing (`docs/security.md §7` states that is not prevented).
-- **MBA alone is reducible by GAMBA et al.** — by design (`mba-hardening.md`). The
-  residual resistance this metric reflects comes from the FUSE opaque key + the
-  recursion depth.
-- It must **never** print a de-obfuscation cost in money or hours (that would
-  betray the project's honesty). Only node-count ratios.
+## 3. What the number is not
 
-## 4. Mechanism and the regression gate
+- **Not a difficulty.** It is an amount of code. Twice as many instructions are not twice as
+  hard to analyze. Whoever has rebuilt the VM's semantics folds the FUSE keys (they consist of
+  constants) and drops the dead filler automatically. `npm run certify` shows the same thing
+  from the other side: Z3 proves the obfuscated operations equal to the plain ones.
+- **Not the whole protection.** Flattening, decoys, the shuffled opcodes, the masked constants
+  and the encryption are not in it.
+- **Not a statement about dynamic analysis.** Instruction-level tracing is not prevented
+  ([../security.en.md](../security.en.md) §7).
+- **Not a time or a price.** The tool never prints one, because we could not back it up.
 
-- `test-support/symbolic.js` — the lift (above). Imports `FUSE_POOL` from `mba.js`
-  so it can never drift from the VM pool order.
-- `bench/deobf-cost/kernels.mjs` — emit fixed-seed kernels (`g0 = g0 OP g1`),
-  decode, lift, collect node-count stats for baseline (fuse+weave off) and
-  obfuscated (defaults).
-- `bench/deobf-cost/baseline.json` — the **committed reference**.
-- `bench/deobf-cost/run.mjs` — print the report / `--update` to regenerate the
-  baseline / `--json`.
-- `test/deobf-cost.test.js` — the regression gate:
-  (a) measurements match the committed baseline **exactly** (deterministic, so a
-  drift means an obfuscation change moved it → `--update` and **review the diff**;
-  a DROP in the obfuscated node count is a regression),
-  (b) a value floor: obfuscated mean ≥ **3×** baseline (even a deliberate baseline
-  regen cannot silently accept degradation to near-identity),
-  (c) reproducibility (two measurements agree).
+Z3's solving time was considered as a metric and rejected: it hardly differs between
+obfuscated and plain operations, so it would measure nothing.
 
-z3-solver is an existing devDependency; the measurement is fast (~0.5s) so it runs
-in the ordinary compiler suite.
+## 4. The regression gate
 
-## 5. Next step (separate PR) — a named external de-obfuscator
+`packages/compiler/test/deobf-cost.test.js` compares a fresh measurement with the committed
+`bench/deobf-cost/baseline.json`:
 
-Run GAMBA/SiMBA (Denuvo, **GPL-3.0**) **CI-only** (never distributed; `files` is
-`src`/`types`) at a pinned commit, to add third-party external confirmation. GPL
-cannot be vendored into the MIT tree, so it must be cloned on a hosted ubuntu
-runner, pinned, and documented as "CI-only, not distributed". Frame honestly that
-MBA alone is *meant* to be GAMBA-reducible; the residual signal is the FUSE opaque
-key + depth. This note's z3 version is the zero-dependency, GPL-free minimal first
-cut.
+- **Default builds**: each program within ±0.05 and the mean within ±0.02 of the baseline. A
+  tolerance is needed because the programs are the repository's own demos and recipes, and
+  editing one is no regression. Halving either rate moves the mean by 0.04 or more.
+- **Floors that `--update` cannot lower**: 1.15× for both layers together, and 1.05× for each
+  layer alone.
+- **The single operation**: exact, since code and seeds are fixed. The former floor of 3× still
+  holds for the unflattened case. **Default builds do not reach 3×**; they have a floor of
+  their own, 1.3×.
+- **The documents**: the README, the security document and this note must quote the mean of the
+  baseline.
 
----
+After an intentional change run `npm run deobf-cost -- --update`, review the diff and update the
+tables above. A drop means that the modules people ship contain less obfuscation.
 
-## 6. Conclusion
+## 5. Next step — an external de-obfuscator
 
-- **GO**: obfuscation strength from "asserted" to "measured". VM-invariant,
-  measurement-only, deterministic — the same "verification-only" bucket as the SMT
-  proof.
-- The metric is the **symbolic expression node count** (static structural-
-  simplification resistance). Solver time is theater, so it is not used.
-- It makes **no claim about dynamic-tracing resistance** (`security.md §7` stance
-  intact). This is what lets the project's differentiator — "an OSS VM that
-  regression-tests its obfuscation strength in CI" — stand without hype.
+GAMBA/SiMBA (Denuvo, **GPL-3.0**) could be run in CI at a pinned commit as an outside check. GPL
+code cannot be vendored into this MIT repository, so it would have to be cloned on the runner and
+never distributed. MBA on its own is expected to be reducible by such a tool.
 
 See also: [mba-hardening.en.md](mba-hardening.en.md),
 [handler-semantic-merging.en.md](handler-semantic-merging.en.md),
-[../security.en.md](../security.en.md) §7 (honest limits).
+[../security.en.md](../security.en.md) §7 and §8.
