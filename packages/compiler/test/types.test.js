@@ -55,6 +55,10 @@ const logic: ArtifactLogic = deserializeArtifact(art);
 const mod: Uint8Array = logic.module;
 const gi: Map<string, number> = logic.globalIndex;
 const fromStr: ArtifactLogic = deserializeArtifact("{}");
+serializeArtifact(r, { wasmPath: null });
+// @ts-expect-error an artifact may come without a VM wasm next to it
+const vm: string = logic.wasm;
+console.log(vm);
 console.log(b64.length, entries.length, mod.length, gi.size, fromStr.wasm);
 
 try {

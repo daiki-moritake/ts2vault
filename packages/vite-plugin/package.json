@@ -34,7 +34,8 @@
     },
     "./client": {
       "types": "./client.d.ts"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "src",

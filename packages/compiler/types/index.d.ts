@@ -219,7 +219,8 @@ export const ARTIFACT_FORMAT: number;
  * A JSON-safe, bundler-agnostic representation of a {@link CompileResult} — the
  * shape written by the `ts2vault compile` CLI and read by {@link deserializeArtifact}.
  * The `module` bytes are base64 and `globalIndex` is an entries array so the whole
- * thing survives `JSON.stringify`. The secret split-key half (`keyB`) is NOT included.
+ * thing survives `JSON.stringify`. The secret split-key half (`keyB`) and the
+ * build's layout, flatten and hash seeds are NOT included.
  */
 export interface PortableArtifact {
   format: number;
@@ -229,11 +230,10 @@ export interface PortableArtifact {
   globals: string[];
   globalIndex: Array<[string, number]>;
   srcMap: SourceMapEntry[];
-  wasm: string;
+  /** Where the VM wasm is, relative to the artifact. Absent if it was not copied there. */
+  wasm?: string;
+  /** The bytecode format of the module, i.e. which VM can run it. */
   bytecodeVersion?: number;
-  plaintextSize?: number;
-  build?: { layoutSeed: number; flattenSeed: number; hashSeed: number };
-  report?: ProtectionReport;
 }
 
 /**
@@ -248,17 +248,19 @@ export interface ArtifactLogic {
   globals: string[];
   globalIndex: Map<string, number>;
   srcMap: SourceMapEntry[];
-  wasm: string;
+  /** The artifact's `wasm`, if it has one; `ts2vault compile --copy-wasm` writes it. */
+  wasm?: string;
 }
 
 /**
  * Serialize a {@link compile} result to a JSON-safe {@link PortableArtifact}.
  * Pure data-shuffling — never re-compiles or changes an emitted byte.
- * @param wasmPath relative path/filename a consumer should fetch the VM wasm from.
+ * @param wasmPath where a consumer finds the VM wasm, relative to the artifact.
+ *   Default `"ts2vault_vm.wasm"`; `null` leaves the field out.
  */
 export function serializeArtifact(
   result: CompileResult,
-  opts?: { wasmPath?: string },
+  opts?: { wasmPath?: string | null },
 ): PortableArtifact;
 
 /**

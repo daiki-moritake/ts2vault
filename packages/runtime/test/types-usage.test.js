@@ -51,8 +51,8 @@ export function CombinedRef({ mine }: { mine: (el: HTMLCanvasElement | null) => 
   return <canvas ref={both} />;
 }
 
-export function FromCli({ json }: { json: string }) {
-  const v = useVault(deserializeArtifact(json));
+export function FromCli({ json, wasm }: { json: string; wasm: string }) {
+  const v = useVault({ ...deserializeArtifact(json), wasm });
   return <p>{v.state.sum}</p>;
 }
 

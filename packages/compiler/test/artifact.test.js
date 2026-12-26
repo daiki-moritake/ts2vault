@@ -48,6 +48,18 @@ test("the secret keyB is never serialized", () => {
   assert.equal(JSON.stringify(art).includes(String(0xdeadbeef)), false);
 });
 
+// The artifact is served to the public. docs/security.md counts these seeds among
+// what an analyst has to work out.
+test("the seeds that undo the scrambling are not serialized", () => {
+  const seeds = { layoutSeed: 0xa1b2c3d4, flattenSeed: 0xb2c3d4e5, hashSeed: 0xc3d4e5f6 };
+  const r = compile(SRC, { seed: 1, ...seeds });
+  assert.equal(r.report.layoutSeed, seeds.layoutSeed, "the report does carry one");
+  const text = JSON.stringify(serializeArtifact(r));
+  for (const [name, value] of Object.entries(seeds)) {
+    assert.ok(!text.includes(name) && !text.includes(String(value)), name);
+  }
+});
+
 test("deserialize rejects an unknown artifact format", () => {
   const r = compile(SRC, { seed: 1 });
   const art = serializeArtifact(r);
@@ -64,4 +76,7 @@ test("the wasm pointer defaults sensibly and is overridable", () => {
   const r = compile(SRC, { seed: 1 });
   assert.equal(serializeArtifact(r).wasm, "ts2vault_vm.wasm");
   assert.equal(serializeArtifact(r, { wasmPath: "assets/vm.wasm" }).wasm, "assets/vm.wasm");
+  const without = serializeArtifact(r, { wasmPath: null });
+  assert.ok(!("wasm" in without));
+  assert.equal(deserializeArtifact(without).wasm, undefined);
 });

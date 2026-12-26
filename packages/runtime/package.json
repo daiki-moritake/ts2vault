@@ -48,7 +48,8 @@
     "./canvas": {
       "types": "./src/canvas.d.ts",
       "import": "./src/canvas.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "src"
