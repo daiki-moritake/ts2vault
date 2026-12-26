@@ -7,8 +7,8 @@
 //     const vm = useVaultCanvas(logic, { width, height, initial });
 //
 // The returned `logic` object carries EVERYTHING the runtime needs — the
-// encrypted bytecode, the build seed, the state-slot name map, AND a URL to the
-// VM wasm — so the app never hand-wires `fetch(wasmUrl)` or threads the seed by
+// encrypted bytecode, the build seed, the state-slot name map, AND where to get
+// the VM wasm — so the app never hand-wires `fetch(wasmUrl)` or threads the seed by
 // hand. The plaintext .ts2 never reaches the browser; only the encrypted bytes
 // (base64 in the emitted JS) and the opaque wasm do.
 //
@@ -91,6 +91,18 @@ function errorFromCompile(ctx, e, file) {
   out.cause = e;
   return out;
 }
+
+// The VM wasm in development, as a module of its own: `export default` its bytes.
+// No URL is involved, so it does not matter who is asking. Vitest runs modules
+// without serving any URL, and on a page rendered by another server a path like
+// "/vm.wasm" would lead to that server.
+const DEV_VM = "virtual:ts2vault/vm";
+const DEV_VM_ID = `\0${DEV_VM}`;
+
+// JS source for the bytes of a base64 string held in the variable `name`.
+const decoded = (name) => `(typeof atob === "function"
+  ? Uint8Array.from(atob(${name}), c => c.charCodeAt(0))
+  : Uint8Array.from(Buffer.from(${name}, "base64")))`;
 
 function rnd() {
   return (Math.random() * 0xffffffff) >>> 0;
@@ -253,7 +265,16 @@ export default function ts2vault(opts = {}) {
       }
     },
 
+    resolveId(source) {
+      return source === DEV_VM ? DEV_VM_ID : null;
+    },
+
     async load(id) {
+      if (id === DEV_VM_ID) {
+        const { bytes } = await getVm();
+        const b64 = Buffer.from(bytes).toString("base64");
+        return `const _b64 = "${b64}";\nexport default ${decoded("_b64")};\n`;
+      }
       const file = vaultTarget(id);
       if (!file) return null;
       // Rollup only knows the id with its query, which is not a file on disk, so
@@ -339,10 +360,8 @@ export default function ts2vault(opts = {}) {
         console.error(formatReport(file, moduleReport));
       }
 
-      // Emit the VM wasm as a Vite asset so the app gets a URL it can fetch,
-      // without importing the .wasm itself. In build, this goes through Rollup's
-      // asset pipeline (hashed filename); in dev, we expose it via a stable
-      // virtual id resolved in resolveId/load below.
+      // In a build the VM wasm goes through Rollup's asset pipeline (hashed file
+      // name), and the app gets a URL it can fetch. In dev it gets the bytes.
       let wasmRef;
       if (isBuild) {
         const refId = this.emitFile({
@@ -353,18 +372,15 @@ export default function ts2vault(opts = {}) {
         // import.meta.ROLLUP_FILE_URL_<ref> is rewritten to the final URL.
         wasmRef = `import.meta.ROLLUP_FILE_URL_${refId}`;
       } else {
-        // dev: the bytes are served by configureServer at a fixed URL.
-        wasmRef = JSON.stringify(DEV_WASM_URL);
+        wasmRef = "_vm";
       }
 
       const b64 = Buffer.from(module).toString("base64");
       const indexEntries = [...globalIndex.entries()];
 
-      return `
+      return `${isBuild ? "" : `import _vm from "${DEV_VM}";`}
 const _b64 = "${b64}";
-const _bin = typeof atob === "function"
-  ? Uint8Array.from(atob(_b64), c => c.charCodeAt(0))
-  : Uint8Array.from(Buffer.from(_b64, "base64"));
+const _bin = ${decoded("_b64")};
 export const module = _bin;
 export const seed = ${seed >>> 0};
 // Per-session key rotation (M12). The runtime passes this to the VM's loader so
@@ -375,10 +391,10 @@ export const globalIndex = new Map(${JSON.stringify(indexEntries)});
 // VM code offset -> .ts2 position, for trap reports. Empty in a production build
 // unless the plugin was given { srcMap: true }.
 export const srcMap = ${JSON.stringify(outSrcMap)};
-// Where the VM wasm is, as a function: nothing is fetched or even resolved until
-// loadVm() calls it, so importing this module is safe on a server, and it can be
-// loaded again for every mount. Passing the whole logic object to
-// useVault/useVaultCanvas wires this automatically.
+// The VM wasm, as a function returning its URL (in dev, its bytes): nothing is
+// fetched or even resolved until loadVm() calls it, so importing this module is
+// safe on a server, and it can be loaded again for every mount. Passing the whole
+// logic object to useVault/useVaultCanvas wires this automatically.
 export const wasm = () => ${wasmRef};
 export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
 `;
@@ -438,19 +454,13 @@ export default { module, seed, nonce, globals, globalIndex, srcMap, wasm };
       }
     },
 
-    configureServer(server) {
-      server.middlewares.use(async (req, res, next) => {
-        if (!req.url || req.url.split("?")[0] !== DEV_WASM_URL) return next();
-        try {
-          const { bytes } = await getVm();
-          res.setHeader("Content-Type", "application/wasm");
-          res.end(bytes);
-        } catch (e) {
-          server.config.logger.error(`[ts2vault] ${e.message}`);
-          res.statusCode = 404;
-          res.end("ts2vault: wasm not available");
-        }
-      });
+    // Vitest keeps transformed modules on disk and reuses them while the file is
+    // the same. What these two contain depends on the key, the options and the VM as
+    // well, and a module encrypted with one key does not open in a VM with another.
+    configureVitest(context) {
+      const define =
+        context.defineCacheKeyGenerator ?? context.experimental_defineCacheKeyGenerator;
+      define?.(({ id }) => (id === DEV_VM_ID || vaultTarget(id) ? false : undefined));
     },
   };
 }
@@ -509,7 +519,3 @@ export function formatReport(file, r) {
   ];
   return lines.join("\n");
 }
-
-// Dev-server URL for the VM wasm. A fixed path keeps the emitted JS simple; the
-// bytes are served from memory by configureServer.
-const DEV_WASM_URL = "/@ts2vault/vm.wasm";

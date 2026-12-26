@@ -44,8 +44,8 @@ export interface VaultLogic {
   srcMap?: ReadonlyArray<SrcMapEntry>;
   /**
    * The VM wasm, in any form {@link loadVm} accepts. The plugin emits a function
-   * returning its URL, so nothing is fetched until a component mounts and the
-   * import is safe on a server.
+   * returning its URL (in development, its bytes), so nothing is fetched until a
+   * component mounts and the import is safe on a server.
    */
   wasm: VmSource;
 }

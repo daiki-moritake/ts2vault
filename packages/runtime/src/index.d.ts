@@ -105,12 +105,13 @@ export interface Vm {
 }
 
 /** The VM wasm itself: its bytes, a fetched response or a URL. */
-export type VmWasm = BufferSource | Response | string | URL;
+export type VmWasm = BufferSource | ArrayBufferView | Response | string | URL;
 
 /**
  * Everything {@link loadVm} accepts: a {@link VmWasm}, a promise of one, or a
  * function returning either. The Vite plugin emits a function that returns the
- * wasm's URL, so that importing a `?vault` module does nothing by itself.
+ * wasm's URL (in development, its bytes), so that importing a `?vault` module does
+ * nothing by itself.
  */
 export type VmSource = VmWasm | Promise<VmWasm> | (() => VmWasm | Promise<VmWasm>);
 

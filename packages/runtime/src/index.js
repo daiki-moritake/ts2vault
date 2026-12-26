@@ -315,9 +315,9 @@ async function compileVm(src) {
  * One VM holds ONE module. Call loadVm() again for each further VaultModule.
  *
  * @param {BufferSource | Response | string | URL | Promise<any> | (() => any)} wasmSource
- *   What the plugin emits as `logic.wasm` (a function returning the URL), a URL,
- *   a fetch Response or the wasm bytes; or a promise of, or a function returning,
- *   any of these. A relative URL string is resolved against the page. The server
+ *   What the plugin emits as `logic.wasm` (a function returning the URL, or in dev
+ *   the bytes), a URL, a fetch Response or the wasm bytes; or a promise of, or a
+ *   function returning, any of these. A relative URL string is resolved against the page. The server
  *   should send `application/wasm` (it allows streaming compilation), but another
  *   content type works too.
  * @returns {Promise<{ exports: any, memory: WebAssembly.Memory }>}

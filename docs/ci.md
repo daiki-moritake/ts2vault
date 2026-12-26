@@ -124,7 +124,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   失敗時は再現シードを表示 → node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
-npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド
+npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド + パッケージ
+npm run test:e2e:packages # パッケージだけ: 読み込み・Worker・ピクセル（packages/*/e2e）
 
 # 測定三部作（手元で 1 コマンド再現できる検証）
 npm run certify           # 等価性証明書（独立オラクル差分 + Z3 SMT）。要 build:vm
