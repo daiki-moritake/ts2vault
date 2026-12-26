@@ -11,11 +11,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+
+import { compile, CompileError } from "../src/index.js";
 
 const require = createRequire(import.meta.url);
 // The package-local TypeScript's `tsc` CLI entry (works regardless of cwd).
@@ -28,12 +31,21 @@ import { compile, CompileError, serializeArtifact, deserializeArtifact } from "@
 import type { CompileResult, CompileOptions, PortableArtifact, ArtifactLogic } from "@ts2vault/compiler";
 
 const opts: CompileOptions = { seed: 1, flatten: false, flattenChunk: 3, nonce: 0 };
+const reproducible: CompileOptions = { seed: 1, layoutSeed: 2, flattenSeed: 3, hashSeed: 4 };
+const tuned: CompileOptions = {
+  weave: true, weaveRate: 0.1, splitDepth: 0, fuse: false, fuseRate: 0.5, srcMap: false,
+};
+console.log(reproducible, tuned);
 const r: CompileResult = compile("export function tick(): void {}", opts);
 const bytes: Uint8Array = r.module;
 const names: string[] = r.globals;
 const idx: number | undefined = r.globalIndex.get("hp");
 const n: number = r.plaintextSize;
 console.log(bytes.length, names.length, idx, n, r.seed, r.layoutSeed, r.flattenSeed, r.keyB);
+
+const entry: { pc: number; line: number; col: number } | undefined = r.srcMap[0];
+const key: number = r.hashSeed;
+console.log(entry, key);
 
 // Portable-artifact round-trip types (the bundler-agnostic CLI bridge).
 const art: PortableArtifact = serializeArtifact(r, { wasmPath: "vm.wasm" });
@@ -64,6 +76,22 @@ compile("x", { seed: "nope" });
 compile("x", { flattenChunk: 2, bogus: true });
 `;
 
+// The declarations and the implementation, compared name by name: a `Record` over
+// `keyof T` rejects a missing key and an extra one alike.
+function exactKeys() {
+  const result = compile("export function tick(): void {}");
+  const src = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  const read = new Set([...src.matchAll(/\bopts\.(\w+)/g)].map((m) => m[1]));
+  const record = (type, keys) =>
+    `const ${type}Keys: Record<keyof ${type}, true> = { ${keys.map((k) => `${k}: true`).join(", ")} };\nconsole.log(${type}Keys);`;
+  return `
+import type { CompileResult, CompileOptions, ProtectionReport } from "@ts2vault/compiler";
+${record("CompileOptions", [...read])}
+${record("CompileResult", Object.keys(result))}
+${record("ProtectionReport", Object.keys(result.report))}
+`;
+}
+
 function tsconfig(dtsPath) {
   return JSON.stringify({
     compilerOptions: {
@@ -76,7 +104,7 @@ function tsconfig(dtsPath) {
       baseUrl: ".",
       paths: { "@ts2vault/compiler": [dtsPath] },
     },
-    include: ["consumer.ts"],
+    include: ["*.ts"],
   });
 }
 
@@ -84,6 +112,7 @@ test("M25: the shipped @ts2vault/compiler .d.ts type-checks a consumer", async (
   const dir = await mkdtemp(join(tmpdir(), "ts2vault-types-"));
   try {
     await writeFile(join(dir, "consumer.ts"), CONSUMER);
+    await writeFile(join(dir, "keys.ts"), exactKeys());
     await writeFile(join(dir, "tsconfig.json"), tsconfig(DTS));
     // Throws (non-zero exit) if tsc reports any error; stdout/stderr surface it.
     execFileSync(process.execPath, [TSC, "-p", join(dir, "tsconfig.json")], {
@@ -95,4 +124,13 @@ test("M25: the shipped @ts2vault/compiler .d.ts type-checks a consumer", async (
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// The declaration says so, and an editor plugin that takes it at its word would
+// otherwise point one character off.
+test("a CompileError's line and column are both 1-based", () => {
+  assert.throws(
+    () => compile("export function tick(): void {\nx = 1; }"),
+    (e) => e instanceof CompileError && e.line === 2 && e.column === 1,
+  );
 });

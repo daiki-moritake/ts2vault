@@ -36,21 +36,22 @@ declare function max(a: i32, b: i32): i32;
 
 /**
  * Absolute value of an i32. A pure built-in (M14) that lowers to `max(x, -x)` —
- * no VM op or call frame. Its argument may be evaluated more than once, so a
- * function call is not allowed as the argument (assign it to a local first).
+ * no VM op or call frame. Its argument is evaluated exactly once, so a
+ * function-call argument is allowed.
  */
 declare function abs(x: i32): i32;
 
 /**
  * Sign of an i32: `-1`, `0`, or `1`. A pure built-in (M14) that lowers to
- * `(x > 0) - (x < 0)` — no VM op or call frame. No function-call argument.
+ * `(x > 0) - (x < 0)` — no VM op or call frame. Its argument is evaluated
+ * exactly once, so a function-call argument is allowed.
  */
 declare function sign(x: i32): i32;
 
 /**
  * Clamp `x` into the inclusive range [`lo`, `hi`]. A pure built-in (M14) that
- * lowers to `min(max(x, lo), hi)` — no VM op or call frame. No function-call
- * argument (the macro may evaluate its arguments more than once).
+ * lowers to `min(max(x, lo), hi)` — no VM op or call frame. Each argument is
+ * evaluated exactly once, so a function-call argument is allowed.
  */
 declare function clamp(x: i32, lo: i32, hi: i32): i32;
 

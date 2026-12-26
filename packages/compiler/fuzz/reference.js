@@ -18,7 +18,6 @@
 // the gate) and throws a plain Error on anything it does not model.
 
 import ts from "typescript";
-import { hashString, hashBytes, finalizerKey } from "../src/hash.js";
 
 /** A VM-visible trap, named as the runtime names it. */
 export class Trap extends Error {
@@ -112,6 +111,39 @@ function binop(op, a, b) {
   }
 }
 
+// hash() written out from docs/design/hash-reduction.md (§3 and §7), in exact
+// integer arithmetic modulo 2^32. The compiler has its own (src/hash.js), so an
+// error in either one shows up as a disagreement instead of on both sides.
+const U32 = 0xffffffffn;
+const mul32 = (x, y) => (x * y) & U32;
+const xorShr = (x, s) => x ^ (x >> s);
+
+// The three subkeys of a build seed.
+function hashSubkeys(seed) {
+  let s = BigInt(seed >>> 0);
+  const next = () => {
+    s = (s + 0x9e3779b9n) & U32;
+    let z = mul32(xorShr(s, 16n), 0x21f0aaadn);
+    z = mul32(xorShr(z, 15n), 0x735a2d97n);
+    return xorShr(z, 15n);
+  };
+  const k0 = next();
+  const m = next() | 1n;
+  return { k0, m, k1: next() };
+}
+
+function hashUnits(units, seed) {
+  let h = 0x811c9dc5n;
+  for (const u of units) h = mul32(h ^ BigInt.asUintN(32, BigInt(u)), 0x01000193n);
+  const key = seed ? hashSubkeys(seed) : { k0: 0n, m: 1n, k1: 0n };
+  h ^= key.k0;
+  h = mul32(xorShr(h, 17n), 0xed5ad4bbn);
+  h = mul32(xorShr(h, 11n), 0xac4c1b51n);
+  h = mul32(xorShr(h, 15n), 0x31848babn);
+  h = mul32(xorShr(h, 14n), key.m) ^ key.k1;
+  return Number(BigInt.asIntN(32, h));
+}
+
 function unparen(e) {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   return e;
@@ -143,8 +175,7 @@ export class Reference {
    */
   constructor(source, { budget = 200000, hashSeed } = {}) {
     this.budget = budget;
-    // M43-B: per-build finalizer key, mirroring frontend-ts.js Builder.hashKey.
-    this.hashKey = hashSeed ? finalizerKey(hashSeed >>> 0) : undefined;
+    this.hashSeed = hashSeed;
     this.consts = new Map(); // name -> i32
     this.constArrays = new Map(); // name -> i32[]  (M42 const lookup tables)
     this.enums = new Map(); // name -> Map(member -> i32)
@@ -374,20 +405,20 @@ export class Reference {
   call(node, env) {
     const name = node.expression.text;
 
-    // hash() (M43): mirror the compiler's lowering (frontend-ts.js hashCall).
-    // Handled before the generic arg eval because its arguments are a string
-    // literal or an array name + constant length, not plain i32 values.
+    // hash() (M43). Handled before the generic arg eval because its arguments
+    // are a string literal or an array name + constant length, not plain i32
+    // values. Either way a sequence of whole i32 elements is hashed; a literal
+    // stands for its UTF-16 code units.
     if (name === "hash") {
       const a = node.arguments;
       if (a.length === 1 && ts.isStringLiteral(a[0])) {
-        return hashString(a[0].text, this.hashKey) | 0; // hash("literal")
+        const { text } = a[0];
+        const units = Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
+        return hashUnits(units, this.hashSeed);
       }
-      // hash(buf, N): read N char codes from the array slot and hash them.
       const slot = this.slots.get(a[0].text);
       const n = this.ev(a[1], env);
-      const bytes = [];
-      for (let i = 0; i < n; i++) bytes.push(this.globals[slot.base + i]);
-      return hashBytes(bytes, this.hashKey) | 0;
+      return hashUnits(this.globals.subarray(slot.base, slot.base + n), this.hashSeed);
     }
 
     const args = node.arguments.map((a) => this.ev(a, env));
@@ -572,13 +603,18 @@ export class Reference {
   // `for (const x of arr)` visits the elements in flat (row-major) order; `x`
   // is a copy of the element as it is when its iteration starts.
   forOf(node, env, label) {
+    const table = this.constArrays.get(node.expression.text);
     const slot = this.slots.get(node.expression.text);
-    if (!slot || slot.dims.length === 0) throw new Error("reference: for-of needs an array");
+    if (!table && !(slot && slot.dims.length > 0)) {
+      throw new Error("reference: for-of needs an array");
+    }
     const list = node.initializer;
     const isConst = (list.flags & ts.NodeFlags.Const) !== 0;
     const name = list.declarations[0].name.text;
-    for (let k = 0; k < slot.len; k++) {
-      env.scopes.push(new Map([[name, { v: this.globals[slot.base + k], isConst }]]));
+    const len = table ? table.length : slot.len;
+    for (let k = 0; k < len; k++) {
+      const v = table ? table[k] : this.globals[slot.base + k];
+      env.scopes.push(new Map([[name, { v, isConst }]]));
       let c;
       try {
         c = this.exec(node.statement, env);
