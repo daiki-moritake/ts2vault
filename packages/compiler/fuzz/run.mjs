@@ -70,11 +70,11 @@ for (const [name, value, least] of [
 ]) {
   if (Number.isSafeInteger(value) && value >= least) continue;
   console.error(`fuzz: the ${name} must be a whole number of at least ${least}`);
-  process.exit(2);
+  process.exit(3);
 }
 if (MIN_OK != null && !(MIN_OK >= 0)) {
   console.error("fuzz: FUZZ_MIN_OK must be a number of at least 0");
-  process.exit(2);
+  process.exit(3);
 }
 
 const wasmModule = await WebAssembly.compile(await readFile(WASM));
