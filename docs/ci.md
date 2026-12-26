@@ -7,22 +7,41 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
 
 ---
 
-## 1. 2 つの CI ワークフロー
+## 1. CI ワークフロー
+
+ジョブはすべて **GitHub ホストランナー**で動きます（公開リポジトリは無料）。
 
 | ワークフロー | ランナー | トリガ | 回すもの |
 | --- | --- | --- | --- |
-| **`ci.yml`**（本体） | **self-hosted**（Apple Silicon Mac） | push / **このリポジトリ内**ブランチの PR | gate → lint / test / **fuzz（2000 シード）** / **browser e2e** |
-| **`ci-public.yml`**（公開・fork 用） | **GitHub ホスト ubuntu** | push / **全 PR（fork 含む）** | test / lint / **fuzz スモーク（200 シード）** |
+| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e |
+| **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルドとランタイムスイート |
+| **`pages.yml`** | ubuntu | main への push、手動 | プレイグラウンドの公開 |
+| **`release-artifacts.yml`** | ubuntu | `v*` タグ、手動 | npm パッケージ（tarball）の作成。publish はしない |
 
-- **なぜ 2 本か**：`ci.yml` は自前マシンで動くため、安全上 **fork PR では一切実行しません**
-  （外部コードを自分のホストで走らせない）。それだと fork 投稿者が何のフィードバックも
-  得られないので、`ci-public.yml` が GitHub ホストランナー（公開リポジトリは無料）で
-  決定論的スイートを回し、fork でもグリーン/レッドが分かるようにします。
-- `ci-public.yml` は **シークレットを一切読みません**。`permissions: contents: read` のみ、
-  `pull_request`（`pull_request_target` ではない）で fork コードを非特権実行します。
-- 重い **2000 シード fuzz** と **ブラウザ e2e** は self-hosted 側（`ci.yml`）に残しています。
-  公開 CI は「誰でも `npm test` で再現できる速いゲート」であって本体 CI の代替ではありません。
-- LLVM パスの重い検証（`obfuscated.yml`）は **週次 + 手動のみ**で、PR では走りません。
+- **`ci.yml` は push でも fork の PR でも同じ 4 ジョブを回します。** fork 用の縮小版はありません。
+- `ci.yml` は**シークレットを読みません**。権限は `contents: read` のみ、トリガは
+  `pull_request` です（ベース側の権限で動く `pull_request_target` は使いません）。
+- PR に新しい push をすると、その PR の古い実行は中断されます。main / develop への push の
+  実行は中断されないので、どの push にも結果が残ります。
+- **マージ前の CI 成功は、今のところ GitHub 側では強制されていません**（main にブランチ保護が
+  ない）。4 ジョブの成功を確認してからマージしてください。
+- アクションはすべてコミット SHA で固定しています。更新するときは SHA と横のバージョン
+  コメントを一緒に変えてください。
+
+### メンテナ向け: self-hosted ランナーを登録しない
+
+ジョブをホストランナーへ移すだけでは、自分のマシンは守れません。`pull_request` では
+**PR 側のワークフローファイル**が実行されるため、fork の PR は
+`runs-on: [self-hosted, ...]` を指定したワークフローを自分で追加できます。self-hosted
+ランナーがこの公開リポジトリに**登録されている限り**、そのジョブは届きえます。
+`ci.yml` に何を書いても防げません。
+
+- 登録があれば削除します（Settings → Actions → Runners）。公開リポジトリである間は
+  再登録しません。確認: `gh api repos/daiki-moritake/ts2vault/actions/runners --jq .total_count`
+  が `0`。
+- 削除が済むまでは、Settings → Actions → General の fork PR の承認設定を
+  **"Require approval for all external contributors"** にし、承認する前に PR の `.github/**` の
+  差分を必ず読みます。既定の設定では、一度でもマージされた人の PR は承認なしで動きます。
 
 ---
 
@@ -34,13 +53,17 @@ CI が見ているものは、ローカル／コンテナでも同じコマン�
 # 前提: Node.js ≥ 20、Rust(stable) + wasm32-unknown-unknown ターゲット
 #       （rustup があれば target/clippy/rustfmt は自動で入ります）
 
-npm install          # ワークスペースを一括セットアップ（ルートで一度）
+npm ci               # ワークスペースを lockfile どおりに一括セットアップ（ルートで一度）
 npm run build:vm     # VM を wasm32 にビルド（JS スイートより前に必須）
 npm test             # build:vm → Rust テスト → JS スイート（compiler/plugin/runtime）
 npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D warnings
 ```
 
-`npm test` は内部で `build:vm` を先に走らせます。個別に回すなら §4 を参照。
+`npm test` は内部で `build:vm` を先に走らせます。個別に回すなら §4 を参照。fuzz と
+ブラウザ e2e は `npm test` に含まれません（§4）。
+
+CI は `npm ci` だけを使います。`package.json` と `package-lock.json` が食い違うと失敗するので、
+依存を変えたら `npm install` で lockfile を更新し、一緒にコミットしてください。
 
 ---
 
@@ -50,8 +73,9 @@ npm run lint         # prettier --check + eslint + rustfmt --check + clippy -D w
 
 - **Node.js ≥ 20**（ワークスペースは ESM + 組み込みテストランナー `node --test`）。
 - **Rust（stable）** と **`wasm32-unknown-unknown`** ターゲット（＋ `clippy` / `rustfmt`）。
-  `rustup` があれば `dtolnay/rust-toolchain@stable` 相当でターゲット/コンポーネントは自動導入。
+  `rustup` があれば、`rust-toolchain.toml` に従ってターゲット/コンポーネントは自動導入。
 - ブラウザ e2e を回すなら **Playwright の Chromium**（`npx playwright install chromium`）。
+  Linux では `--with-deps` を付けると、必要なシステムライブラリも入ります（要 sudo）。
 
 ### VM wasm のビルド成果物
 
@@ -95,8 +119,8 @@ npm run format            # JS/MJS を prettier --write で自動整形
 
 # 差分ファジング（CI の fuzz ジョブ相当）
 node packages/compiler/fuzz/run.mjs                 # 既定 400 シード
-FUZZ_COUNT=200 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
-  node packages/compiler/fuzz/run.mjs               # 公開 CI のスモーク相当
+FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
+  node packages/compiler/fuzz/run.mjs               # CI と同じ規模（開始シードは §5）
 #   失敗時は再現シードを表示 → node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
@@ -108,10 +132,6 @@ npm run deobf-cost        # 解析コスト指標（式ノード数の回帰）
 npm run protection-report # 保護レポート（適用難読化の集計）
 ```
 
-> **Rust テストの注意**：`npm run test:vm` は `--manifest-path` 経由で **host ターゲット**で
-> 走ります。`crates/ts2vault-vm/` 内で直接 `cargo test` すると、`.cargo/config.toml` が
-> 既定ターゲットを wasm32 にしているため "0 tests" になります。必ず `npm run test:vm` を。
-
 ---
 
 ## 5. fuzz のチューニング（環境変数）
@@ -121,32 +141,32 @@ npm run protection-report # 保護レポート（適用難読化の集計）
 | 変数 | 既定 | 意味 |
 | --- | --- | --- |
 | `FUZZ_COUNT` | 400 | 実行するシード数（CLI 第 1 引数が優先） |
-| `FUZZ_START` | 1 | 最初のシード（CLI 第 2 引数が優先）。本体 CI は run 番号で窓を回転 |
+| `FUZZ_START` | 1 | 最初のシード（CLI 第 2 引数が優先）。CI は run 番号 N に対して `N*2000+1` を使い、実行どうしのシードが重ならない |
 | `FUZZ_TICKS` | 150 | 1 プログラムあたりの比較 tick 数 |
 | `FUZZ_MIN_OK` | （未設定） | ジェネレータ縮退ガード。**1 未満なら比率**（例 `0.4`＝比較 tick の 40%）、1 以上なら絶対数。下回ると exit 3 |
 
 ミスマッチが出ると、再現用の正確なシードが表示されます：
-`node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。
+`node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。CI で同じ run を
+re-run した場合も run 番号は変わらないので、同じシードが回ります。
 
 ---
 
 ## 6. fork からの貢献
 
-- **`ci.yml`（self-hosted）は fork PR では走りません**（安全上スキップ）。これは失敗では
-  なく仕様です。
-- 代わりに **`ci-public.yml`（GitHub ホスト）が fork PR でも走り**、test / lint / fuzz
-  スモークの結果が付きます。まずはこれを緑にしてください。
-- 手元でも `npm test` と `npm run lint` を回し、結果を PR に貼ると、本体 CI
-  再実行（メンテナがこのリポジトリ内ブランチから実施）までのレビューがスムーズです。
+- fork の PR でも `ci.yml` の **4 ジョブがすべて走ります**。中身は push のときと同じです。
+- 初めての投稿では、メンテナが実行を承認するまで CI が始まらないことがあります
+  （GitHub の設定）。待っている間は失敗ではありません。
+- 手元で `npm test` と `npm run lint` を回しておくと、往復が減ります。
 
 ---
 
 ## 7. よくある落とし穴
 
 - **`npm run certify` が ENOENT で落ちる** → VM wasm 未ビルド。`npm run build:vm` を先に。
-- **`cargo test` が "0 tests"** → wasm32 既定ターゲットのため。`npm run test:vm` を使う。
+- **`npm ci` が "Missing: ... from lock file" で落ちる** → lockfile が古い。`npm install` で
+  更新してコミットする。
 - **ブラウザ e2e が「ブラウザがない」で落ちる** → `npx playwright install chromium`。
-  macOS self-hosted では `--with-deps` は使いません（apt 前提で Linux 専用）。
+  共有ライブラリが足りないと言われたら（Linux）、`--with-deps` を付ける。
 - **カスタム `TS2VAULT_KEY_B` でテストが壊れる** → CI/テストでは未設定に（§3）。
 - **lint が通らない** → `npm run format`（JS 整形）/ `cargo fmt`（Rust）で自動修正してから
   `npm run lint` を再実行。

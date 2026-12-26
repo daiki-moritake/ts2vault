@@ -12,7 +12,7 @@
 
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { init } from "z3-solver";
+import { createZ3 } from "../../test-support/z3.js";
 import { measureAll, KERNEL_OPS, SEEDS } from "./kernels.mjs";
 
 const BASELINE_PATH = fileURLToPath(new URL("./baseline.json", import.meta.url));
@@ -40,8 +40,7 @@ function toBaseline(all) {
   return { seeds: SEEDS, metric: "symbolic-expression-node-count", ops };
 }
 
-const { Context } = await init();
-const Z3 = Context("ts2vault-deobf-cost");
+const Z3 = await createZ3("ts2vault-deobf-cost");
 const all = await measureAll(Z3);
 const report = toBaseline(all);
 

@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
-import { init } from "z3-solver";
+import { createZ3 } from "../test-support/z3.js";
 import { measureAll, KERNEL_OPS, SEEDS } from "../bench/deobf-cost/kernels.mjs";
 
 const BASELINE = JSON.parse(
@@ -37,8 +37,7 @@ const BASELINE = JSON.parse(
 
 let Z3;
 before(async () => {
-  const { Context } = await init();
-  Z3 = Context("ts2vault-deobf-cost-test");
+  Z3 = await createZ3("ts2vault-deobf-cost-test");
 });
 
 test("M53: the committed baseline matches the shipping obfuscation (deterministic)", async () => {

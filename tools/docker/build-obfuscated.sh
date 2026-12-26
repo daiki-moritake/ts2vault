@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build ts2vault's obfuscation plugin, then compile the VM to wasm32 with the
-# plugin loaded into rustc's LLVM. Run INSIDE the ts2vault-obf container:
+# Build ts2vault's obfuscation plugin, compile the VM to wasm32 with the plugin
+# loaded into rustc's LLVM, and run the runtime suite against the result. Run
+# INSIDE the ts2vault-obf container, after `npm ci` at the repo root on the host:
 #
 #   docker run --rm -v "$PWD":/work ts2vault-obf /work/tools/docker/build-obfuscated.sh
 #
@@ -8,14 +9,80 @@
 #   build/obf/libTs2VaultObfuscator.so          the pass plugin
 #   crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm
 #       (obfuscated: CFG-flattened + bogus control flow + substituted interpreter)
+#
+# Environment: TS2VAULT_OBF_SEED and the tunables below, plus
+#   TS2VAULT_OBF_SKIP_BASELINE=1   skip step 1 (when it already passed for this tree)
 set -euo pipefail
 
 REPO=/work
 PLUGIN_BUILD="$REPO/build/obf"
 PLUGIN_SO="$PLUGIN_BUILD/libTs2VaultObfuscator.so"
+CRATE="$REPO/crates/ts2vault-vm"
+WASM="$CRATE/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm"
 : "${TS2VAULT_OBF_SEED:=0}"   # 0 -> plugin's fixed default; set per build for variance
+: "${TS2VAULT_OBF_SKIP_BASELINE:=0}"
 
-echo "== 1/3  Build the LLVM pass plugin (LLVM $(llvm-config --version)) =="
+# The image's default toolchain is the one the Dockerfile installed and checked
+# against the prebuilt LLVM, whatever RUST_NIGHTLY it was built with. It has to be
+# named: the repo's rust-toolchain.toml would otherwise select stable.
+TOOLCHAIN="$(rustup default | awk '{print $1}')"
+
+# --- Check the test environment before spending time on the build ------------
+# Anything missing here would later look like a failing VM.
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+if [ "$NODE_MAJOR" -lt 20 ]; then
+  echo "FATAL: this image has no Node 20 or later. Rebuild it from tools/docker/Dockerfile."
+  exit 1
+fi
+# The packages the runtime suite and the compiler it imports declare.
+MISSING="$(cd "$REPO" && node -e '
+  const { existsSync, readFileSync } = require("node:fs");
+  const missing = new Set();
+  for (const dir of ["packages/runtime", "packages/compiler"]) {
+    const pkg = JSON.parse(readFileSync(`${dir}/package.json`, "utf8"));
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }))
+      if (!existsSync(`node_modules/${name}`) && !existsSync(`${dir}/node_modules/${name}`))
+        missing.add(name);
+  }
+  console.log([...missing].join(" "));
+')"
+if [ -n "$MISSING" ]; then
+  echo "FATAL: npm packages missing: $MISSING"
+  echo "Run 'npm ci' at the repo root on the host first (not in packages/*)."
+  exit 1
+fi
+
+# The suite loads exactly $WASM and drives real ticks through it (branches, loops,
+# traps, draw buffer, crypto/layout parity).
+run_suite() { ( cd "$REPO/packages/runtime" && node --test ); }
+
+# Both builds use the same compiler and turn LTO off, so the plugin is the only
+# difference between them. (Why no LTO: our passes are appended to each codegen
+# unit's pipeline, and we do NOT want the fat-LTO link stage re-running
+# SimplifyCFG/InstCombine and undoing the bogus branches / substitutions. The
+# normal, non-obfuscated build keeps lto=true for size.)
+build_vm() {
+  ( cd "$CRATE" && RUSTFLAGS="$1" CARGO_PROFILE_RELEASE_LTO=false \
+      cargo "+$TOOLCHAIN" build --release --target wasm32-unknown-unknown )
+  test -f "$WASM" || { echo "FATAL: wasm not produced"; exit 1; }
+  echo "   wasm size: $(wc -c < "$WASM") bytes"
+}
+
+if [ "$TS2VAULT_OBF_SKIP_BASELINE" = 1 ]; then
+  echo "== 1/4  Baseline skipped (TS2VAULT_OBF_SKIP_BASELINE=1) =="
+else
+  # Without this, a failure in step 4 could equally come from the environment, the
+  # nightly compiler or a bug the plain VM has too.
+  echo "== 1/4  Baseline: the plain VM, same compiler, no plugin ($TOOLCHAIN) =="
+  build_vm ""
+  run_suite || {
+    echo "FATAL: the runtime suite fails on the PLAIN VM built in this container."
+    echo "The obfuscation was not involved. Fix this first."
+    exit 1
+  }
+fi
+
+echo "== 2/4  Build the LLVM pass plugin (LLVM $(llvm-config --version)) =="
 cmake -G Ninja -S "$REPO/tools/obfuscator-pass" -B "$PLUGIN_BUILD" \
   -DLLVM_DIR="${LLVM_DIR:-$(llvm-config --cmakedir)}" \
   -DCMAKE_BUILD_TYPE=Release
@@ -23,23 +90,12 @@ cmake --build "$PLUGIN_BUILD"
 test -f "$PLUGIN_SO" || { echo "FATAL: plugin .so not produced"; exit 1; }
 echo "   -> $PLUGIN_SO"
 
-echo "== 2/3  Compile the VM to wasm32 with the plugin loaded =="
+echo "== 3/4  Compile the VM to wasm32 with the plugin loaded =="
 # -Zllvm-plugins loads our .so; -Cpasses appends our named passes to the
-# optimization pipeline. -Cllvm-args threads tunables (flatten the whole VM
-# crate, since every function in it is ours) and the per-build seed.
-#
-# Our passes apply to the VM crate's own codegen units; std is already built for
-# the target, so we do NOT use -Z build-std (nothing to obfuscate there, and it
-# avoids recompiling the world through the plugin). The crate's release profile
-# has `lto = true`; the plugin's named passes are appended to each CGU's
-# pipeline and still run before the fat-LTO link, so the interpreter is
-# obfuscated either way. We DISABLE the crate's own flatten step clash by not
-# touching the compiler-side flattener (that is bytecode, independent).
-cd "$REPO/crates/ts2vault-vm"
-# Disable LTO for the obfuscated build: our passes are appended to each codegen
-# unit's pipeline and we do NOT want the fat-LTO link stage re-running
-# SimplifyCFG/InstCombine and undoing the bogus branches / substitutions.
-# (The normal, non-obfuscated build keeps lto=true for size.)
+# optimization pipeline. Our passes apply to the VM crate's own codegen units;
+# std is already built for the target, so we do NOT use -Z build-std (nothing to
+# obfuscate there, and it avoids recompiling the world through the plugin). The
+# compiler-side flattener works on bytecode and is independent of this one.
 #
 # Tunables go through the ENVIRONMENT, not -Cllvm-args: rustc's lightweight
 # `--print` probe parses -Cllvm-args before the plugin's cl::opts are
@@ -59,45 +115,24 @@ export TS2VAULT_OBF_SUB_LEVEL="${TS2VAULT_OBF_SUB_LEVEL:-2}"
 # the cached artifact. We thread the seed into RUSTFLAGS as an inert --cfg
 # (which IS fingerprinted) so a new seed forces a recompile and the obfuscation
 # actually varies per build.
-RUSTFLAGS="\
+build_vm "\
 -Zllvm-plugins=$PLUGIN_SO \
 -Cpasses=ts2vault-obfuscate \
 --cfg ts2vault_obf_seed=\"${TS2VAULT_OBF_SEED}\" \
--A unexpected_cfgs" \
-CARGO_PROFILE_RELEASE_LTO=false \
-  cargo +nightly build --release --target wasm32-unknown-unknown
+-A unexpected_cfgs"
 
-WASM="$REPO/crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm"
-test -f "$WASM" || { echo "FATAL: wasm not produced"; exit 1; }
-
-echo "== 3/3  Verify the obfuscated VM is still correct =="
-ls -l "$WASM"
-echo "   wasm size: $(wc -c < "$WASM") bytes"
-# The e2e suite loads exactly this wasm path and drives real ticks (damage,
-# branches, loops, logical ops, draw buffer, crypto/layout parity). If the
-# obfuscation changed behavior, these fail. Node ships in the image's apt? No —
-# so this step is best-effort: run it only if node is present.
-if command -v node >/dev/null 2>&1; then
-  # The runtime e2e imports the compiler, which imports `typescript`. The image
-  # ships node but not npm, so the deps are installed on the HOST before
-  # `docker run` (the repo is bind-mounted, so node_modules shows up here). If
-  # they're still missing — e.g. someone runs this script by hand — try to
-  # install, but only when npm is actually available.
-  if [ ! -d "$REPO/packages/compiler/node_modules/typescript" ]; then
-    if command -v npm >/dev/null 2>&1; then
-      echo "   installing compiler deps (typescript) for the e2e..."
-      ( cd "$REPO/packages/compiler" && (npm ci --silent || npm install --silent) )
-    else
-      echo "   WARNING: packages/compiler deps missing and npm not available;"
-      echo "   install them on the host first: (cd packages/compiler && npm ci)"
-    fi
-  fi
-  echo "   running e2e against the obfuscated wasm..."
-  ( cd "$REPO/packages/runtime" && node --test ) && \
-    echo "   e2e PASS on obfuscated wasm (behavior preserved)" || \
-    { echo "FATAL: e2e FAILED on obfuscated wasm — obfuscation changed behavior"; exit 1; }
+echo "== 4/4  Run the runtime suite against the obfuscated VM =="
+if run_suite; then
+  echo "   PASS: the runtime suite passes on the obfuscated VM"
+elif [ "$TS2VAULT_OBF_SKIP_BASELINE" = 1 ]; then
+  echo "FATAL: the runtime suite fails on the obfuscated VM (seed $TS2VAULT_OBF_SEED)."
+  echo "The cause is not known from this run, because the baseline was skipped. Run again"
+  echo "without TS2VAULT_OBF_SKIP_BASELINE to see whether the plain VM fails too."
+  exit 1
 else
-  echo "   (node not in image; skip in-container e2e — run it on the host:"
-  echo "     cd packages/runtime && node --test )"
+  echo "FATAL: the runtime suite fails on the obfuscated VM (seed $TS2VAULT_OBF_SEED)"
+  echo "but passed on the plain VM from the same compiler (step 1). The plugin is the only"
+  echo "difference between the two builds, so look there first."
+  exit 1
 fi
 echo "DONE. Obfuscated VM at: $WASM"

@@ -41,18 +41,13 @@ npm run test:e2e:all    # every E2E suite: React + Vue + Svelte demos + the play
 npm run demo            # run the Vite + React demo locally
 ```
 
-> **Rust test note:** `npm run test:vm` runs the Rust tests on the _host_ target
-> via `--manifest-path`. Running `cargo test` directly inside
-> `crates/ts2vault-vm/` reports "0 tests" because `.cargo/config.toml` defaults
-> the build target to `wasm32`. Always use `npm run test:vm`.
-
 The JS-only suites need the VM wasm to already exist at
 `crates/ts2vault-vm/target/wasm32-unknown-unknown/release/ts2vault_vm.wasm`
 (run `npm run build:vm` once, or `npm test`, which does it first).
 
 ## Lint & format
 
-CI gates on these, so run them before opening a PR:
+CI checks these, so run them before opening a PR:
 
 ```bash
 npm run lint        # prettier --check + eslint + rustfmt --check + clippy -D warnings
@@ -73,16 +68,13 @@ Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
    VM and runs in CI — if you touch codegen, the assembler, or the VM, make sure
    it still agrees.
 4. Run `npm test` and `npm run lint` locally until green.
-5. Open a PR against `main`. CI (self-hosted) runs gate / lint / test / fuzz /
-   browser jobs; all must pass before merge.
+5. Open a PR against `main`. CI (`ci.yml`) runs the lint / test / fuzz / browser
+   jobs on GitHub-hosted runners. All four should pass before the PR is merged.
+   GitHub does not enforce this yet, so whoever merges has to check.
 
-> **CI on fork PRs:** the primary CI (`ci.yml`) runs on a self-hosted machine, so
-> for safety it **does not run on pull requests from a fork** — those jobs are
-> skipped entirely, and a maintainer re-runs it from a branch in this repo before
-> merging. A skipped `ci.yml` run is expected, not a failure. Fork PRs instead get
-> **`ci-public.yml`**, which runs the deterministic suite (test / lint / a fuzz
-> smoke) on GitHub-hosted runners — get that green first. Also run `npm test` and
-> `npm run lint` locally and paste the results in the PR.
+> **CI on fork PRs:** a PR from a fork gets the same four jobs as any other. On a
+> first contribution, GitHub may hold the run until a maintainer approves it; a
+> waiting run is not a failure.
 >
 > Running the suite in CI / headless / a container: see [docs/ci.md](docs/ci.md).
 

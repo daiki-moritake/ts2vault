@@ -19,8 +19,8 @@ import { readFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { init } from "z3-solver";
 import { VaultModule } from "../../../runtime/src/index.js";
+import { createZ3 } from "../../test-support/z3.js";
 import { certify } from "./certify.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -73,8 +73,7 @@ async function main() {
     );
   };
 
-  const { Context } = await init();
-  const Z3 = Context("ts2vault-equivalence-cert");
+  const Z3 = await createZ3("ts2vault-equivalence-cert");
 
   const cert = await certify(source, makeVm, Z3);
 
@@ -124,12 +123,16 @@ function printHuman(cert) {
 
   console.log(`\n[2] SMT (arithmetic-obfuscation layers preserve value) — ${mark(s.ok)}`);
   console.log(`      domain           : ${s.domain}`);
-  console.log(`      kernels proven   : ${s.proven} (skipped: ${s.skipped})`);
+  console.log(
+    `      kernels proven   : ${s.proven} / ${s.attempted} (floor: ${s.minProven}, skipped: ${s.skipped})`,
+  );
   console.log(`      kernels tried    : ${s.kernelsAttempted.join(", ")}`);
   if (s.failures.length) {
     for (const f of s.failures)
-      console.log(`      ${f.op} seed ${f.seed}: ${f.status} ${f.model || ""}`);
+      console.log(`      ${f.op} seed ${f.seed}: ${f.status} ${f.model || f.reason || ""}`);
   }
+  for (const k of s.skippedKernels)
+    console.log(`      ${k.op} seed ${k.seed}: skipped, ${k.reason}`);
 
   console.log(`\n--- honest limit ---`);
   console.log(cert.limits);

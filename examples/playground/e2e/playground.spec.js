@@ -40,6 +40,8 @@ test("the Counter example advances state across ticks", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Counter" }).click();
   await compileRun(page);
+  // compileRun only clicks; wait for the program to be loaded before reading its state.
+  await expect(page.locator("#status")).toContainText(/compiled/i);
   const before = (await pgState(page)).slots.n;
   // Tick a few times via the Tick button.
   for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "Tick ×1" }).click();

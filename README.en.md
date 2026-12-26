@@ -74,7 +74,7 @@ ts2vault equivalence certificate — PASS
 
 [2] SMT (arithmetic-obfuscation layers preserve value) — PASS
       domain           : straight-line pure-i32 arithmetic kernels, flatten off
-      kernels proven   : 24 (skipped: 0)
+      kernels proven   : 24 / 24 (floor: 24, skipped: 0)
       kernels tried    : ADD, SUB, MUL, BAND, BOR, BXOR, SHL, SHR
 
 --- honest limit ---

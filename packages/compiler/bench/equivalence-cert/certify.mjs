@@ -55,7 +55,7 @@
 import { compile } from "../../src/index.js";
 import { Assembler } from "../../src/assembler.js";
 import { decodeModule } from "../../test-support/decode.js";
-import { liftSymbolic } from "../../test-support/symbolic.js";
+import { liftSymbolic, NotModelableError } from "../../test-support/symbolic.js";
 import { differential } from "../../fuzz/differential.js";
 
 // Pinned so the certificate is a DETERMINISTIC gate (same inputs build-to-build),
@@ -79,6 +79,12 @@ export const SMT_KERNEL_OPS = ["ADD", "SUB", "MUL", "BAND", "BOR", "BXOR", "SHL"
 // proof over all inputs, not a sample — we vary the seed only to prove it for
 // several independent per-build obfuscation layouts.
 export const SMT_SEEDS = [1, 2, 3];
+// The share of attempted kernels that must be PROVEN for the SMT half to pass. It is 1
+// because SMT_KERNEL_OPS lists only ops the lift can model, and because the certificate's
+// claim says "each" kernel: a skipped kernel would make that sentence false. If an
+// obfuscation change ever puts one of these ops outside the domain, narrow the kernel list
+// or lower this floor on purpose, and reword CLAIM with it.
+export const MIN_PROVEN_RATIO = 1;
 
 // The minimum compared ("ok") ticks a differential run must reach for the seed to
 // count. differential() returns { ok: true } early and silently on BudgetExceeded
@@ -103,8 +109,9 @@ function kernelStream(op) {
 /**
  * SMT half for one op under one seed: prove the full-obfuscation emission and a
  * layers-off emission of the SAME kernel compute the same i32 value for ALL
- * inputs. Returns { op, seed, status: "proven"|"counterexample"|"skipped",
- * nodesObf, nodesBase, model? }.
+ * inputs. Returns { op, seed, status, nodesObf, nodesBase, model?, reason? } where
+ * status is "proven", "counterexample", "unknown" (Z3 gave up), "skipped" (outside
+ * the modelable domain) or "error" (the check itself broke, e.g. inside Z3).
  *
  * Both streams are assembled directly (not via compile()) because the kernel has
  * no control flow — this is exactly M53's bench route, and it keeps the SMT half
@@ -131,17 +138,23 @@ export async function proveKernel(op, seed, Z3) {
     ({ term: termObf, nodes: nodesObf } = await liftSymbolic(dObf.stream, dObf.pool, vars, Z3));
     ({ term: termBase, nodes: nodesBase } = await liftSymbolic(dBase.stream, dBase.pool, vars, Z3));
   } catch (e) {
-    // An op the lift cannot model symbolically (e.g. a future input-dependent FUSE
-    // key). Classify it — never silently pass.
-    return { op, seed, status: "skipped", reason: e.message };
+    // Only an op the lift cannot model (e.g. a future input-dependent FUSE key) is a
+    // skip. Anything else means the check broke, and must not look like one.
+    const status = e instanceof NotModelableError ? "skipped" : "error";
+    return { op, seed, status, reason: e.message };
   }
   if (!termObf || !termBase) {
-    return { op, seed, status: "skipped", reason: "kernel produced no value term" };
+    return { op, seed, status: "error", reason: "kernel produced no value term" };
   }
 
   const solver = new Z3.Solver();
-  solver.add(termObf.neq(termBase)); // seek an input where obfuscated != baseline
-  const res = await solver.check();
+  let res;
+  try {
+    solver.add(termObf.neq(termBase)); // seek an input where obfuscated != baseline
+    res = await solver.check();
+  } catch (e) {
+    return { op, seed, status: "error", reason: e.message, nodesObf, nodesBase };
+  }
   if (res === "unsat") {
     return { op, seed, status: "proven", nodesObf, nodesBase };
   }
@@ -161,13 +174,19 @@ export async function proveKernel(op, seed, Z3) {
 
 /**
  * Run the whole SMT half. Returns
- * { ok, proven, skipped, failures: [{op,seed,status,model}] }.
- * ok iff no counterexample/unknown was found (skipped ops are not failures —
- * they are outside the modelable domain, which is honest, not a break).
+ * { ok, attempted, proven, minProven, skipped: [{op,seed,reason}],
+ *   failures: [{op,seed,status,model?,reason?}], details }.
+ * ok iff nothing failed AND enough kernels were proven. A skip is not a failure (the
+ * kernel is outside the modelable domain, which says nothing about the obfuscation),
+ * but it is not evidence either, so the coverage floor decides how many are tolerable.
+ * This is the SMT counterpart of MIN_OK_TICKS in the differential half.
  */
-export async function runSmtHalf(Z3, { ops = SMT_KERNEL_OPS, seeds = SMT_SEEDS } = {}) {
+export async function runSmtHalf(
+  Z3,
+  { ops = SMT_KERNEL_OPS, seeds = SMT_SEEDS, minProvenRatio = MIN_PROVEN_RATIO } = {},
+) {
   let proven = 0;
-  let skipped = 0;
+  const skipped = [];
   const failures = [];
   const details = [];
   for (const op of ops) {
@@ -175,11 +194,22 @@ export async function runSmtHalf(Z3, { ops = SMT_KERNEL_OPS, seeds = SMT_SEEDS }
       const r = await proveKernel(op, seed, Z3);
       details.push(r);
       if (r.status === "proven") proven += 1;
-      else if (r.status === "skipped") skipped += 1;
+      else if (r.status === "skipped") skipped.push({ op, seed, reason: r.reason });
       else failures.push(r);
     }
   }
-  return { ok: failures.length === 0, proven, skipped, failures, details };
+  const attempted = details.length;
+  // At least one, so an empty kernel list cannot pass vacuously.
+  const minProven = Math.max(1, Math.ceil(attempted * minProvenRatio));
+  return {
+    ok: failures.length === 0 && proven >= minProven,
+    attempted,
+    proven,
+    minProven,
+    skipped,
+    failures,
+    details,
+  };
 }
 
 /**
@@ -329,6 +359,12 @@ export const CLAIM =
   "not a vacuous pass. SMT: for each straight-line arithmetic kernel, Z3 proved (over all " +
   "inputs) that the FUSE/MBA/const-split/weave obfuscation preserves the kernel's i32 value.";
 
+// What a certificate says instead of CLAIM when it did not pass, so that the JSON of a
+// failed run never carries the sentence "Z3 proved ..." next to `ok: false`.
+export const NO_CLAIM =
+  "NOT CERTIFIED: at least one half failed or covered too little, so this run makes no " +
+  "equivalence claim. See `differential` and `smt` for what was and was not checked.";
+
 export const LIMITS =
   "Limits (honest, per docs/security.md §7): the SMT half PROVES equivalence only for " +
   "straight-line pure-i32 arithmetic kernels (no div/mod, comparisons, control flow, calls, " +
@@ -351,8 +387,9 @@ export async function certify(source, makeVm, Z3, opts = {}) {
   // Self-check the differential half's sensitivity: a planted-miscompile VM MUST
   // be rejected, or the "seeds agreed" above is vacuous. Part of the pass gate.
   const sensitivity = await runDiffSensitivity(source, makeVm, opts.sensitivity);
+  const ok = smt.ok && diff.ok && sensitivity.ok;
   return {
-    ok: smt.ok && diff.ok && sensitivity.ok,
+    ok,
     metric: "equivalence-certificate",
     differential: {
       ok: diff.ok,
@@ -381,17 +418,21 @@ export async function certify(source, makeVm, Z3, opts = {}) {
     smt: {
       ok: smt.ok,
       domain: "straight-line pure-i32 arithmetic kernels, flatten off",
+      attempted: smt.attempted,
       proven: smt.proven,
-      skipped: smt.skipped,
-      kernelsAttempted: SMT_KERNEL_OPS,
+      minProven: smt.minProven,
+      skipped: smt.skipped.length,
+      skippedKernels: smt.skipped,
+      kernelsAttempted: opts.smt?.ops ?? SMT_KERNEL_OPS,
       failures: smt.failures.map((f) => ({
         op: f.op,
         seed: f.seed,
         status: f.status,
         model: f.model,
+        reason: f.reason,
       })),
     },
-    claim: CLAIM,
+    claim: ok ? CLAIM : NO_CLAIM,
     limits: LIMITS,
   };
 }
