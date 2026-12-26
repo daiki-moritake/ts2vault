@@ -26,6 +26,10 @@
       "types": "./types/index.d.ts",
       "import": "./src/index.js"
     },
+    "./keys": {
+      "types": "./types/keys.d.ts",
+      "import": "./src/keys.js"
+    },
     "./ts2": "./types/ts2.d.ts",
     "./tsconfig.ts2.json": "./types/tsconfig.ts2.json"
   },

@@ -17,7 +17,7 @@ import { resolve, dirname, basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { compile, CompileError, serializeArtifact, VERSION } from "../src/index.js";
-import { DEFAULT_KEY_B } from "../src/crypto.js";
+import { DEFAULT_KEY_B, parseU32 } from "../src/keys.js";
 
 const PROG = "ts2vault";
 
@@ -77,11 +77,12 @@ function splitmix32(seed) {
 }
 
 // Parse a keyB from a decimal or 0x-hex string; undefined if absent/blank.
-function parseKeyB(s) {
-  if (s == null || String(s).trim() === "") return undefined;
-  const n = Number(s);
-  if (!Number.isFinite(n)) die(`invalid --key-b / TS2VAULT_KEY_B: ${s}`);
-  return n >>> 0;
+function parseKeyB(s, name) {
+  try {
+    return parseU32(s, name);
+  } catch (e) {
+    return die(e.message);
+  }
 }
 
 // Resolve the VM wasm the same way the Vite plugin does: an explicit path wins,
@@ -151,7 +152,7 @@ function parseArgs(argv) {
         opts.seed >>>= 0;
         break;
       case "--key-b":
-        opts.keyB = parseKeyB(next());
+        opts.keyB = parseKeyB(next(), a);
         break;
       case "--require-key-b":
         opts.requireKeyB = true;
@@ -178,7 +179,8 @@ function cmdCompile(argv) {
   if (!existsSync(inPath)) die(`input not found: ${inPath}`);
 
   // keyB resolution mirrors the plugin: explicit > env > compiler default.
-  const resolvedKeyB = opts.keyB !== undefined ? opts.keyB : parseKeyB(process.env.TS2VAULT_KEY_B);
+  const resolvedKeyB =
+    opts.keyB !== undefined ? opts.keyB : parseKeyB(process.env.TS2VAULT_KEY_B, "TS2VAULT_KEY_B");
   const usingDefaultKeyB = resolvedKeyB === undefined || resolvedKeyB === DEFAULT_KEY_B;
   if (usingDefaultKeyB) {
     const msg =
