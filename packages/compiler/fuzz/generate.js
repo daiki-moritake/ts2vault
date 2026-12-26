@@ -77,6 +77,12 @@ export function generate(seed) {
     }
     return String(((rand() * 2000) | 0) - 1000);
   };
+  // `x >>> 0` is refused, and so is every other literal amount that leaves the bits
+  // where they are.
+  const shiftsByZero = (amount) => {
+    const char = amount.match(/^'(.)'$/);
+    return (char ? char[1].charCodeAt(0) : Number(amount.replaceAll("_", ""))) % 32 === 0;
+  };
 
   // --- fixed module shape ---------------------------------------------------
   const scalars = ["a", "b", "c", "d", "e"];
@@ -272,7 +278,12 @@ export function generate(seed) {
     if (r < 0.34) return `(${sub()} ${pick(["&", "|", "^"])} ${sub()})`;
     // Shifts keep a LEAF right operand: `x << (((... > ...` trips a TS parser
     // ambiguity (read as type arguments). A small shift amount is realistic.
-    if (r < 0.39) return `(${sub()} ${pick(["<<", ">>", ">>>"])} ${leaf(env)})`;
+    if (r < 0.39) {
+      const value = sub();
+      const op = pick(["<<", ">>", ">>>"]);
+      const amount = leaf(env);
+      return `(${value} ${op === ">>>" && shiftsByZero(amount) ? ">>" : op} ${amount})`;
+    }
     if (r < 0.43 && chance(0.5)) {
       // Pure, trap-free right operand / arms: the compiler lowers these
       // branch-free, evaluating parts eagerly — which must still look like TS
@@ -365,7 +376,9 @@ export function generate(seed) {
       const rhs =
         (op === "/=" || op === "%=") && (!env.risky || chance(0.75))
           ? `(${expr(2, env)} | 1)`
-          : expr(2, env);
+          : op === ">>>="
+            ? `(${expr(2, env)} ^ ${pick(runtimeNames(env))})` // never a constant 0
+            : expr(2, env);
       return `${target} ${op} ${rhs};`;
     }
     return `${target} = ${expr(3, env)};`;

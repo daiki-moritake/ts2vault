@@ -76,6 +76,10 @@ const SHAPES = {
   "a loop over a const array": (n) => ts.isForOfStatement(n) && n.expression.getText() === "LUT",
   "a loop over a long const array": (n) =>
     ts.isForOfStatement(n) && n.expression.getText() === "LONG",
+  "an unsigned shift by a runtime amount": (n) =>
+    ts.isBinaryExpression(n) && n.operatorToken.getText() === ">>>" && ts.isIdentifier(n.right),
+  "a compound unsigned shift": (n) =>
+    ts.isBinaryExpression(n) && n.operatorToken.getText() === ">>>=",
 };
 
 test("fuzz: the generator produces every shape the compiler rewrites", () => {

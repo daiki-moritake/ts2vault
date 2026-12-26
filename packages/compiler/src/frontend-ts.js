@@ -1029,6 +1029,7 @@ class Builder {
     if (ts.isBinaryExpression(node)) {
       const a = this.evalConst(node.left);
       const b = this.evalConst(node.right);
+      this.checkUnsignedShift(node, b);
       return foldBinary(node.operatorToken.kind, a, b, (m) => this.err(node, m));
     }
     throw this.err(
@@ -1049,6 +1050,24 @@ class Builder {
       if (e instanceof CompileError) return undefined;
       throw e;
     }
+  }
+
+  // Refuse `x >>> 0`, which reads a number as unsigned in TypeScript. An i32 stays
+  // signed, so ported code would compile and then go wrong wherever the sign matters:
+  // a remainder or an index below zero, a comparison the other way round. Only the
+  // low 5 bits of an amount count, so every multiple of 32 does the same. `<< 0` and
+  // `>> 0` give the value they give in TypeScript, and stay.
+  // `node` is a binary expression or an assignment, `amount` its right side when that
+  // is constant.
+  checkUnsignedShift(node, amount) {
+    const op = node.operatorToken;
+    if (!UNSIGNED_SHIFTS.has(op.kind) || amount === undefined || (amount & 31) !== 0) return;
+    const sign = op.getText(this.sf);
+    const same = amount === 0 ? "" : ` is the same as \`${sign} 0\`: it`;
+    throw this.err(
+      op,
+      `\`${sign} ${amount}\`${same} makes a number unsigned in TypeScript but changes nothing here, because an i32 is always signed. Where only the bits matter (^ & | << >>> + - * ==), leave it out. For a number that must not be negative, such as a random number or an index, clear the sign bit: (x & 0x7fffffff) % n. To compare as unsigned, or to get the same remainder as TypeScript, see "Unsigned numbers" in docs/language.en.md`,
+    );
   }
 
   collectState(vs) {
@@ -1790,7 +1809,7 @@ class Builder {
     // Array element target: `board[i] = e` (and compound forms).
     if (ts.isElementAccessExpression(left)) {
       const acc = this.indexAccess(left);
-      return this.elementStore(left, acc, this.expr(e.right), compound);
+      return this.elementStore(left, acc, this.rightSide(e), compound);
     }
 
     if (!ts.isIdentifier(left)) {
@@ -1804,7 +1823,7 @@ class Builder {
       if (this.isConstLocal(name, left)) {
         throw this.err(left, `cannot assign to const local '${name}'`);
       }
-      let expr = this.expr(e.right);
+      let expr = this.rightSide(e);
       if (compound) {
         expr = { kind: "binop", op: compound, left: { kind: "local-load", slot }, right: expr };
       }
@@ -1830,7 +1849,7 @@ class Builder {
         this.err(left, `assignment to undeclared variable '${name}'`)
       );
     }
-    let expr = this.expr(e.right);
+    let expr = this.rightSide(e);
     // Desugar `x op= e` to `x = x op e`.
     if (compound) {
       expr = { kind: "binop", op: compound, left: { kind: "load", g }, right: expr };
@@ -2101,6 +2120,15 @@ class Builder {
     return r;
   }
 
+  // The right side of a binary expression or an assignment.
+  rightSide(node) {
+    const ir = this.expr(node.right);
+    if (UNSIGNED_SHIFTS.has(node.operatorToken.kind)) {
+      this.checkUnsignedShift(node, foldIr(ir) ?? this.tryEvalConst(node.right));
+    }
+    return ir;
+  }
+
   // An operand of a built-in that may read it more than once: a constant
   // expression becomes the literal it folds to, so that it counts as a leaf.
   operand(node) {
@@ -2266,7 +2294,7 @@ class Builder {
         kind: "binop",
         op,
         left: this.expr(node.left),
-        right: this.expr(node.right),
+        right: this.rightSide(node),
       };
     }
 
@@ -2906,6 +2934,11 @@ const COMPOUND_ASSIGN = {
   [ts.SyntaxKind.GreaterThanGreaterThanEqualsToken]: "SHR",
   [ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken]: "USHR",
 };
+
+const UNSIGNED_SHIFTS = new Set([
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+]);
 
 // Fold a binary op over two i32 constants, mirroring the VM's runtime
 // semantics exactly (wrapping 32-bit, truncating division, masked shifts).

@@ -368,7 +368,7 @@ switch (state) {
   or a loop). Negative exponents are not allowed.
 - **Bitwise ops**: `& | ^ << >> >>>`. `>>` is arithmetic shift (sign-preserving), `>>>` is logical
   shift (zero fill). The shift amount is masked with `& 31` (same as JS). For bit packing, flags,
-  fixed-point `>>8`, and so on.
+  fixed-point `>>8`, and so on. `x >>> 0` is a build error ([below](#unsigned-numbers)).
 - Unary: `-x`, `+x` (identity), `!x` (logical not → 0/1), **`~x` (bitwise not)** (in 32-bit,
   `~x === -x - 1`; desugars to `SUB(NEG(x), 1)` with no VM instruction added).
 - Comparisons: `== === != !== < <= > >=` (→ 0/1).
@@ -439,6 +439,49 @@ switch (state) {
   **char literals `'A'`**, **enum members `E.M`**, parentheses, and const/state/local identifiers.
 - `++`/`--` are **not allowed in expressions** (statement only; `y = x++;` is an error).
 
+### Unsigned numbers
+
+TypeScript code writes `x >>> 0` to read a number as unsigned. An `i32` is always signed, so it would
+change nothing here: with `x = -5`, `(x >>> 0) % 7` is 6 in TypeScript and would be -5. That is why
+`x >>> 0` and `x >>>= 0` are build errors, and so is `>>>` by any other constant multiple of 32, which
+does the same. (The compiler does not see an amount that becomes 0 at run time: `x >>> n` then keeps the
+sign.) What to write instead depends on what the number is for:
+
+- **Only its bits matter**, as in most hash functions: leave `>>> 0` out. `^ & | ~ << >> >>>`,
+  `+ - *` and `==` give the same 32 bits either way. (`Math.imul(a, b)` is plain `a * b` here.)
+- **It must not be negative**, as with a random number or an index: clear the sign bit.
+  `(x & 0x7fffffff) % n` is always from 0 to `n - 1`. For a negative `x` it can differ from what
+  `(x >>> 0) % n` gives in TypeScript.
+- **It must be the number TypeScript gives**, for example because a server computes it as well:
+
+| In TypeScript | In `.ts2` | Note |
+| --- | --- | --- |
+| `(h ^ x) >>> 0` | `h ^ x` | the same 32 bits, which may read as a negative number |
+| `(x >>> 0) % n` | `((x >>> 1) % n * 2 + (x & 1)) % n` | `n` from 1 to 1,073,741,824 |
+| `(a >>> 0) < (b >>> 0)` | `(a ^ 0x80000000) < (b ^ 0x80000000)` | `<=`, `>` and `>=` work the same way |
+| `Math.floor((x >>> 0) / 4294967296 * n)` | `((x >>> 16) * n + ((x & 0xffff) * n >>> 16)) >>> 16` | `n` from 0 to 65,536 |
+
+### Random numbers
+
+The VM has no random numbers of its own. The logic draws them from a seed that the host sets, for
+example with `crypto.getRandomValues(new Int32Array(1))[0]`. This is the generator known as mulberry32,
+and `random(6) + 1` rolls a die:
+
+```ts
+let seed: i32;                   // the host sets it once, to any number
+
+function random(n: i32): i32 {   // 0 to n - 1, for n >= 1
+  seed += 0x6d2b79f5;
+  let t: i32 = (seed ^ (seed >>> 15)) * (seed | 1);
+  t ^= t + (t ^ (t >>> 7)) * (t | 61);
+  return ((t ^ (t >>> 14)) & 0x7fffffff) % n;
+}
+```
+
+The same seed gives the same numbers, which helps with tests and replays. It also means that anyone who
+reads `seed` can predict them, and it is state, which the app can read. If a prediction would be worth
+something, draw the numbers on a server.
+
 ## Optional output channel (drawing built-ins)
 
 `clear` / `rect` / `number` are **one example of an optional structured output channel**, not the
@@ -466,7 +509,8 @@ destructuring, spread, optional chaining `?.` (also on an index or a call), type
 (`f<i32>(x)`, `i32<number>`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
 
 **Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
-`**`** (constant expression only; `x ** 2` is not allowed), `??` (nullish), the comma expression as
+`**`** (constant expression only; `x ** 2` is not allowed), `x >>> 0` (see
+[Unsigned numbers](#unsigned-numbers)), `??` (nullish), the comma expression as
 a value (`x = (a, b)`; it is allowed in statement position and in `for` init/update), implicit
 fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
 re-declaration in the same block, an initializer on state (top-level `let`), a function other than

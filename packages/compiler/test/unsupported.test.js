@@ -37,6 +37,9 @@ const TOP = [
   ["type arguments on a table type", "const Q: i32<@number>[] = [1, 2];"],
   ["type arguments on a parameter type", "function f(a: i32<@any>): i32 { return a; }"],
   ["type arguments on a return type", "function f(a: i32): i32<@any> { return a; }"],
+  ["unsigned shift by 0 in a const", "const Q: i32 = 0x9e3779b9 @>>> 0;"],
+  ["unsigned shift by 0 in a table", "const Q: i32[] = [1, -1 @>>> 0];"],
+  ["unsigned shift by 0 in an enum", "enum Q { A = 1 @>>> 0 }"],
 ];
 const IN_TICK = [
   ["optional index", "x = arr@?.[1];"],
@@ -64,9 +67,21 @@ const IN_TICK = [
   ["satisfies number", "x = x satisfies @number;"],
   ["old-style assertion", "x = <@any>x;"],
   ["unknown name after break", "switch (x) { case 1: x = 2; break; @zzz = 4; }"],
+  ["unsigned shift by 0", "x = (x @>>> 0) % 7;"],
+  ["unsigned shift by 0, the second of two", "x = (x ^ (x >>> 14)) @>>> 0;"],
+  ["unsigned shift by 0 in code that is never reached", "x = x + 1; return; x = x @>>> 0;"],
+  ["unsigned shift by 32", "x = x @>>> 32;"],
+  ["unsigned shift by -64", "x = x @>>> -64;"],
+  ["unsigned shift by a const 0", "x = x @>>> E.A;"],
+  ["unsigned shift by an expression that is 0", "x = x @>>> (abs(E.A) as i32);"],
+  ["unsigned shift by a table element that is 0", "x = x @>>> Z[1];"],
+  ["unsigned shift by 0 in a case label", "switch (x) { case 5 @>>> 0: x = 1; }"],
+  ["compound unsigned shift by 0", "x @>>>= 0;"],
+  ["compound unsigned shift by 0 on a local", "let q: i32 = x; q @>>>= 0; x = q;"],
+  ["compound unsigned shift by 32 on an element", "arr[x] @>>>= 32;"],
 ];
 const PRELUDE = `let x: i32; let arr: i32[3]; let grid: i32[2][2]; enum E { A }
-const T: i32[] = [1, 2]; function g(a: i32): i32 { return a; }
+const T: i32[] = [1, 2]; const Z: i32[] = [7, 0]; function g(a: i32): i32 { return a; }
 `;
 
 test("unsupported: syntax that would be ignored is refused where it stands", () => {
