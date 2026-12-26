@@ -27,6 +27,9 @@ node examples/recipes/license-check/verify.mjs
 node examples/recipes/quiz-grading/verify.mjs
 node examples/recipes/rate-limit/verify.mjs
 node examples/recipes/fixed-point/verify.mjs
+node examples/recipes/secret-code/verify.mjs
+node examples/recipes/pricing-rules/verify.mjs
+node examples/recipes/ab-bucketing/verify.mjs
 ```
 
 Each prints a single `OK` line on success (enforced by `assert`).
@@ -51,6 +54,9 @@ node examples/recipes/quiz-grading/certify.mjs
 | [quiz-grading](quiz-grading/) | The answer key and the scoring algorithm (streak + speed bonus) | stateless |
 | [rate-limit](rate-limit/) | A token bucket's capacity, refill rate, and abuse thresholds | **stateful** |
 | [fixed-point](fixed-point/) | Fixed-point technique for fraction-needing math (compound interest, easing, ratios) | stateless |
+| [secret-code](secret-code/) | A passphrase itself (matched via hash reduction, no plaintext shipped) | stateless |
+| [pricing-rules](pricing-rules/) | Discount tiers, the coupon table, and the tax rate (integer-cents pricing) | stateless |
+| [ab-bucketing](ab-bucketing/) | The hash, the salt, and the rollout percentages (deterministic A/B assignment) | stateless |
 
 ---
 
@@ -146,6 +152,54 @@ if (len === 11) {
 > not encryption**: the hash function is visible on the client, so a low-entropy code
 > is brute-forceable. Do real key validation on the server. Full design in
 > [../../docs/design/hash-reduction.en.md](../../docs/design/hash-reduction.en.md).
+
+### 6. pricing-rules — discount + tax pricing engine (integer cents)
+
+The host passes a cart (subtotal in cents, item count, a coupon code) and the VM
+returns the **discount, tax, and final total**. The discount tiers, the coupon
+table, and the tax rate never reach the client as plaintext, so a shopper can't
+read off "spend $X for the next tier" or forge a coupon from the bundle.
+
+```ts2
+// Money is integer cents throughout; percentages are Q16 fixed-point, and the
+// cents*rate product uses mulfp so the 64-bit intermediate never overflows i32.
+function pctOf(cents: i32, rateQ: i32): i32 { return mulfp(cents, rateQ, FP); }
+```
+
+> **Never hold money in a float** (the subset is i32-only). Percentages are
+> fixed-point (the same Q format as [fixed-point](fixed-point/)) multiplied with
+> `mulfp`, so `cents * rate` stays **cents-exact** without overflowing i32. Coupon
+> and tier discounts stack and are clamped at a cap (e.g. 50% total). `verify.mjs`
+> cross-checks every case against a BigInt reference to prove cents-exactness.
+>
+> ⚠️ This is **defense in depth**, not a billing authority. Charge from a price
+> your server computes; use this to keep the displayed price honest and the rules
+> private.
+
+### 7. ab-bucketing — deterministic A/B (feature-flag) bucketing
+
+The host passes a stable user id and an experiment id; the VM returns a stable
+bucket 0..99 and the **variant**. The hash, the salt, and the rollout percentages
+stay inside the VM, so a user can't discover "I'm 3% from the paid cohort" or
+force a variant, and the same user always lands in the same bucket (no flicker,
+no server round-trip to decide).
+
+```ts2
+// The built-in hash() takes a string literal / named array, not a bare runtime
+// i32, so we mix the scalar id ourselves (the same MurmurHash-style step as
+// license-check). Pure i32, deterministic.
+const h: i32 = mix(userId, SALT ^ experiment);
+const bucket: i32 = (h & 0x7fffffff) % 100;   // clear the sign bit before the modulus
+```
+
+> `%` of a negative i32 can be negative, so normalize to 0..99 by clearing the
+> sign bit first. Salting by experiment id buckets the same user independently per
+> test. `verify.mjs` checks the VM's bucket against an i32 reference (negatives and
+> INT_MIN/MAX included), plus determinism, the exact boundaries, and a roughly-even
+> spread (landing near the configured 60%).
+>
+> ⚠️ This is **defense in depth**, not an entitlement authority. Gate anything
+> that actually matters (billing, access) on the server.
 
 ## Where these fit
 

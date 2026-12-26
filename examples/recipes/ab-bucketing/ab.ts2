@@ -1,0 +1,65 @@
+// Recipe: deterministic A/B (feature-flag) bucketing
+// ------------------------------------------------------------------
+// The host hands the VM a stable user id and an experiment id; the VM returns a
+// stable bucket 0..99 and which variant the user is in — WITHOUT exposing the
+// hash, the salt, or the rollout percentages to the client. A user can't read
+// the bundle to discover "I'm 3% away from the paid-feature cohort" or to force
+// themselves into a variant, and the same user always lands in the same bucket
+// (no flicker between reloads, no server round-trip to decide).
+//
+// This is defense-in-depth, not an entitlement authority: gate anything that
+// actually matters (billing, access) on the server. Use this to keep rollout
+// math private and client-side assignment stable and tamper-resistant.
+//
+// Note: the built-in hash() takes a string literal or a named array, not a bare
+// runtime i32, so we mix the id ourselves with a small avalanche (the same
+// MurmurHash-style step the license-check recipe uses). Pure i32, deterministic.
+
+// --- inputs (host writes these) -----------------------------------
+let userId: i32; // a stable per-user id (e.g. an account number)
+let experiment: i32; // which experiment to bucket into (salts the hash)
+
+// --- outputs (host reads these) -----------------------------------
+let bucket: i32; // stable 0..99 for this (user, experiment)
+let variant: i32; // 0 = control, 1 = variant A, 2 = variant B
+let inRollout: i32; // 1 if the user is in the enabled rollout, else 0
+
+// --- secret constants (folded into the bytecode, never plaintext) --
+const SALT: i32 = 0x9e3b7a15; // keeps buckets unpredictable without the salt
+const BUCKETS: i32 = 100;
+
+// Rollout: only the first ROLLOUT_PCT buckets are in the experiment at all; the
+// rest stay on control. Within the rollout, SPLIT_A buckets get variant A and
+// the remainder get variant B. All private — a client can't read the split.
+const ROLLOUT_PCT: i32 = 60; // 60% of users are in the experiment
+const SPLIT_A: i32 = 35; // of the 0..59 in-rollout buckets, 0..34 -> A, 35..59 -> B
+
+// A small avalanche mix (MurmurHash-style) over the salted, experiment-keyed id.
+// Returns a well-scrambled 32-bit value; the caller reduces it to a bucket.
+function mix(x: i32, salt: i32): i32 {
+  let h: i32 = salt;
+  h = (h ^ x) * 0x9e3779b1;
+  h = ((h << 13) | (h >>> 19)) ^ (x * 0x85ebca77);
+  h = (h * 0xc2b2ae35) ^ (h >>> 16);
+  h = h ^ (h >>> 13);
+  return h;
+}
+
+export function tick(): void {
+  // Salt by the experiment id so the same user buckets independently per test.
+  const h: i32 = mix(userId, SALT ^ experiment);
+
+  // Reduce to 0..99. `%` of a negative i32 can be negative, so force a positive
+  // value first (clear the sign bit), then take the modulus.
+  const positive: i32 = h & 0x7fffffff;
+  const b: i32 = positive % BUCKETS;
+
+  bucket = b;
+  inRollout = b < ROLLOUT_PCT ? 1 : 0;
+
+  if (inRollout === 1) {
+    variant = b < SPLIT_A ? 1 : 2; // A if in the first slice of the rollout, else B
+  } else {
+    variant = 0; // control (not in the experiment)
+  }
+}

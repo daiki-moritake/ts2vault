@@ -1,0 +1,132 @@
+// Recipe: pricing / discount + tax rule engine (integer cents)
+// ------------------------------------------------------------------
+// The host hands the VM a cart (subtotal in cents, item count, a coupon code),
+// and the VM returns the discount, tax, and final total — WITHOUT exposing the
+// discount tiers, the coupon table, or the tax rate to the client. In devtools
+// the page sees only the input slots it wrote and the totals it reads back; the
+// pricing rules live inside the VM, so a shopper can't read off "spend $X for
+// the next tier" or forge a coupon by reading the bundle.
+//
+// This is defense-in-depth, not a billing authority: a determined attacker can
+// still observe the VM at runtime. Charge from a price your SERVER computes;
+// use this to keep the client's displayed price honest and the rules private.
+//
+// Money is integer CENTS throughout (the subset is i32-only — never hold money
+// in a float). Percentages use fixed-point: a rate is Q(FP), and the cents*rate
+// product is taken with `mulfp` so its 64-bit intermediate never overflows i32.
+
+// --- format ---------------------------------------------------------
+// Q16: 16 fractional bits. A percentage p% is round(p/100 * 2^FP).
+const FP: i32 = 16;
+const ONE: i32 = 1 << FP; // 1.0
+
+// --- inputs (host writes these) -----------------------------------
+let subtotalCents: i32; // cart subtotal, in cents (e.g. 4999 == $49.99)
+let itemCount: i32; // number of items (drives the bulk tier)
+let coupon: i32; // a coupon code (0 = none); real code lives in the table below
+
+// --- outputs (host reads these) -----------------------------------
+let discountCents: i32; // total discount applied, in cents
+let taxedCents: i32; // tax charged on the discounted subtotal, in cents
+let totalCents: i32; // final amount due, in cents (discounted + tax)
+let appliedTier: i32; // which spend tier matched (0 = none, 1..3)
+
+// --- secret constants (folded into the bytecode, never plaintext) --
+// Spend tiers (in cents) and their percentage-off, as Q16 rates. The thresholds
+// and the rates are exactly what a shopper must NOT be able to read off.
+const TIER1_MIN: i32 = 5000; // $50  -> 5% off
+const TIER2_MIN: i32 = 10000; // $100 -> 10% off
+const TIER3_MIN: i32 = 20000; // $200 -> 15% off
+const TIER1_RATE: i32 = 3277; // round(0.05 * 65536)
+const TIER2_RATE: i32 = 6554; // round(0.10 * 65536)
+const TIER3_RATE: i32 = 9830; // round(0.15 * 65536)
+
+// A bulk discount stacks a flat extra cut once the cart is big enough.
+const BULK_MIN_ITEMS: i32 = 10;
+const BULK_EXTRA_CENTS: i32 = 500; // $5 off for a 10+ item order
+
+// The coupon table: code -> extra percentage off (Q16). Kept inside the VM so
+// the valid codes and their value can't be scraped from the client bundle.
+const COUPON_WELCOME: i32 = 1001; // "WELCOME": +8%
+const COUPON_VIP: i32 = 2002; // "VIP": +12%
+const COUPON_WELCOME_RATE: i32 = 5243; // round(0.08 * 65536)
+const COUPON_VIP_RATE: i32 = 7864; // round(0.12 * 65536)
+const COUPON_CAP_RATE: i32 = 32768; // never let stacked % exceed 50% (Q16)
+
+// Tax, applied to the discounted subtotal.
+const TAX_RATE: i32 = 5767; // round(0.088 * 65536) == 8.8% sales tax
+
+// A percentage of a cents amount: round(amount * rateQ16 / 2^FP). mulfp keeps the
+// 64-bit intermediate so a large cart * rate never overflows i32; we add half a
+// unit before the implicit shift so it rounds to the nearest cent.
+function pctOf(cents: i32, rateQ: i32): i32 {
+  return mulfp(cents, rateQ, FP);
+}
+
+// The spend-tier percentage for a subtotal (0 if below the first tier).
+function tierRate(cents: i32): i32 {
+  if (cents >= TIER3_MIN) {
+    return TIER3_RATE;
+  } else if (cents >= TIER2_MIN) {
+    return TIER2_RATE;
+  } else if (cents >= TIER1_MIN) {
+    return TIER1_RATE;
+  }
+  return 0;
+}
+
+function tierIndex(cents: i32): i32 {
+  if (cents >= TIER3_MIN) {
+    return 3;
+  } else if (cents >= TIER2_MIN) {
+    return 2;
+  } else if (cents >= TIER1_MIN) {
+    return 1;
+  }
+  return 0;
+}
+
+// The coupon's extra percentage (Q16), 0 for an unknown/absent code.
+function couponRate(code: i32): i32 {
+  if (code === COUPON_WELCOME) {
+    return COUPON_WELCOME_RATE;
+  } else if (code === COUPON_VIP) {
+    return COUPON_VIP_RATE;
+  }
+  return 0;
+}
+
+export function tick(): void {
+  // Guard: a non-positive cart has no discount, no tax, no total.
+  if (subtotalCents <= 0) {
+    discountCents = 0;
+    taxedCents = 0;
+    totalCents = 0;
+    appliedTier = 0;
+    return;
+  }
+
+  // 1) Percentage discount = spend tier + coupon, capped so it can't exceed 50%.
+  let rate: i32 = tierRate(subtotalCents) + couponRate(coupon);
+  if (rate > COUPON_CAP_RATE) {
+    rate = COUPON_CAP_RATE;
+  }
+  let pctCents: i32 = pctOf(subtotalCents, rate);
+
+  // 2) Flat bulk discount for big orders, stacked on top.
+  let bulk: i32 = itemCount >= BULK_MIN_ITEMS ? BULK_EXTRA_CENTS : 0;
+
+  // 3) Total discount, clamped to the subtotal (a discount never goes negative).
+  let disc: i32 = pctCents + bulk;
+  disc = clamp(disc, 0, subtotalCents);
+
+  const net: i32 = subtotalCents - disc;
+
+  // 4) Tax on the discounted subtotal, then the final amount due.
+  const tax: i32 = pctOf(net, TAX_RATE);
+
+  discountCents = disc;
+  taxedCents = tax;
+  totalCents = net + tax;
+  appliedTier = tierIndex(subtotalCents);
+}
