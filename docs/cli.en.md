@@ -81,6 +81,7 @@ These are the main options. For all of them, run `npx ts2vault compile --help`.
 | `--require-key-b` | fail if the key is still the public default |
 | `--seed <n>` | produce the same bytes every time. **For tests only** (see below) |
 | `--no-flatten` | turn control-flow flattening off: a smaller module with weaker protection |
+| `--weave-rate <r>`, `--fuse-rate <r>` | the shares of dummy ops and of fused arithmetic (numbers between 0 and 1; default 0.0625 and 0.5). Lower ones give a smaller, faster and less obfuscated module ([measurements](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs)) |
 | `--src-map` | include the table that turns a trap into a `.ts2` line. It also helps to tell real code from decoys, so **leave it out of a public build** ([why](security.en.md#7-limits-stated-honestly)) |
 | `--diagnostics` | include the other seeds, the protection report and the size before encryption. The seeds undo much of the obfuscation, so **do not publish such an artifact** |
 | `--pretty` | format the JSON for reading |

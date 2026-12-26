@@ -29,7 +29,8 @@ const WASM_PATH = resolve(
 
 // Representative programs: a hot counter loop, a branch-heavy update, and some
 // arithmetic the MBA passes rewrite. Each exposes `n` as a loop bound so we can
-// drive a known amount of work per tick.
+// drive a known amount of work per tick. FUSE and weaving go easy on loops, so the
+// last one, a recipe without any, is where they are applied in full.
 const PROGRAMS = {
   // A straight counting loop: the classic hot loop whose per-iteration cost the
   // obfuscation layers inflate.
@@ -75,6 +76,13 @@ const PROGRAMS = {
     `,
     inputs: { n: 50 },
   },
+  "pricing-rules": {
+    src: await readFile(
+      new URL("../../../examples/recipes/pricing-rules/pricing.ts2", import.meta.url),
+      "utf8",
+    ),
+    inputs: { subtotalCents: 15000, itemCount: 12, coupon: 1001 },
+  },
 };
 
 // Configs: the full build, then each layer turned off in isolation. Comparing a
@@ -83,10 +91,12 @@ const PROGRAMS = {
 // "full" and we isolate the flags the compiler exposes: flatten, weave, fuse.)
 // `fuse` is ON by default (M45-E), so it is pinned explicitly here — "full"
 // includes it and "no-fuse" turns only it off, keeping each layer's cost clean.
+// "neither" is without FUSE and weaving, the two layers that only add instructions.
 const CONFIGS = {
   full: { flatten: true, weave: true, fuse: true },
   "no-fuse": { flatten: true, weave: true, fuse: false },
   "no-weave": { flatten: true, weave: false, fuse: true },
+  neither: { flatten: true, weave: false, fuse: false },
   "no-flatten": { flatten: false, weave: true, fuse: true },
   straight: { flatten: false, weave: false, fuse: false },
 };

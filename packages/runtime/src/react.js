@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { loadVm } from "./index.js";
 import { createCanvasDriver } from "./canvas-driver.js";
-import { normalize, VaultController } from "./binding-shared.js";
+import { normalize, noStats, VaultController } from "./binding-shared.js";
 
 // Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
 // (which carries module/seed/globalIndex/wasm together), with per-call extras
@@ -32,8 +32,6 @@ import { normalize, VaultController } from "./binding-shared.js";
 // (StrictMode does so on every development mount), and a run whose wasm arrives
 // after its cleanup must not touch the state of the run that replaced it.
 
-const NO_STATS = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
-
 /**
  * @param {object} logic  the plugin's logic object (module/seed/globalIndex/
  *   wasm), OR a legacy options object with those plus initial.
@@ -52,7 +50,7 @@ const NO_STATS = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
  *   tick: () => string,
  *   set: (name: string, v: number) => void,
  *   recover: (initial?: Record<string,number>) => string,
- *   getStats: () => { ticks: number, traps: number, lastTrap: object|null, fps: number },
+ *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  *   `trap` is null while the VM is healthy and the trap name (e.g.
  *   "step-limit", "div-by-zero") once a tick trapped — the VM does not advance
@@ -71,6 +69,7 @@ export function useVault(logic, extra) {
     seed,
     globalIndex,
     srcMap,
+    file,
     initial,
     nonce = 0,
     onTrap,
@@ -106,7 +105,7 @@ export function useVault(logic, extra) {
         if (!alive) return;
         const ctl = new VaultController(
           vm,
-          { module, seed, globalIndex, nonce, srcMap, initial: initialRef.current },
+          { module, seed, globalIndex, nonce, srcMap, file, initial: initialRef.current },
           {
             onTrap: (info) => cbRef.current.onTrap?.(info),
             onError: (e) => fail(e),
@@ -128,7 +127,7 @@ export function useVault(logic, extra) {
     // decrypt+load), and `globalIndex` (the name->slot map). The plugin emits
     // all four from one virtual module, so in practice they co-vary with
     // `module`; listing them makes that correct even for a hand-built legacy
-    // options object that mutates one without the others. `wasm` and `srcMap`
+    // options object that mutates one without the others. `wasm`, `srcMap` and `file`
     // are intentionally omitted: they travel with `module`, and a caller that
     // writes `wasm: () => url` inline must not reload on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,10 +150,7 @@ export function useVault(logic, extra) {
     return r;
   }, []);
 
-  const getStats = useCallback(
-    () => (ctlRef.current ? ctlRef.current.getStats() : { ...NO_STATS }),
-    [],
-  );
+  const getStats = useCallback(() => (ctlRef.current ? ctlRef.current.getStats() : noStats()), []);
 
   return { ...view, tick, set, recover, getStats };
 }
@@ -211,7 +207,7 @@ const NO_VIEW = { ready: false, error: null, trap: null, backendName: null };
  *   `onTrap`/`onError` mirror useVault's. `onBackendFallback` (M23) fires when
  *   the "auto" renderer path falls back (e.g. WebGPU unavailable -> WebGL).
  * @returns {{ ready, error, trap, canvasRef, tick, set, recover, backendName, module,
- *             getStats: () => { ticks, traps, lastTrap, fps } }}
+ *             getStats: () => import("./binding-shared.js").VaultStats }}
  */
 export function useVaultCanvas(logic, extra) {
   const {
@@ -220,6 +216,7 @@ export function useVaultCanvas(logic, extra) {
     seed,
     globalIndex,
     srcMap,
+    file,
     width,
     height,
     initial,
@@ -245,7 +242,7 @@ export function useVaultCanvas(logic, extra) {
   useEffect(() => {
     setView(NO_VIEW);
     const driver = createCanvasDriver(
-      { wasm, module, seed, globalIndex, nonce, srcMap, backend, ...nowRef.current },
+      { wasm, module, seed, globalIndex, nonce, srcMap, file, backend, ...nowRef.current },
       {
         change: (v) => {
           modRef.current = driver.module;
@@ -265,7 +262,7 @@ export function useVaultCanvas(logic, extra) {
     // Rebuild the VM when any input that changes the decrypted module
     // (`module`/`seed`/`nonce`) or its slot map (`globalIndex`) changes, and
     // nothing else: size and `loop` are applied in place by the effects below,
-    // `initial` is recover()'s job, and `wasm`/`srcMap` travel with `module`.
+    // `initial` is recover()'s job, and `wasm`/`srcMap`/`file` travel with `module`.
     // `backend` is handled with the canvas, because it needs a new one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [module, seed, nonce, globalIndex]);
@@ -293,7 +290,7 @@ export function useVaultCanvas(logic, extra) {
     [],
   );
   const getStats = useCallback(
-    () => (driverRef.current ? driverRef.current.getStats() : { ...NO_STATS }),
+    () => (driverRef.current ? driverRef.current.getStats() : noStats()),
     [],
   );
 

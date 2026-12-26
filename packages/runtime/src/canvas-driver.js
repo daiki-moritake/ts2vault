@@ -13,7 +13,7 @@
 
 import { loadVm } from "./index.js";
 import { createBackend as createDefaultBackend } from "./backends/index.js";
-import { VaultController } from "./binding-shared.js";
+import { noStats, VaultController } from "./binding-shared.js";
 
 // Work on one canvas is done strictly in turn. Creating a WebGPU backend is
 // async, so a torn-down mount can still be holding the canvas when the next one
@@ -73,6 +73,16 @@ function factsOf(canvas) {
   return f;
 }
 
+// A browser takes a drawing context away when the GPU driver crashes or is updated, or
+// when a page has too many of them. The picture then comes back by itself: the driver
+// builds the renderer again, after these waits. They are also the limit, because a GPU
+// that fails every time must not be asked forever. Once a renderer has lasted LASTED_MS,
+// its next loss is a new one: a phone may cause one whenever somebody switches apps.
+const REBUILD_MS = [0, 250, 1000, 4000];
+const LASTED_MS = 5000;
+// How long the browser may take to give a WebGL context back before the app is told.
+const RESTORE_MS = 10_000;
+
 /**
  * @param {object} opts  normalized options: the logic object's fields plus
  *   initial / width / height / loop / backend.
@@ -80,7 +90,8 @@ function factsOf(canvas) {
  *           trap?: (info: object) => void, error?: (e: Error) => void,
  *           fallback?: (info: object) => void }} on
  *   `change` gets { ready, error, trap, backendName } after each change;
- *   `attached` fires when a backend is up, just before the first frame.
+ *   `attached` fires when a backend is up, just before the first frame. It does not
+ *   fire again when a lost backend has been replaced.
  * @param {typeof createDefaultBackend} [createBackend]
  */
 export function createCanvasDriver(opts, on = {}, createBackend = createDefaultBackend) {
@@ -93,6 +104,13 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
   let be = null;
   let size = null; // what `be` was last sized to
   let raf = 0;
+  let announced = false; // `attached` has fired for the current canvas
+  // After a loss: the renderer to build again ("auto" could pick another one, which
+  // this canvas would refuse), how often that was tried, and what it waits for.
+  let again = null;
+  let rebuilds = 0;
+  let upSince = 0; // when `be` was made
+  let timer = 0;
   const fps = { last: 0, ema: 0 };
   // A copy of the last painted draw commands, so that a resize (which clears a
   // canvas) or a new canvas can be repainted without advancing the logic.
@@ -204,7 +222,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
   // Create the backend for the current canvas and start painting.
   const begin = async () => {
     const el = canvas;
-    const prefer = backend;
+    const prefer = again ?? backend;
     const mine = (attachment = {});
     const stale = () => attachment !== mine;
     await loading;
@@ -225,6 +243,10 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
         }
         known.backend = made.name;
         be = made;
+        upSince = Date.now();
+        made.lost?.then((loss) => {
+          if (be === made) rebuild(loss);
+        });
         size = null;
         known.onMarkup = () => {
           size = null;
@@ -232,12 +254,19 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
         };
         fit();
         update({ ready: true, error: null, trap: ctl.trap, backendName: made.name });
-        on.attached?.(made.name);
+        if (!announced) {
+          announced = true;
+          on.attached?.(made.name);
+        }
         if (picture) schedule();
         else frame();
       });
     } catch (e) {
       if (stale()) return;
+      if (again || e.restored) {
+        rebuild(e);
+        return;
+      }
       release();
       const claimed = known.backend && prefer !== "auto" && known.backend !== prefer;
       fail(
@@ -254,8 +283,47 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
     }
   };
 
+  // Replace a renderer that was lost, or that could not be replaced just now. The
+  // logic keeps its state and waits, because nobody would see it move.
+  const rebuild = async (loss) => {
+    again = factsOf(canvas).backend ?? backend;
+    if (be && Date.now() - upSince >= LASTED_MS) rebuilds = 0;
+    release();
+    const mine = (attachment = {});
+    const stale = () => attachment !== mine;
+    const giveUp = (message) =>
+      fail(new Error(message, { cause: loss }), { ready: false, backendName: null });
+
+    if (loss.restored) {
+      // A page in the background may get it back only when it is shown again.
+      const remind = () => {
+        if (typeof document !== "undefined" && document.hidden) timer = setTimeout(remind, 1000);
+        else
+          giveUp(
+            `ts2vault: the browser has taken the "${again}" context away and not given it back ` +
+              "yet. The picture returns when it does.",
+          );
+      };
+      timer = setTimeout(remind, RESTORE_MS);
+      await loss.restored;
+      if (stale()) return;
+      clearTimeout(timer);
+    }
+
+    if (rebuilds === REBUILD_MS.length) {
+      giveUp(
+        `ts2vault: the "${again}" renderer was lost and could not be brought back for good, in ` +
+          `${rebuilds} attempts. recover() tries again; so does rendering a new <canvas>.`,
+      );
+      return;
+    }
+    await new Promise((resolve) => (timer = setTimeout(resolve, REBUILD_MS[rebuilds++])));
+    if (!stale()) begin();
+  };
+
   const release = () => {
     pause();
+    clearTimeout(timer);
     if (be) {
       factsOf(canvas).onMarkup = null;
       be.destroy();
@@ -284,6 +352,9 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
       backend = prefer;
       if (!el) return;
       canvas = el;
+      again = null;
+      announced = false;
+      rebuilds = 0;
       begin();
     },
     detach,
@@ -311,6 +382,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
       if (canvas && !be) {
         // The renderer never came up (or is still coming up): recovering means
         // trying that again, not just clearing the message.
+        rebuilds = 0;
         if (view.error) begin();
         return "ok";
       }
@@ -320,7 +392,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
       schedule();
       return "ok";
     },
-    getStats: () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 }),
+    getStats: () => (ctl ? ctl.getStats() : noStats()),
     get module() {
       return ctl ? ctl.module : null;
     },

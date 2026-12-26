@@ -128,7 +128,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   失敗時は再現シードを表示 → node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # ブラウザ e2e（CI の browser ジョブ相当。Playwright が必要）
-npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド
+npm run test:e2e:all      # React + Vue + Svelte デモ + プレイグラウンド + パッケージ
+npm run test:e2e:packages # パッケージだけ: 読み込み・Worker・ピクセル（packages/*/e2e）
 
 # クイックスタートと CLI の手順の実行（CI の install ジョブ相当。Playwright とネットワークが必要）
 npm run test:install                      # 日本語・英語の全手順。8 コアの Mac で約 2 分
@@ -161,7 +162,7 @@ npm run protection-report # 保護レポート（適用難読化の集計）
 | 0 | すべて一致し、わざと壊したプログラムもすべて正しい位置で拒否された |
 | 1 | 参照インタプリタと VM の結果が違う（`MISMATCH`）、または、壊したプログラムをコンパイラが受け入れたか、違う位置のエラーを出した（`NOT REFUSED`） |
 | 2 | 正しいプログラムをコンパイラが拒否した |
-| 3 | 検査の中身が薄い。モジュールに収まらないプログラムが多すぎる（シード数の 1% と 5 個の、大きい方を超えた）か、`FUZZ_MIN_OK` を下回った |
+| 3 | 検査の中身が薄い。モジュールに収まらないプログラムが多すぎる（シード数の 1% と 5 個の、大きい方を超えた）か、`FUZZ_MIN_OK` を下回ったか、数値でない値や 0 シードを指定した |
 
 ミスマッチが出ると、再現用の正確なシードが表示されます：
 `node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。CI で同じ run を

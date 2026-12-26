@@ -7,9 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { compile, CompileError } from "../src/index.js";
-import { Assembler, FLATTENED_DENSE_OPS } from "../src/assembler.js";
-import { flatten } from "../src/flatten.js";
-import { compileSource } from "../src/frontend-ts.js";
+import { Assembler } from "../src/assembler.js";
 import { load, runTick, CODEGENS } from "../fuzz/vm.js";
 
 const rejects = (src, line, reason, opts) =>
@@ -175,14 +173,32 @@ test("limits: whether a program fits does not depend on where a big statement is
   }
 });
 
-test("limits: a small program is obfuscated at the full rates wherever it is laid out", () => {
-  // The cap that evens out the sizes must not reach code of ordinary size.
-  const src = `let x: i32; let y: i32;
-    export function tick(): void { x = x * 3 + y; y = (x ^ y) - 7; if (x > 9) { x = x & 7; } }`;
-  const instrs = (s) => flatten(compileSource(src), s);
-  for (const s of SIZE_SEEDS) {
-    const module = (opts) => new Assembler(2, s, opts).assemble(instrs(s));
-    assert.deepEqual(module({ denseOps: FLATTENED_DENSE_OPS }), module({}));
+test("limits: weaving and fusion never make a program too large", () => {
+  // Outside loops they can take up to four times the bytes, so a program that would
+  // grow past half the limit gets less of them. Every program here fits easily without.
+  const y = "let b: i32[900]; let x: i32; let y: i32;";
+  const programs = {
+    "a table read": `const T: i32[] = ${table(900)}; ${y}
+      export function tick(): void { y = T[x]; }`,
+    "a hash": `${y} export function tick(): void { y = hash(b, 900); }`,
+    statements: `${y} export function tick(): void {
+      ${Array.from({ length: 160 }, (_, i) => `x = (x * ${i + 3} + y) ^ ${i * 77}; y = y - x;`).join("\n")} }`,
+    "a switch": `${y} export function tick(): void { switch (x) {
+      ${Array.from({ length: 140 }, (_, i) => `case ${i}: y = ${i * 31}; break;`).join("\n")} } }`,
+  };
+  const half = 0xffff / 2;
+  for (const [name, src] of Object.entries(programs)) {
+    for (const flatten of [true, false]) {
+      const size = (s, opts) => compile(src, { ...pinned(s), flatten, ...opts }).report.codeBytes;
+      for (const s of SIZE_SEEDS.slice(0, 12)) {
+        const plain = size(s, { fuseRate: 1 / 16, weaveRate: 1 / 128 });
+        const shipped = size(s);
+        assert.ok(
+          shipped < 1.15 * Math.max(half, plain),
+          `${name}, flatten ${flatten}, seed ${s}: ${plain} bytes became ${shipped}`,
+        );
+      }
+    }
   }
 });
 
@@ -267,25 +283,31 @@ test("limits: the language guide states what a const array costs", () => {
     const [read, rest] = [`T[${index}]`, index].map((v) => tableSteps(n, loop(40, `y += ${v};`)));
     return (read - rest) / 40;
   });
+  const outside = [16, 100, 256].map((n) => {
+    const [read, rest] = ["y = T[x];", "y = x;"].map((tick) => tableSteps(n, tick));
+    return read - rest;
+  });
   const perElement = ["for (const v of T) { y += v; }", loop(1000, "y += T[i];")].map(
     (tick) => tableSteps(1000, tick) / 1000,
   );
   for (const [doc, pattern] of [
     [
       "language.en.md",
-      /in a loop, (\d+) to (\d+) on average.* about (\d+) instructions per element on average and .* so about 1,000 elements/,
+      /in a loop, (\d+) to (\d+) on average, and outside loops about (\d+),.* about (\d+) instructions per element on average and .* so about 1,000 elements/,
     ],
     [
       "language.md",
-      /ループの中では平均 (\d+)〜(\d+) 命令.*1 要素あたり平均で約 (\d+) 命令、.*約 1,000 要素/,
+      /ループの中では平均 (\d+)〜(\d+) 命令、 ?ループの外では平均約 (\d+) 命令.*1 要素あたり平均で約 (\d+) 命令、.*約 1,000 要素/,
     ],
   ]) {
     const text = readFileSync(new URL(`../../../docs/${doc}`, import.meta.url), "utf8");
     const quoted = text.replace(/\s+/g, " ").match(pattern);
     assert.ok(quoted, `${doc} does not state the cost`);
-    const [least, most, element] = quoted.slice(1).map(Number);
+    const [least, most, once, element] = quoted.slice(1).map(Number);
     for (const steps of reads)
       assert.ok(steps > 0.9 * least && steps < 1.1 * most, `${doc}: a read takes ${steps}`);
+    for (const steps of outside)
+      assert.ok(Math.abs(steps / once - 1) < 0.2, `${doc}: a read outside loops takes ${steps}`);
     for (const steps of perElement)
       assert.ok(Math.abs(steps / element - 1) < 0.1, `${doc}: an element takes ${steps}`);
   }

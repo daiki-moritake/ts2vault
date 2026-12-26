@@ -78,6 +78,7 @@ export async function plain() {
   await loadVm(new URL("https://example.com/vm.wasm"));
   await loadVm(() => fetch("/ts2vault_vm.wasm"));
   await loadVm(fetch("/ts2vault_vm.wasm"));
+  await loadVm({} as Uint8Array); // whatever buffer it views, as readFile() returns it
   // @ts-expect-error the logic object is not the wasm
   await loadVm(logic);
   return ctl.set("a", 6).snapshot().sum;

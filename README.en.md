@@ -50,7 +50,7 @@ project's core value, and we know of no other JS obfuscation tool that does it.
 
 | | Question | How it answers |
 | --- | --- | --- |
-| **① De-obfuscation cost** | How much is there to strip? | Builds nine real programs with the default options and counts VM instructions: handler fusion (FUSE) and dummy ops make a module **1.2× on average** as long as without them. CI fails if that drops. It is an amount of code, not a measure of difficulty |
+| **① De-obfuscation cost** | How much is there to strip? | Builds nine real programs with the default options and counts VM instructions: handler fusion (FUSE) and dummy ops make a module **2.3× on average** as long as without them. CI fails if that drops. It is an amount of code, not a measure of difficulty |
 | **② Protection report** | What was applied? | Per-module tally of the obfuscation that fired (MBA substitutions, FUSE fusions, const splits, plaintext immediates = 0). A **byte-identical side channel** |
 | **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
 

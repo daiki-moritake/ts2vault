@@ -139,7 +139,8 @@ FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
 #   on a mismatch it prints a reproducing seed -> node packages/compiler/fuzz/run.mjs 1 <seed>
 
 # Browser e2e (the CI browser job; needs Playwright)
-npm run test:e2e:all      # React + Vue + Svelte demos + the playground
+npm run test:e2e:all      # React + Vue + Svelte demos + the playground + the packages
+npm run test:e2e:packages # the packages only: loading, workers, pixels (packages/*/e2e)
 
 # Following the quickstart and the CLI page (the CI install job; needs Playwright and a network)
 npm run test:install                      # all steps in both languages; about 2 min on an 8-core Mac
@@ -173,7 +174,7 @@ The exit status tells you what it found:
 | 0 | Everything agreed, and every program broken on purpose was refused at the right place |
 | 1 | The reference interpreter and the VM disagree (`MISMATCH`), or the compiler accepted a broken program or put the error in the wrong place (`NOT REFUSED`) |
 | 2 | The compiler refused a valid program |
-| 3 | The run did not test enough: too many programs do not fit in a module (more than 1% of the seeds or 5, whichever is larger), or `FUZZ_MIN_OK` was not reached |
+| 3 | The run did not test enough: too many programs do not fit in a module (more than 1% of the seeds or 5, whichever is larger), `FUZZ_MIN_OK` was not reached, or a setting is not a number or asks for 0 seeds |
 
 On a mismatch it prints the exact reproducing seed:
 `node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. Re-running a CI

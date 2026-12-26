@@ -62,6 +62,21 @@ const START = Number(process.argv[3] ?? process.env.FUZZ_START ?? 1);
 const TICKS = Number(process.env.FUZZ_TICKS ?? 150);
 const MIN_OK = process.env.FUZZ_MIN_OK != null ? Number(process.env.FUZZ_MIN_OK) : null;
 
+// A count that is not a number would check nothing and still report success.
+for (const [name, value, least] of [
+  ["count", COUNT, 1],
+  ["start seed", START, 0],
+  ["FUZZ_TICKS", TICKS, 1],
+]) {
+  if (Number.isSafeInteger(value) && value >= least) continue;
+  console.error(`fuzz: the ${name} must be a whole number of at least ${least}`);
+  process.exit(3);
+}
+if (MIN_OK != null && !(MIN_OK >= 0)) {
+  console.error("fuzz: FUZZ_MIN_OK must be a number of at least 0");
+  process.exit(3);
+}
+
 const wasmModule = await WebAssembly.compile(await readFile(WASM));
 
 // Broken copies checked per program.

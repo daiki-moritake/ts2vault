@@ -97,33 +97,32 @@ test("a ?vault import can be rendered from an SSR build", { skip }, async (t) =>
   assert.equal(out, "slots: score");
 });
 
-test("in the client, the emitted module can be loaded again and again", { skip }, async (t) => {
-  const dir = await project(t, ESM);
-  const server = await createServer({
-    root: dir,
-    configFile: join(dir, "vite.config.js"),
-    server: { port: 0, host: "127.0.0.1" },
-  });
-  t.after(() => server.close());
-  await server.listen();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  globalThis.location = new URL(`${origin}/`); // what a page would resolve the URL against
-  t.after(() => delete globalThis.location);
+test(
+  "in dev, the emitted module can be loaded again and again, from any page",
+  { skip },
+  async (t) => {
+    const dir = await project(t, ESM);
+    const server = await createServer({
+      root: dir,
+      configFile: join(dir, "vite.config.js"),
+      server: { middlewareMode: true },
+    });
+    t.after(() => server.close());
 
-  const served = await fetch(`${origin}/@ts2vault/vm.wasm`);
-  assert.equal(served.headers.get("content-type"), "application/wasm");
-  assert.deepEqual(Buffer.from(await served.arrayBuffer()), crateWasm());
-
-  const { logic } = await server.ssrLoadModule("/page.js");
-  const scores = [];
-  for (const ticks of [1, 2, 3]) {
-    const vm = await loadVm(logic.wasm);
-    const m = VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce);
-    for (let i = 0; i < ticks; i++) m.tick();
-    scores.push(m.get("score"));
-  }
-  assert.deepEqual(scores, [1, 2, 3], "each load is a fresh VM");
-});
+    // Nothing here says where the VM could be fetched: there is no `location`, and
+    // the server does not even listen.
+    const { logic } = await server.ssrLoadModule("/page.js");
+    assert.deepEqual(Buffer.from(logic.wasm()), crateWasm());
+    const scores = [];
+    for (const ticks of [1, 2, 3]) {
+      const vm = await loadVm(logic.wasm);
+      const m = VaultModule.create(vm, logic.module, logic.seed, logic.globalIndex, logic.nonce);
+      for (let i = 0; i < ticks; i++) m.tick();
+      scores.push(m.get("score"));
+    }
+    assert.deepEqual(scores, [1, 2, 3], "each load is a fresh VM");
+  },
+);
 
 test("vite build --watch rebuilds when the .ts2 file changes", { skip }, async (t) => {
   const dir = await project(t, ESM);
