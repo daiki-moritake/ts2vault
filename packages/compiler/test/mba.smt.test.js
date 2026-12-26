@@ -15,7 +15,7 @@
 
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
-import { init } from "z3-solver";
+import { createZ3 } from "../test-support/z3.js";
 import {
   POOL,
   provePool,
@@ -29,8 +29,7 @@ import {
 let Z3; // a Z3 Context's API object, shared across tests (init is the slow part)
 
 before(async () => {
-  const { Context } = await init();
-  Z3 = Context("ts2vault-mba");
+  Z3 = await createZ3("ts2vault-mba");
 });
 
 test("M44-H: every MBA pool rewrite is PROVEN equivalent over all 2^32 inputs", async () => {

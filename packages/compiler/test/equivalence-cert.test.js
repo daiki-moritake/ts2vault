@@ -19,16 +19,17 @@
 // Needs the wasm artifact (npm run build:vm) for the differential half, like the
 // runtime e2e/bindings suites. Z3 (z3-solver devDependency) is created once.
 
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
-import { init } from "z3-solver";
 import { VaultModule } from "../../runtime/src/index.js";
 import { Assembler } from "../src/assembler.js";
 import { decodeModule } from "../test-support/decode.js";
-import { liftSymbolic } from "../test-support/symbolic.js";
+import { liftSymbolic, NotModelableError } from "../test-support/symbolic.js";
+import { createZ3 } from "../test-support/z3.js";
 import {
   certify,
   runSmtHalf,
@@ -41,6 +42,7 @@ import {
   DIFF_SEEDS,
   SENSITIVITY_SEED,
   MIN_OK_TICKS,
+  CLAIM,
 } from "../bench/equivalence-cert/certify.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -75,8 +77,7 @@ let Z3;
 let wasmModule;
 let makeVm;
 before(async () => {
-  const { Context } = await init();
-  Z3 = Context("ts2vault-equivalence-cert-test");
+  Z3 = await createZ3("ts2vault-equivalence-cert-test");
   wasmModule = await WebAssembly.compile(await readFile(WASM));
   // A FRESH VM instance per call (differential() rebuilds after each trap).
   makeVm = (res) => {
@@ -89,6 +90,9 @@ before(async () => {
     );
   };
 });
+
+// The real Z3 context with simplify() replaced. The lift calls it to fold the FUSE key.
+const withSimplify = (simplify) => ({ ...Z3, simplify });
 
 test("M55: a correct program certifies — both halves pass", async () => {
   const cert = await certify(SRC, makeVm, Z3);
@@ -110,7 +114,9 @@ test("M55: a correct program certifies — both halves pass", async () => {
 
   // SMT half: every attempted kernel proven, none failed.
   assert.equal(cert.smt.ok, true);
-  assert.ok(cert.smt.proven > 0, "proved at least one kernel");
+  assert.equal(cert.smt.proven, cert.smt.attempted, "every attempted kernel was proven");
+  assert.equal(cert.smt.skipped, 0);
+  assert.equal(cert.claim, CLAIM);
   assert.equal(cert.smt.failures.length, 0);
 
   // The differential half discloses its own sensitivity: a planted miscompile was
@@ -184,8 +190,65 @@ test("M55: every modelable kernel op is proven for every SMT seed", async () => 
   assert.equal(smt.ok, true, `SMT failures: ${JSON.stringify(smt.failures)}`);
   // No op should be silently skipped at the current default (input-independent FUSE
   // keys, no DIV/MOD in the kernel set) — a skip would mean the domain shrank.
-  assert.equal(smt.skipped, 0, "no kernel fell outside the modelable domain unexpectedly");
+  assert.deepEqual(smt.skipped, [], "no kernel fell outside the modelable domain unexpectedly");
   assert.equal(smt.proven, SMT_KERNEL_OPS.length * 3, "proved every op x every SMT seed");
+});
+
+test("M55: a certificate whose SMT kernels were mostly skipped does not pass", async () => {
+  // Every kernel that reaches a FUSE key falls outside the domain here, so two thirds of
+  // the kernels are never proven. The rest being proven must not carry the certificate.
+  const cert = await certify(
+    SRC,
+    makeVm,
+    withSimplify(() => {
+      throw new NotModelableError("input-dependent key");
+    }),
+  );
+  assert.equal(cert.differential.ok, true, "only the SMT half is impaired in this test");
+  assert.equal(cert.ok, false, "a mostly skipped SMT half must fail the certificate");
+  assert.equal(cert.smt.ok, false);
+  assert.ok(cert.smt.skipped > 0 && cert.smt.proven > 0, "a mix of skipped and proven kernels");
+  assert.equal(cert.smt.proven + cert.smt.skipped, cert.smt.attempted);
+  assert.ok(cert.smt.proven < cert.smt.minProven, "it failed on the coverage floor");
+
+  // What was skipped, and why, is reported; the claim of a proof is not.
+  assert.equal(cert.smt.skippedKernels.length, cert.smt.skipped);
+  assert.match(cert.smt.skippedKernels[0].reason, /input-dependent key/);
+  assert.notEqual(cert.claim, CLAIM);
+  assert.match(cert.claim, /NOT CERTIFIED/);
+});
+
+test("M55: an internal Z3 error is a failure, not a skip", async () => {
+  // The message is one a corrupted Z3 heap really produced. It says nothing about whether
+  // the op is modelable, so it must not be filed under "outside the domain".
+  const smt = await runSmtHalf(
+    withSimplify(() => {
+      throw new Error("memory access out of bounds");
+    }),
+  );
+  assert.equal(smt.ok, false);
+  assert.deepEqual(smt.skipped, []);
+  assert.ok(smt.failures.length > 0);
+  assert.equal(smt.failures[0].status, "error");
+  assert.match(smt.failures[0].reason, /memory access out of bounds/);
+
+  // The same for an error from the solver call itself.
+  class BrokenSolver extends Z3.Solver {
+    async check() {
+      throw new Error("Aborted()");
+    }
+  }
+  const broken = await proveKernel("ADD", 1, { ...Z3, Solver: BrokenSolver });
+  assert.equal(broken.status, "error");
+});
+
+test("M55: an op outside the domain is a skip, and nothing proven is never a pass", async () => {
+  const div = await runSmtHalf(Z3, { ops: ["DIV"] });
+  assert.equal(div.skipped.length, div.attempted, "DIV has no pure bitvector model here");
+  assert.deepEqual(div.failures, []);
+  assert.equal(div.ok, false, "all skipped means nothing was shown");
+
+  assert.equal((await runSmtHalf(Z3, { ops: [] })).ok, false, "an empty kernel list is vacuous");
 });
 
 test("M55: the differential coverage floor rejects a vacuous run", async () => {
@@ -239,4 +302,18 @@ test("M55: the certificate is deterministic (stable gate)", async () => {
   assert.equal(a.differential.totalTraps, b.differential.totalTraps);
   assert.equal(a.smt.proven, b.smt.proven);
   assert.deepEqual(a.differential.trapsExercised, b.differential.trapsExercised);
+});
+
+test("M55: the certificate printed in the README is what the CLI prints", async () => {
+  // Both READMEs show this output and call it the real, full one. Only the line wrapping
+  // of the limits paragraph may differ.
+  const flat = (text) => text.trim().replace(/\s+/g, " ");
+  const cli = resolve(here, "../bench/equivalence-cert/run.mjs");
+  const printed = flat(execFileSync(process.execPath, [cli], { encoding: "utf8" }));
+  for (const file of ["README.md", "README.en.md"]) {
+    const readme = await readFile(resolve(here, "../../..", file), "utf8");
+    const shown = readme.match(/^\$ npm run certify\n([^]*?)^```$/m)?.[1];
+    assert.ok(shown, `${file}: no "$ npm run certify" output found`);
+    assert.equal(flat(shown), printed, `${file} is out of date: run npm run certify and paste it`);
+  }
 });

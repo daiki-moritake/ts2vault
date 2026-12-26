@@ -20,9 +20,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { init } from "z3-solver";
 import { VaultModule } from "../../../packages/runtime/src/index.js";
 import { certify } from "../../../packages/compiler/bench/equivalence-cert/certify.mjs";
+import { createZ3 } from "../../../packages/compiler/test-support/z3.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WASM = resolve(
@@ -46,8 +46,7 @@ const makeVm = (res) => {
   );
 };
 
-const { Context } = await init();
-const Z3 = Context("ts2vault-recipe-quiz-cert");
+const Z3 = await createZ3("ts2vault-recipe-quiz-cert");
 
 const cert = await certify(source, makeVm, Z3);
 
@@ -63,8 +62,8 @@ console.log(
     `(a planted miscompile was caught by the same harness — the agreement is real)`,
 );
 console.log(
-  `  SMT: ${cert.smt.proven} arithmetic kernels proven over all inputs ` +
-    `(skipped ${cert.smt.skipped})`,
+  `  SMT: ${cert.smt.proven}/${cert.smt.attempted} arithmetic kernels proven over all inputs ` +
+    `(floor ${cert.smt.minProven}, skipped ${cert.smt.skipped})`,
 );
 console.log(`  --- honest limit ---\n  ${cert.limits}`);
 

@@ -279,21 +279,73 @@ test("M35: a .ts2 compile error surfaces as a structured Vite error (id/loc/fram
   });
 });
 
+// Fragments of SRC's logic. State-slot NAMES are host-side by design and may appear.
+const LOGIC_FRAGMENTS = ["function tick", "max(", "hp - atk", "if (", "i32"];
+// The ones long enough that random payload bytes cannot contain them by accident.
+const LONG_FRAGMENTS = ["function tick", "hp - atk", "let hp: i32", "max(hp - atk, 0)"];
+
+// Assert that neither the emitted JS nor the bytes it carries contain SRC's logic.
+//
+// The encrypted payload is checked separately, as bytes. Its base64 text is about 1,100
+// random characters, so a three-letter needle such as "i32" turns up in it by chance: in
+// 159 of 40,000 compiles, always inside the payload, which is the rate to expect from
+// length / 64^3. Searching the whole text for "i32" therefore failed about one run in 250.
+function assertNoPlaintext(out) {
+  const payloads = [...out.matchAll(/const _b64 = "([A-Za-z0-9+/=]*)";/g)];
+  assert.equal(payloads.length, 1, "expected exactly one base64 payload");
+  const [declaration, b64] = payloads[0];
+
+  const outside = out.replace(declaration, "");
+  for (const needle of LOGIC_FRAGMENTS) {
+    assert.equal(
+      outside.includes(needle),
+      false,
+      `emitted module must not contain source fragment: ${needle}`,
+    );
+  }
+
+  const bytes = Buffer.from(b64, "base64");
+  assert.ok(bytes.length > 0, "the payload must not be empty");
+  for (const needle of LONG_FRAGMENTS) {
+    assert.equal(
+      bytes.includes(needle),
+      false,
+      `decoded payload must not contain source fragment: ${needle}`,
+    );
+  }
+}
+
 test("no plaintext logic leaks into the emitted module", async () => {
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
     const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), src);
+    assertNoPlaintext(out);
+  });
+});
 
-    // The source's structure/keywords must be gone (only state-slot NAMES,
-    // which are host-side by design, may appear).
-    for (const needle of ["function tick", "max(", "hp - atk", "if (", "i32"]) {
-      assert.equal(
-        out.includes(needle),
-        false,
-        `emitted module must not contain source fragment: ${needle}`,
-      );
+test("the plaintext check catches real leaks and ignores chance matches in base64", async () => {
+  await withTmp(async (dir) => {
+    const src = join(dir, "game.ts2");
+    await writeFile(src, SRC);
+    const out = await compileVia(ts2vault({ wasmPath: WASM, allowDefaultKeyB: true }), src);
+    const [, b64] = out.match(/const _b64 = "([^"]*)";/);
+    const withPayload = (text) => out.replace(b64, () => text);
+
+    // A chance "i32" in the base64 text, the case that made this check fail at random.
+    assertNoPlaintext(withPayload(`${b64.slice(0, 40)}i32A${b64.slice(44)}`));
+
+    // Leaks it must catch: any fragment in the JS around the payload ...
+    for (const needle of LOGIC_FRAGMENTS) {
+      assert.throws(() => assertNoPlaintext(`${out}\n// ${needle}`), /must not contain/, needle);
     }
+    // ... unencrypted source inside the payload, and a second payload.
+    const plain = Buffer.concat([Buffer.from(b64, "base64"), Buffer.from(SRC)]);
+    assert.throws(
+      () => assertNoPlaintext(withPayload(plain.toString("base64"))),
+      /decoded payload must not contain/,
+    );
+    assert.throws(() => assertNoPlaintext(`${out}\nconst _b64 = "AAAA";`), /exactly one/);
   });
 });
 

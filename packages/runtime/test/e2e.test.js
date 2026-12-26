@@ -2980,6 +2980,104 @@ test("recipe fixed-point: Q8 compound interest, lerp, and a >i32 multiply (mulfp
   }
 });
 
+test("recipe pricing-rules: tiers, coupons, bulk discount, cap and tax are cents-exact", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "pricing-rules/pricing.ts2"), "utf8");
+  const pricer = async (source) => {
+    const { module, seed, globalIndex, nonce } = compile(source, { seed: 9 });
+    const m = VaultModule.create(await freshVm(), module, seed, globalIndex, nonce);
+    return (subtotalCents, itemCount, coupon) => {
+      m.set("subtotalCents", subtotalCents).set("itemCount", itemCount).set("coupon", coupon);
+      assert.equal(m.tick(), "ok");
+      return ["discountCents", "taxedCents", "totalCents", "appliedTier"].map((k) => m.get(k));
+    };
+  };
+
+  // Computed outside the VM from the documented rules (5/10/15% tiers, 8%/12% coupons, $5 off
+  // 10+ items, 8.8% tax). Rates are Q16 and products round down, so a 15% discount on
+  // $200.00 is $29.99. [subtotal, items, coupon] -> [discount, tax, total, tier].
+  const price = await pricer(src);
+  const cases = [
+    [[2500, 1, 0], [0, 219, 2719, 0], "below every tier"],
+    [[4999, 1, 0], [0, 439, 5438, 0], "one cent under tier 1"],
+    [[5000, 1, 0], [250, 417, 5167, 1], "exactly tier 1"],
+    [[9999, 3, 0], [499, 835, 10335, 1], "one cent under tier 2"],
+    [[10000, 2, 0], [1000, 791, 9791, 2], "exactly tier 2"],
+    [[20000, 1, 0], [2999, 1496, 18497, 3], "exactly tier 3"],
+    [[15000, 1, 1001], [2700, 1082, 13382, 2], "tier 2 stacked with the 8% coupon"],
+    [[15000, 1, 9999], [1500, 1187, 14687, 2], "an unknown coupon adds nothing"],
+    [[12345, 9, 0], [1234, 977, 12088, 2], "9 items: no bulk discount"],
+    [[12345, 10, 0], [1734, 933, 11544, 2], "10 items: $5 off"],
+    [[30000, 12, 2002], [8599, 1883, 23284, 3], "tier 3, the 12% coupon and bulk together"],
+    [[400, 10, 0], [400, 0, 0, 0], "a discount never exceeds the subtotal"],
+    [[0, 5, 1001], [0, 0, 0, 0], "an empty cart"],
+    [[-100, 1, 0], [0, 0, 0, 0], "a negative subtotal"],
+  ];
+  for (const [cart, want, label] of cases) assert.deepEqual(price(...cart), want, label);
+
+  // The documented 50% cap cannot be reached with the shipped rates (15% + 12%), so raise
+  // one coupon to 60% to exercise it: 15% + 60% must come out as 50%.
+  const raised = src.replace("COUPON_VIP_RATE: i32 = 7864", "COUPON_VIP_RATE: i32 = 39322");
+  assert.notEqual(raised, src, "the coupon constant was found and replaced");
+  const capped = await pricer(raised);
+  assert.equal(capped(20000, 1, 2002)[0], 10000, "stacked percentages stop at 50%");
+});
+
+test("recipe ab-bucketing: stable buckets, exact rollout and split boundaries", async () => {
+  const src = await readFile(resolve(RECIPE_DIR, "ab-bucketing/ab.ts2"), "utf8");
+  const assigner = async (seed) => {
+    const built = compile(src, { seed });
+    const vm = await freshVm();
+    const m = VaultModule.create(vm, built.module, built.seed, built.globalIndex, built.nonce);
+    return (userId, experiment) => {
+      m.set("userId", userId).set("experiment", experiment);
+      assert.equal(m.tick(), "ok");
+      return { bucket: m.get("bucket"), variant: m.get("variant"), inRollout: m.get("inRollout") };
+    };
+  };
+  const assign = await assigner(11);
+  const otherBuild = await assigner(12);
+
+  // Pinned values, computed with a separate i32 reimplementation of mix(). They are pinned
+  // because the recipe promises that a user keeps their bucket: a compiler or VM change that
+  // moved them would reshuffle a live experiment, even if the spread still looked right.
+  const pinned = [
+    [1, 1, 38],
+    [1, 2, 8],
+    [42, 1, 58],
+    [42, 2, 99],
+    [123456, 7, 69],
+    [0, 0, 60],
+    [-1, 1, 69],
+    [2147483647, 1, 24],
+    [-2147483648, 1, 16],
+  ];
+  for (const [user, experiment, bucket] of pinned) {
+    assert.equal(assign(user, experiment).bucket, bucket, `user ${user}, experiment ${experiment}`);
+    assert.equal(otherBuild(user, experiment).bucket, bucket, "independent of the build seed");
+  }
+
+  // 60% rollout, split 35 / 25: 0..34 -> A, 35..59 -> B, 60..99 -> control. 442 users are
+  // enough to hit all 100 buckets of this experiment, so both boundaries are covered.
+  const seen = new Set();
+  for (let user = 0; user < 442; user++) {
+    const { bucket, variant, inRollout } = assign(user, 3);
+    seen.add(bucket);
+    assert.equal(inRollout, bucket < 60 ? 1 : 0, `rollout flag of bucket ${bucket}`);
+    assert.equal(variant, bucket < 35 ? 1 : bucket < 60 ? 2 : 0, `variant of bucket ${bucket}`);
+  }
+  assert.equal(seen.size, 100, "every bucket 0..99 occurs");
+
+  // Over many users the share lands near the configured 60%, and a second experiment
+  // buckets the same users independently.
+  let inRollout = 0;
+  for (let user = 0; user < 5000; user++) inRollout += assign(user, 9).inRollout;
+  assert.ok(Math.abs(inRollout / 5000 - 0.6) < 0.04, `rollout share ${inRollout / 5000}`);
+  let moved = 0;
+  for (let user = 0; user < 500; user++)
+    if (assign(user, 1).bucket !== assign(user, 2).bucket) moved++;
+  assert.ok(moved > 400, `only ${moved} of 500 users changed bucket between experiments`);
+});
+
 test("M46: tofp/fromfp/lerp/avg lower to IR and compute exactly on the real VM", async () => {
   // The four fixed-point / integer helpers (M46) are compile-time macros over
   // existing ops (tofp=SHL, fromfp=(x+half)>>shift, lerp=a+mulfp(b-a,t,shift),
