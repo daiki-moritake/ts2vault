@@ -147,6 +147,6 @@ test("fuzz: run.mjs refuses numbers that would make it check nothing", () => {
       encoding: "utf8",
     });
     assert.match(stderr, message);
-    assert.equal(status, 2, args.join(" "));
+    assert.equal(status, 3, args.join(" "));
   }
 });
