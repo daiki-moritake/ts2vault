@@ -214,6 +214,10 @@ At most 10,922 `rect`s fit in one tick within `DRAW_CAP` (65,536 words).
 | Call depth (`CALL_CAP`) | 256 frames | `call-overflow` |
 | Operand stack (`STACK_CAP`) | 1,024 elements | `stack-overflow` |
 
+The number of instructions that the same source needs differs from build to build, by a factor of four
+and more in measurements ([language.en.md](language.en.md#per-tick-caps)). The VM exports the count of
+the last tick as `k()`.
+
 ## Linear-memory layout (JS boundary)
 
 ```

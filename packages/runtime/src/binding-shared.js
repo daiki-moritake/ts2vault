@@ -18,6 +18,37 @@ export function normalize(logicOrOpts, extra) {
   return { ...o, ...(extra || {}) };
 }
 
+// Instructions one tick may execute: STEP_LIMIT in crates/ts2vault-vm/src/vm.rs. A
+// test compares it with what the VM does.
+const STEP_LIMIT = 1_000_000;
+
+/** The counters of a controller that has not run yet. */
+export const noStats = () => ({
+  ticks: 0,
+  traps: 0,
+  lastTrap: null,
+  fps: 0,
+  lastSteps: 0,
+  peakSteps: 0,
+  stepLimit: STEP_LIMIT,
+});
+
+// How many steps the same source takes differs between builds, by a factor of four
+// and more. A program that is well within the limit here can be over it after the next
+// build, so in dev a module that comes close is reported, once.
+const warned = new WeakSet();
+function warnOfSteps(steps, module, file) {
+  if (warned.has(module)) return;
+  warned.add(module);
+  const n = (x) => x.toLocaleString("en-US");
+  console.warn(
+    `[ts2vault] ${file}: a tick took ${n(steps)} steps, and the VM stops a tick after ` +
+      `${n(STEP_LIMIT)}. Another build of the same source can take several times as many, so ` +
+      "it may stop with a step-limit trap in production. Do less in one tick, or spread the " +
+      "work over several. getStats().peakSteps shows the highest count so far.",
+  );
+}
+
 // Read the VM's state as a name->value object when a globalIndex is present,
 // else as the raw slot array.
 export function readState(m, globalIndex) {
@@ -86,7 +117,7 @@ export class VaultController {
   #onTrap;
   #onError;
   #onTick;
-  stats = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
+  stats = noStats();
   trap = null;
 
   constructor(vm, logic = {}, cbs = {}) {
@@ -163,8 +194,13 @@ export class VaultController {
       this.#onError?.(e);
       return "error";
     }
+    const steps = m.lastTickSteps;
+    this.stats.lastSteps = steps;
+    this.stats.peakSteps = Math.max(this.stats.peakSteps, steps);
     if (r === "ok") {
       this.stats.ticks++;
+      // Only a module from the dev server names its file.
+      if (this.#file && steps > STEP_LIMIT / 4) warnOfSteps(steps, this.#module, this.#file);
     } else {
       this.stats.traps++;
       this.stats.lastTrap = enrichTrap(classifyTrap(r), m, this.#file);

@@ -67,12 +67,23 @@ export type UnnamedVaultLogic = Omit<VaultLogic, "globals" | "globalIndex"> & {
 /** The current state: values by declared name, or by slot without a name map. */
 export type VaultState = Record<string, number> | number[];
 
-/** Cumulative observability counters. */
+/** Observability counters, cumulative across `recover()` unless noted. */
 export interface VaultStats {
   ticks: number;
   traps: number;
+  /** The trap the VM is stopped at. `recover()` clears it. */
   lastTrap: TrapEvent | null;
+  /** Frames per second of a canvas loop; 0 without one. */
   fps: number;
+  /** VM instructions the last tick executed. */
+  lastSteps: number;
+  /**
+   * The most any tick has executed. Another build of the same source can take several
+   * times as many, so stay well below {@link stepLimit}.
+   */
+  peakSteps: number;
+  /** A tick that executes more than this traps with `step-limit`. */
+  stepLimit: number;
 }
 
 /** Per-call extras shared by the scalar bindings. */

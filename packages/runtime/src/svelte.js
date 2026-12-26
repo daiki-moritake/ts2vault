@@ -23,7 +23,7 @@
 
 import { loadVm } from "./index.js";
 import { createCanvasDriver } from "./canvas-driver.js";
-import { normalize, VaultController } from "./binding-shared.js";
+import { normalize, noStats, VaultController } from "./binding-shared.js";
 
 // A minimal writable "store value": a readable store contract plus a setter.
 function makeStore(initial) {
@@ -134,7 +134,7 @@ export function createVault(logic, extra) {
       push();
       return r;
     },
-    getStats: () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 }),
+    getStats: () => (ctl ? ctl.getStats() : noStats()),
   };
 }
 

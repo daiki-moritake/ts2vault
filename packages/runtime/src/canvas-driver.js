@@ -13,7 +13,7 @@
 
 import { loadVm } from "./index.js";
 import { createBackend as createDefaultBackend } from "./backends/index.js";
-import { VaultController } from "./binding-shared.js";
+import { noStats, VaultController } from "./binding-shared.js";
 
 // Work on one canvas is done strictly in turn. Creating a WebGPU backend is
 // async, so a torn-down mount can still be holding the canvas when the next one
@@ -393,7 +393,7 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
       schedule();
       return "ok";
     },
-    getStats: () => (ctl ? ctl.getStats() : { ticks: 0, traps: 0, lastTrap: null, fps: 0 }),
+    getStats: () => (ctl ? ctl.getStats() : noStats()),
     get module() {
       return ctl ? ctl.module : null;
     },

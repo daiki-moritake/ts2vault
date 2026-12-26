@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { loadVm } from "./index.js";
 import { createCanvasDriver } from "./canvas-driver.js";
-import { normalize, VaultController } from "./binding-shared.js";
+import { normalize, noStats, VaultController } from "./binding-shared.js";
 
 // Both hooks accept the single `logic` object the @ts2vault/vite plugin emits
 // (which carries module/seed/globalIndex/wasm together), with per-call extras
@@ -31,8 +31,6 @@ import { normalize, VaultController } from "./binding-shared.js";
 // by that run's cleanup. React may run an effect, clean it up and run it again
 // (StrictMode does so on every development mount), and a run whose wasm arrives
 // after its cleanup must not touch the state of the run that replaced it.
-
-const NO_STATS = { ticks: 0, traps: 0, lastTrap: null, fps: 0 };
 
 /**
  * @param {object} logic  the plugin's logic object (module/seed/globalIndex/
@@ -152,10 +150,7 @@ export function useVault(logic, extra) {
     return r;
   }, []);
 
-  const getStats = useCallback(
-    () => (ctlRef.current ? ctlRef.current.getStats() : { ...NO_STATS }),
-    [],
-  );
+  const getStats = useCallback(() => (ctlRef.current ? ctlRef.current.getStats() : noStats()), []);
 
   return { ...view, tick, set, recover, getStats };
 }
@@ -295,7 +290,7 @@ export function useVaultCanvas(logic, extra) {
     [],
   );
   const getStats = useCallback(
-    () => (driverRef.current ? driverRef.current.getStats() : { ...NO_STATS }),
+    () => (driverRef.current ? driverRef.current.getStats() : noStats()),
     [],
   );
 

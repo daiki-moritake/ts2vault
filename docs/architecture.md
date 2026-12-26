@@ -89,9 +89,9 @@ VM を変えずランタイム（`packages/runtime/`）だけで本番向けに�
   作り直しても同じ失敗になる（コンパイラ/鍵/seed が不整合、またはバイトコードが壊れている）。
 
 観測性は React フックの `onTrap(info)`/`onError(err)` コールバックと、**再レンダーを起こさない**
-pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps }`）で提供する。fps は rAF 間隔の指数移動
-平均を ref に持ち、`getStats()` は呼ばれたときだけ ref を読むので、canvas フックの「毎フレーム
-再描画しない」設計を崩さない。rAF ループと `tick()` を try/catch で包み、VM trap ではない JS 例外
+pull 型 `getStats()`（`{ ticks, traps, lastTrap, fps, lastSteps, peakSteps, stepLimit }`）で提供する。
+fps は rAF 間隔の指数移動平均を ref に持ち、`getStats()` は呼ばれたときだけ ref を読むので、
+canvas フックの「毎フレーム再描画しない」設計を崩さない。rAF ループと `tick()` を try/catch で包み、VM trap ではない JS 例外
 （メモリ detach・描画失敗など）はループを止めて `error`/`onError` に出す。描画バックエンドは
 `createBackend` が WebGPU→WebGL→2D のフォールバックを `onBackendFallback({from,to,error})` で通知する。
 

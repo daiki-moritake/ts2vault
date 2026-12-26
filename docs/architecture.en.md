@@ -96,9 +96,9 @@ recover:
   bytes yields the same failure (the compiler/key/seed are inconsistent, or the bytecode is broken).
 
 Observability comes from the React hooks' `onTrap(info)`/`onError(err)` callbacks and a **re-render-
-free** pull-style `getStats()` (`{ ticks, traps, lastTrap, fps }`). fps keeps an exponential moving
-average of the rAF interval in a ref, and `getStats()` reads the ref only when called, so it does not
-break the canvas hook's "do not re-render every frame" design. The rAF loop and `tick()` are wrapped
+free** pull-style `getStats()` (`{ ticks, traps, lastTrap, fps, lastSteps, peakSteps, stepLimit }`).
+fps keeps an exponential moving average of the rAF interval in a ref, and `getStats()` reads the ref
+only when called, so it does not break the canvas hook's "do not re-render every frame" design. The rAF loop and `tick()` are wrapped
 in try/catch; a JS exception that is not a VM trap (memory detach, a backend render failure) stops the
 loop and surfaces via `error`/`onError`. The drawing backend's `createBackend` reports its
 WebGPU→WebGL→2D fallback via `onBackendFallback({from,to,error})`.

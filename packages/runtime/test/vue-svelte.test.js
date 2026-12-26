@@ -55,6 +55,9 @@ test("Vue useVault: ready on every mount, and two components do not share state"
       a.tick();
       b.tick();
       assert.deepEqual([a.state.value.n, b.state.value.n], [2, 1]);
+      const { ticks, lastSteps, peakSteps, stepLimit } = a.getStats();
+      assert.equal(ticks, 2);
+      assert.ok(0 < lastSteps && lastSteps <= peakSteps && peakSteps < stepLimit);
       m.unmount();
     }
     assert.equal(fetches.length, 1);

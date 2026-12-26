@@ -208,6 +208,23 @@ written back (the host recovers via `recover()`). See [bytecode.md](bytecode.md)
   the instructions executed per tick. Semantics are unchanged, and constant `/0` / `%0` are not
   folded, so they still trap at runtime as before. Obfuscation is unaffected.
 
+**The instruction count differs between builds of the same source**, because the obfuscation passes are
+randomized. A loop that passes today can trap after the next build. For example, this is a loop with one
+`if`/`else` in its body, with the default options, in 600 builds each:
+
+| Iterations per tick | Builds that trapped with `step-limit` |
+| --- | --- |
+| 1,000 | none (the highest count was about 720,000) |
+| 1,500 | 2 |
+| 2,000 | 32 |
+| 3,000 | 285 |
+
+With 1,000 iterations, the build that needed the most took more than four times the instructions of the
+one that needed the least. `getStats()` therefore returns the count of the last tick (`lastSteps`), the
+highest so far (`peakSteps`) and the limit (`stepLimit`). In development, the browser console shows a
+warning, once per module, when a tick passes a quarter of the limit. Then do less in one tick, or spread
+the work over several.
+
 ### Build-time limits
 
 These are fixed by the VM and the module format. A program over one of them is a `CompileError`
