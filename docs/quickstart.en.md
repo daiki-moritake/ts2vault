@@ -19,7 +19,7 @@ running it inside an existing web app. For the concepts and the big picture see
 | **Svelte / SvelteKit**            | ✅ first-class | Ships `vaultCanvas` / `createVault` in `@ts2vault/runtime/svelte` (SvelteKit: VM is **client-side only**) |
 | Vanilla JS + Vite                 | ✅        | Call `loadVm` + `VaultModule.create` directly — the minimal setup     |
 | Astro (Vite-based)                | ✅        | Hydrate an island on the client and run the VM inside it              |
-| **Next.js (default) / webpack**   | ❌        | Not Vite — unsupported. Move to a Vite-based stack or wire separately |
+| **Next.js (default) / webpack**   | ⚠️ via CLI | The plugin is Vite-only. Emit an artifact with the CLI (`ts2vault compile`) and any bundler can read it → [cli.en.md](cli.en.md) |
 
 > This quickstart centers on **React + Vite**. Vue and Svelte have first-class
 > bindings too ([Vue](#the-vue-binding) / [Svelte](#the-svelte-binding)); any

@@ -24,8 +24,8 @@ const PKG_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DTS = join(PKG_ROOT, "types", "index.d.ts");
 
 const CONSUMER = `
-import { compile, CompileError } from "@ts2vault/compiler";
-import type { CompileResult, CompileOptions } from "@ts2vault/compiler";
+import { compile, CompileError, serializeArtifact, deserializeArtifact } from "@ts2vault/compiler";
+import type { CompileResult, CompileOptions, PortableArtifact, ArtifactLogic } from "@ts2vault/compiler";
 
 const opts: CompileOptions = { seed: 1, flatten: false, flattenChunk: 3, nonce: 0 };
 const r: CompileResult = compile("export function tick(): void {}", opts);
@@ -34,6 +34,16 @@ const names: string[] = r.globals;
 const idx: number | undefined = r.globalIndex.get("hp");
 const n: number = r.plaintextSize;
 console.log(bytes.length, names.length, idx, n, r.seed, r.layoutSeed, r.flattenSeed, r.keyB);
+
+// Portable-artifact round-trip types (the bundler-agnostic CLI bridge).
+const art: PortableArtifact = serializeArtifact(r, { wasmPath: "vm.wasm" });
+const b64: string = art.module;
+const entries: Array<[string, number]> = art.globalIndex;
+const logic: ArtifactLogic = deserializeArtifact(art);
+const mod: Uint8Array = logic.module;
+const gi: Map<string, number> = logic.globalIndex;
+const fromStr: ArtifactLogic = deserializeArtifact("{}");
+console.log(b64.length, entries.length, mod.length, gi.size, fromStr.wasm);
 
 try {
   compile("not valid @@@");

@@ -29,7 +29,11 @@
     "./ts2": "./types/ts2.d.ts",
     "./tsconfig.ts2.json": "./types/tsconfig.ts2.json"
   },
+  "bin": {
+    "ts2vault": "bin/ts2vault.js"
+  },
   "files": [
+    "bin",
     "src",
     "types"
   ],
