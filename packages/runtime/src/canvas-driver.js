@@ -313,8 +313,8 @@ export function createCanvasDriver(opts, on = {}, createBackend = createDefaultB
     lastRebuild = now;
     if (rebuilds === REBUILD_MS.length) {
       giveUp(
-        `ts2vault: the "${again}" renderer was lost, and ${rebuilds} attempts to bring it back ` +
-          "failed. recover() tries again; so does rendering a new <canvas>.",
+        `ts2vault: the "${again}" renderer was lost and could not be brought back for good, in ` +
+          `${rebuilds} attempts. recover() tries again; so does rendering a new <canvas>.`,
       );
       return;
     }

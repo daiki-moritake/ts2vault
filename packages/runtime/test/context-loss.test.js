@@ -95,7 +95,7 @@ test("a renderer that cannot be replaced is given up after four attempts", async
     assert.equal(asked.length, 1 + 4);
     const [, error, ...more] = events;
     assert.deepEqual(more, []);
-    assert.match(error.message, /"webgl" renderer was lost, and 4 attempts .* failed/);
+    assert.match(error.message, /"webgl" renderer was lost and could not .* in 4 attempts/);
     assert.equal(error.cause, last);
     assert.equal(env.view.error, error);
     assert.equal(env.view.ready, false);
