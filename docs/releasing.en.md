@@ -102,8 +102,10 @@ npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
   --pack-destination ../ts2vault-pkgs
 ```
 
-Packing `@ts2vault/vite` fails if there is no VM wasm, or if it was built with a private
-`TS2VAULT_KEY_B` and so cannot open a module with the default key.
+Packing `@ts2vault/vite` fails if there is no VM wasm, if it was built with a private
+`TS2VAULT_KEY_B` and so cannot open a module with the default key, or if it is not what the Rust
+sources in the checkout give. For that last check, `npm pack` builds the VM once more in a temporary
+folder, so it needs Rust as well.
 
 ---
 
@@ -147,14 +149,24 @@ Publishing **cannot be undone**. A version number that was used once can never b
    npm publish ../ts2vault-v0.2.0/ts2vault-vite-0.2.0.tgz
    ```
 
-   Run it with `--dry-run` first to see what would be published. `npm publish` with a tarball does
-   **not** look at `private: true`, so do not count on that setting to prevent an accident.
+   Run it with `--dry-run` first to see what would be published. A dry run does not show whether
+   npm will accept the package. In particular it says nothing about a `private: true` that is still
+   there, but the real `npm publish` then stops with `EPRIVATE`, for a tarball too. If that happens,
+   `private` was not removed before the tag. Do not edit the tarballs: remove it and make a new
+   release.
 
 4. In an empty folder, run `npm i -D @ts2vault/vite && npm i @ts2vault/runtime`, and check that the
    app from [quickstart.en.md](quickstart.en.md) works.
-5. Correct the "not on npm" notes in both languages of `README`, `docs/quickstart`,
-   `docs/getting-started`, `docs/cli` and `CHANGELOG`
-   (`grep -rn "未公開\|not on npm" README* CHANGELOG* docs` finds them).
+5. Correct the notes that say the packages are not on npm, in both languages of `README`,
+   `CHANGELOG`, `docs/quickstart`, `docs/getting-started`, `docs/architecture` and `docs/releasing`.
+   This finds them (it also finds the word "unpublished" where it is right, such as in step 1 above):
+
+   ```bash
+   grep -rnE "未公開|まだ npm|npm に公開しません|npm 公開後|not (yet )?on npm|not published to npm|once published|unpublished" README* CHANGELOG* docs
+   ```
+
+   Then replace the install steps in `docs/quickstart` and `docs/cli`, which use tarballs, with
+   `npm install` from npm.
 
 ---
 

@@ -149,6 +149,29 @@ test("docs: every npm script the docs name exists", () => {
   assert.deepEqual(missing, []);
 });
 
+// After the packages are published, the release guide has the maintainer correct these notes,
+// and gives a command that finds them. A note that is worded in another way is one that stays.
+test("docs: the release guide finds every note that the packages are not on npm", () => {
+  if (!JSON.parse(read("packages/compiler/package.json")).private) return; // published since
+  const notes =
+    /npm\S{0,2} ?(未公開|に(まだ)?(公開して(い)?ません|ない))|not( yet)?( published)? (on|to) npm/;
+  for (const path of ["docs/releasing.md", "docs/releasing.en.md"]) {
+    const command = parsePage(read(path), path).find((b) => b.code.startsWith("grep ")).code;
+    const hits = execFileSync("bash", ["-c", command], { cwd: REPO, encoding: "utf8" });
+    const found = new Set(hits.split("\n").map((line) => line.split(":")[0]));
+
+    const item = read(path).match(/^5\. [^]*?(?=^ {3}```)/m)[0];
+    const named = [...item.matchAll(/`((?:docs\/)?[\w-]+)`/g)].map((m) => m[1]);
+    assert.ok(named.length >= 6, `${path} names ${named}`);
+    for (const name of named)
+      for (const page of [`${name}.md`, `${name}.en.md`])
+        assert.ok(found.has(page), `${path}: the command finds nothing in ${page}`);
+    for (const page of PAGES)
+      if (notes.test(read(page).replace(/\n(> )?\s*/g, " ")))
+        assert.ok(found.has(page), `${path}: the command misses the note in ${page}`);
+  }
+});
+
 test("docs: a Japanese page and its English pair have the same sections and examples", () => {
   const outline = (path) => {
     const text = read(path);

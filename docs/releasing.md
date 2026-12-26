@@ -101,8 +101,10 @@ npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
   --pack-destination ../ts2vault-pkgs
 ```
 
-VM wasm がない場合や、独自の `TS2VAULT_KEY_B` でビルドされていて既定鍵のモジュールを開けない
-場合、`@ts2vault/vite` の pack は失敗します。
+次のどれかに当てはまると、`@ts2vault/vite` の pack は失敗します。VM wasm がない、独自の
+`TS2VAULT_KEY_B` でビルドされていて既定鍵のモジュールを開けない、手元の Rust のソースから
+できるものと一致しない（古い）。最後の確認のために、`npm pack` は一時フォルダで VM をもう一度
+ビルドします。そのため、pack にも Rust が必要です。
 
 ---
 
@@ -146,15 +148,24 @@ gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
    npm publish ../ts2vault-v0.2.0/ts2vault-vite-0.2.0.tgz
    ```
 
-   先に `--dry-run` を付けて実行すると、公開される内容だけを確認できます。tarball を指定した
-   `npm publish` は `private: true` を**見ません**。この設定は、うっかり公開を防ぐものとしては
-   当てになりません。
+   先に `--dry-run` を付けて実行すると、公開される内容だけを確認できます。ただし、npm が
+   受け付けるかどうかまでは分かりません。たとえば `private: true` が残っていても、`--dry-run`
+   では何も言われず、本番の `npm publish` が `EPRIVATE` で止まります（tarball を指定した場合も
+   同じです）。止まったときは、タグを付ける前に `private` を外し忘れています。tarball を直接
+   書き換えず、`private` を外して新しいリリースを作ってください。
 
 4. 空のフォルダで `npm i -D @ts2vault/vite && npm i @ts2vault/runtime` を実行し、
    [quickstart.md](quickstart.md) のアプリが動くことを確認します。
-5. ドキュメントの「npm 未公開」の記述を直します。対象は `README`・`docs/quickstart`・
-   `docs/getting-started`・`docs/cli`・`CHANGELOG` の日英両方です
-   （`grep -rn "未公開\|not on npm" README* CHANGELOG* docs` で探せます）。
+5. 「まだ npm にない」という記述を直します。対象は `README`・`CHANGELOG`・`docs/quickstart`・
+   `docs/getting-started`・`docs/architecture`・`docs/releasing` の日英両方です。次のコマンドで
+   探せます（上の手順 1 の「まだ公開していない」のように、直さなくてよい行も出ます）。
+
+   ```bash
+   grep -rnE "未公開|まだ npm|npm に公開しません|npm 公開後|not (yet )?on npm|not published to npm|once published|unpublished" README* CHANGELOG* docs
+   ```
+
+   あわせて、`docs/quickstart` と `docs/cli` の tarball を使うインストール手順を、npm からの
+   `npm install` に置き換えます。
 
 ---
 
