@@ -88,9 +88,10 @@ test("VaultController ticks, reads state, and recovers from a trap in the real V
 // A production build has no position table by default. Whatever an app does with
 // `frame` in dev has to go on working there.
 test("a trap has a printable frame, and a position only if the module has the table", async () => {
-  const { srcMap } = compile(SRC, { seed: 1 });
-  const { srcMap: none, ...logic } = await buildLogic();
-  assert.deepEqual(none, []);
+  assert.deepEqual((await buildLogic()).srcMap, []);
+  // One build for both runs: a table fits only the layout it was made with, and
+  // that differs from build to build even with the same `seed`.
+  const { srcMap, ...logic } = compile(SRC);
   const trapWith = async (table) => {
     let info;
     const cbs = { onTrap: (i) => (info = i) };
