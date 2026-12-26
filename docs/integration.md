@@ -119,3 +119,23 @@ worker.postMessage(40);
   使われます。
 - インラインの Worker（`?worker&inline`）では、`base` に相対パスを使えません。ファイルから読み込まれる
   わけではないので、VM までの相対パスの起点になるアドレスがないためです。
+
+## 公開時の設定
+
+ビルドすると、VM はスクリプトと同じ場所に、`ts2vault_vm-<ハッシュ>.wasm` という独立したファイルとして
+出力されます。ほかのアセットと一緒にデプロイしてください。
+
+サイトが **Content-Security-Policy** を送っている場合は、`script-src` で WebAssembly を許可する必要が
+あります。
+
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'
+```
+
+- `'wasm-unsafe-eval'` が許可するのは WebAssembly だけです。`'unsafe-eval'` は必要ありません。ブラウザの
+  メッセージが勧めることもありますが、`eval()` まで許可してしまいます。
+- この指定がないと VM は読み込めず、`error`／`onError` にその旨のエラーが届きます。
+- ブラウザは VM を `fetch()` でダウンロードします。アセットを別のホストに置く場合は、`connect-src` に
+  そのホストを加えてください。
+- ファイルから読み込む Web Worker には、ページのポリシーではなく、**そのファイル**と一緒に送られた
+  ポリシーが適用されます。

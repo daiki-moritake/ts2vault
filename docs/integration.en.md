@@ -117,3 +117,22 @@ worker.postMessage(40);
   instance is the one that is used.
 - An inline worker (`?worker&inline`) needs a `base` that is not relative. It is not loaded from a
   file, so it has no address from which a relative path to the VM could start.
+
+## Deployment
+
+A build puts the VM next to your scripts as a file of its own, `ts2vault_vm-<hash>.wasm`. Deploy it with
+the other assets.
+
+If your site sends a **Content-Security-Policy**, its `script-src` has to allow WebAssembly:
+
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'
+```
+
+- `'wasm-unsafe-eval'` allows only WebAssembly. `'unsafe-eval'` is not needed, although a browser may
+  suggest it; it would allow `eval()` as well.
+- Without it, the VM does not load, and `error`/`onError` says so.
+- The browser downloads the VM with `fetch()`. If the assets are on another host, `connect-src` has to
+  list that host.
+- A web worker that is loaded from a file has the policy sent with **that file**, not the policy of the
+  page.

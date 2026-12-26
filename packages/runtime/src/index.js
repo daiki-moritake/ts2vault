@@ -230,6 +230,23 @@ function memoize(cache, key, compile) {
 const isWasm = (b) =>
   b.length >= 4 && b[0] === 0x00 && b[1] === 0x61 && b[2] === 0x73 && b[3] === 0x6d;
 
+// Compile, and explain the error of a page whose Content-Security-Policy forbids it. The
+// browser's own message is different in each browser, and says little about the remedy.
+async function compiled(compile) {
+  try {
+    return await compile();
+  } catch (e) {
+    if (!/content security policy|\bCSP\b|unsafe-eval|disallowed by embedder/i.test(e?.message))
+      throw e;
+    throw new Error(
+      "ts2vault: this page's Content-Security-Policy does not allow WebAssembly. Add " +
+        "'wasm-unsafe-eval' to its script-src, for example: script-src 'self' " +
+        "'wasm-unsafe-eval'. ('unsafe-eval', which also allows eval(), is not needed.)",
+      { cause: e },
+    );
+  }
+}
+
 async function compileResponse(res) {
   const from = res.url ? ` from ${res.url}` : "";
   if (res.ok === false) {
@@ -245,7 +262,7 @@ async function compileResponse(res) {
     typeof WebAssembly.compileStreaming === "function" &&
     /^application\/wasm$/i.test(type.trim())
   ) {
-    return WebAssembly.compileStreaming(res);
+    return compiled(() => WebAssembly.compileStreaming(res));
   }
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (!isWasm(bytes)) {
@@ -255,7 +272,7 @@ async function compileResponse(res) {
       `ts2vault: the response${from} is not a wasm file (content-type: ${type || "none"})`,
     );
   }
-  return WebAssembly.compile(bytes);
+  return compiled(() => WebAssembly.compile(bytes));
 }
 
 async function fetchVm(url) {
@@ -310,7 +327,7 @@ async function compileVm(src) {
       "ts2vault: loadVm() got no wasm. Pass `logic.wasm`, a URL, a fetch Response or the wasm bytes.",
     );
   }
-  return WebAssembly.compile(bytes);
+  return compiled(() => WebAssembly.compile(bytes));
 }
 
 /**

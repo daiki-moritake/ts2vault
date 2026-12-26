@@ -144,6 +144,33 @@ test("loadVm: a page returned instead of the wasm, and no source at all, say so"
   await assert.rejects(loadVm(logicOf(COUNTER)), /loadVm\(\) got no wasm.*logic\.wasm/);
 });
 
+// e2e/csp.spec.js has the real thing, in Chromium. The other browsers word it differently.
+test("loadVm: only a refusal by the page's policy is explained as one", async (t) => {
+  const refusals = [
+    "call to WebAssembly.compile() blocked by CSP", // Firefox
+    "Refused to create a WebAssembly object because 'unsafe-eval' or 'wasm-unsafe-eval' is not " +
+      "an allowed source of script in the following Content Security Policy directive", // Safari
+    "WebAssembly.compile(): Wasm code generation disallowed by embedder", // older Chromium
+  ];
+  for (const text of refusals) {
+    const refusal = new WebAssembly.CompileError(text);
+    const mock = t.mock.method(WebAssembly, "compile", async () => Promise.reject(refusal));
+    await assert.rejects(loadVm(WASM_BYTES), (e) => {
+      assert.match(e.message, /^ts2vault: .*'wasm-unsafe-eval'/);
+      assert.equal(e.cause, refusal);
+      return true;
+    });
+    mock.mock.restore();
+  }
+
+  const broken = WASM_BYTES.slice(0, 100);
+  await assert.rejects(loadVm(broken), WebAssembly.CompileError);
+  await withBrowser(async ({ respond }) => {
+    respond.with = () => Promise.reject(new TypeError("offline"));
+    await assert.rejects(loadVm("https://app.test/csp/vm.wasm"), /could not fetch .*offline/);
+  });
+});
+
 test("a VaultModule replaced on its VM refuses to run the other program", async () => {
   const hp = logicOf(`
     let hp: i32; let mp: i32;
