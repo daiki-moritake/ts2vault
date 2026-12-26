@@ -89,9 +89,10 @@ test("VaultController ticks, reads state, and recovers from a trap in the real V
 // `frame` in dev has to go on working there.
 test("a trap has a printable frame, and a position only if the module has the table", async () => {
   assert.deepEqual((await buildLogic()).srcMap, []);
-  // One build for both runs: a table fits only the layout it was made with, and
-  // that differs from build to build even with the same `seed`.
-  const { srcMap, ...logic } = compile(SRC);
+  // The table must come from the same build as the module: `seed` fixes only one of the
+  // build seeds, so a second compile() puts the code at other offsets.
+  const { srcMap, ...prog } = compile(SRC, { seed: 1 });
+  const logic = { ...prog, wasm: WASM_BYTES };
   const trapWith = async (table) => {
     let info;
     const cbs = { onTrap: (i) => (info = i) };
