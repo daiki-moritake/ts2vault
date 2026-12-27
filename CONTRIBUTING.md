@@ -91,8 +91,9 @@ Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
 Obfuscation passes must be **value-preserving** and **seed-deterministic**. A new
 or changed pass should:
 
-- leave the computed result identical for all inputs (prove it with the
-  differential fuzzer and, where applicable, a byte-identical / net-zero test),
+- leave the computed result identical for all inputs (test it with the
+  differential fuzzer; where the SMT solver can model it, prove it; where applicable, add a
+  byte-identical / net-zero test),
 - stay reproducible for a fixed seed (same source + seeds → same bytes),
 - and keep the module bytes independent of diagnostics (e.g. the source map is
   never written into the module — see M36).

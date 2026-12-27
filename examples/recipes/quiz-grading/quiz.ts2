@@ -2,9 +2,11 @@
 // ------------------------------------------------------------------
 // The answer key AND the scoring algorithm (a streak multiplier and a
 // perfect-run speed bonus) live inside the VM. The client submits its answers
-// and the elapsed time, and reads back only the score — it never sees which
-// answers were right or how points are awarded, so it cannot cheat by reading
-// the key out of the bundle or reverse-engineering the formula from the JS.
+// and the elapsed time, and reads back the score, the number of correct answers
+// and whether all were correct. Which answers were right and how points are
+// awarded cannot be read in the bundle. That does not stop somebody from trying
+// many answers and comparing the scores, so use this for practice quizzes. Grade
+// an exam on a server.
 //
 // Note on the language subset: `answers` is a fixed-length array the host fills
 // slot by slot (`answers[0]`, `answers[1]`, …). The answer key is a `const`

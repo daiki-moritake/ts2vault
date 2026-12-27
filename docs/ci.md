@@ -123,7 +123,7 @@ npm run build:vm          # VM を wasm32 にビルド
 npm run test:vm           # Rust ユニットテスト（host ターゲット、--manifest-path 経由）
 npm run test:compiler     # コンパイラスイート
 npm run test:plugin       # Vite プラグインスイート
-npm run test:runtime      # ランタイム（実 wasm e2e：JS と Rust がバイト一致することを証明）
+npm run test:runtime      # ランタイム（実 wasm e2e：JS と Rust がバイト一致することを検査）
 npm run test:js           # 上記 3 つの JS スイートをまとめて
 
 # Lint（CI の lint ジョブ相当。PR 前に必ず緑に）
@@ -147,7 +147,7 @@ npm run test:install -- ja react          # 日本語の React の手順だけ
 npm run test:install -- --keep en vue     # 作ったアプリを消さずに残す
 
 # 測定三部作（手元で 1 コマンド再現できる検証）
-npm run certify           # 等価性証明書（独立オラクル差分 + Z3 SMT）。要 build:vm
+npm run certify           # 等価性証明書（別に書いた解釈器との差分 + Z3 SMT）。要 build:vm
 npm run deobf-cost        # 解析コスト指標（難読化が既定ビルドに加える命令数）
 npm run protection-report # 保護レポート（適用難読化の集計）
 ```

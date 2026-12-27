@@ -1,15 +1,15 @@
 // Recipe: deterministic A/B (feature-flag) bucketing
 // ------------------------------------------------------------------
 // The host hands the VM a stable user id and an experiment id; the VM returns a
-// stable bucket 0..99 and which variant the user is in — WITHOUT exposing the
-// hash, the salt, or the rollout percentages to the client. A user can't read
-// the bundle to discover "I'm 3% away from the paid-feature cohort" or to force
-// themselves into a variant, and the same user always lands in the same bucket
-// (no flicker between reloads, no server round-trip to decide).
+// stable bucket 0..99 and which variant the user is in. The hash, the salt and
+// the rollout percentages cannot be read in the bundle. The same user always
+// lands in the same bucket (no flicker between reloads, no server round-trip to
+// decide). The bucket and the variant are values that the page reads, so the user
+// can see them, and a user who changes the page can pick a variant.
 //
 // This is defense-in-depth, not an entitlement authority: gate anything that
-// actually matters (billing, access) on the server. Use this to keep rollout
-// math private and client-side assignment stable and tamper-resistant.
+// actually matters (billing, access) on the server. Use this to keep the
+// rollout math out of the bundle and the assignment stable.
 //
 // Note: the built-in hash() takes a string literal or a named array, not a bare
 // runtime i32, so we mix the id ourselves with a small avalanche (the same

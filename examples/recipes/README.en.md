@@ -4,9 +4,9 @@ Copy-pasteable, runnable examples that seal **computation logic** inside `.ts2`.
 The bundled [demo-react](../demo-react) is a real-time game, but ts2vault is a
 **logic-protection toolkit** at heart, so these cover the non-game use cases.
 
-Each recipe ships a Node verification script (`verify.mjs`) as a proof of
-correctness: it builds with the real compiler, loads into the real VM, and
-`assert`s that the decisions come out as documented.
+Each recipe ships a Node script (`verify.mjs`) that checks how it behaves: it
+builds with the real compiler, loads into the real VM, and `assert`s that the decisions
+come out as documented.
 
 日本語: **[README.md](README.md)** / for the big picture see
 [../../docs/quickstart.en.md](../../docs/quickstart.en.md).
@@ -38,9 +38,10 @@ fixed-point) on success.
 ### Equivalence certificate (did obfuscation break the logic?)
 
 quiz-grading also ships an **equivalence certificate**. Where `verify.mjs` shows it's
-correct on specific inputs, this runs the measurement trilogy's two honest halves
-(independent-oracle differential + SMT) at build time to check the obfuscated module
-still computes the same function as the source, printing PASS and the **honest limit**.
+correct on specific inputs, this script runs the two halves of the measurement trilogy
+(comparison with a separately written AST interpreter, and SMT) to check that the
+obfuscated module still gives the results of the source, and prints the result and its
+**limits**.
 
 ```bash
 npm run build:vm   # once (builds the VM wasm; Z3 is a devDependency)
@@ -92,8 +93,12 @@ if (m.get("ok") && m.get("allowed")) unlock();
 
 The answer key (a `const KEY` lookup table) and the scoring formula (a streak
 multiplier and a perfect-run speed bonus) are sealed inside the VM. The client
-submits its answers (`answers[0..7]`) and elapsed time, and reads back **only
-the score** — neither the key nor the formula is exposed.
+submits its answers (`answers[0..7]`) and elapsed time, and reads back the score, the
+number of correct answers and whether all were correct. The key and the formula are not in
+the bundle in plain form.
+
+> ⚠️ Somebody can still work out the answers by trying many and comparing the scores. Use this
+> for practice quizzes, and grade an exam on a server.
 
 > The key is a `const KEY: i32[] = [...]` — **written exactly as in
 > TypeScript**. A `const` array is immutable compile-time data: a constant index
@@ -194,9 +199,10 @@ function pctOf(cents: i32, bps: i32): i32 {
 
 The host passes a stable user id and an experiment id; the VM returns a stable
 bucket 0..99 and the **variant**. The hash, the salt, and the rollout percentages
-stay inside the VM, so a user can't discover "I'm 3% from the paid cohort" or
-force a variant, and the same user always lands in the same bucket (no flicker,
-no server round-trip to decide).
+cannot be read in the bundle, and the same user always lands in the same bucket (no flicker,
+no server round-trip to decide). The bucket and the variant are values that the page reads, so
+the user can see them, and a user who changes the page can pick a variant. Decide billing and
+access on a server.
 
 ```ts2
 // The built-in hash() takes a string literal / named array, not a bare runtime

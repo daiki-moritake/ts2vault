@@ -134,7 +134,7 @@ npm run build:vm          # build the VM to wasm32
 npm run test:vm           # Rust unit tests (host target, via --manifest-path)
 npm run test:compiler     # compiler suite
 npm run test:plugin       # Vite plugin suite
-npm run test:runtime      # runtime (real-wasm e2e: proves JS and Rust agree byte-for-byte)
+npm run test:runtime      # runtime (real-wasm e2e: checks that JS and Rust agree byte for byte)
 npm run test:js           # the three JS suites above together
 
 # Lint (the CI lint job; must be green before a PR)
@@ -158,7 +158,7 @@ npm run test:install -- ja react          # only the React steps of the Japanese
 npm run test:install -- --keep en vue     # keep the apps it creates
 
 # The measurement trilogy (verification reproducible in one command)
-npm run certify           # equivalence certificate (independent-oracle differential + Z3 SMT). Needs build:vm
+npm run certify           # equivalence certificate (differential against a separately written interpreter + Z3 SMT). Needs build:vm
 npm run deobf-cost        # de-obfuscation cost metric (instructions the obfuscation adds to default builds)
 npm run protection-report # protection report (tally of applied obfuscation)
 ```

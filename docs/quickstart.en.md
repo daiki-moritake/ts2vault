@@ -176,8 +176,9 @@ export default defineConfig({
 ```
 
 You can now import a `.ts2` file by adding `?vault`. The `logic` you get holds the encrypted
-bytecode, the seed that decrypts it, the table of slot names and the location of the VM's wasm. The
-`.ts2` source code never reaches the browser.
+bytecode, the seed that decrypts it, the table of slot names and the location of the VM's wasm. A
+production build does not contain the `.ts2` source code (the dev server sends source lines, to show
+errors).
 
 ## 4. Use it in React
 
