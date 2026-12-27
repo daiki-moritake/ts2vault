@@ -7,9 +7,11 @@
 no install. Write `.ts2`, compile and run it live, and inspect the obfuscated
 bytecode (Japanese / English toggle; locally, `npm run playground`).
 
-**A TypeScript toolchain that seals client-side logic inside an obfuscated
-custom bytecode + a homegrown wasm VM — then measures how much obfuscation it
-added and checks that it did not break your logic.**
+**A client-side logic-protection toolchain that mechanically proves its
+obfuscation did not break your logic.** It seals the integer logic you want to
+protect inside an encrypted custom bytecode + a homegrown wasm VM, and uses an
+independent implementation and an SMT solver to check that the result did not
+change — failing CI if it ever does. It also measures how much obfuscation it added.
 
 Write the logic you want to protect in a subset of TypeScript (`.ts2`). At build
 time it compiles to a custom bytecode that is encrypted, polymorphized, and
@@ -17,21 +19,23 @@ control-flow-flattened — and only the custom wasm VM can run it. No plaintext
 ever reaches the browser. In devtools you see only a `<canvas>` or minimal DOM
 and a meaningless array of numbers in linear memory.
 
-> **Why a VM — logic protection for the AI era.** Automated reverse engineering
-> by LLMs is becoming practical, but research in 2025–2026 finds that
-> **virtualizing instructions into a custom VM (what this tool does) is a stall
-> point for automated analysis** — the LLM is made to read the interpreter's
-> implementation rather than the program's logic. ts2vault pairs exactly that
-> virtualization with encryption, polymorphism, and tamper detection. Note that
-> obfuscation **raises the cost of analysis; it does not make it impossible**
-> ([threat model](docs/security.en.md)).
+> **Why "prove" it.** Every obfuscator makes code harder to read, but you
+> normally cannot tell whether it quietly broke your logic. ts2vault uses an
+> independent implementation that shares no code with the compiler, plus an SMT
+> solver, to check mechanically that the result is unchanged across obfuscation —
+> and it fails CI if it degrades. As far as we found, no other JS obfuscator does
+> this. Running instructions on a custom VM also raises the cost of analysis, but
+> obfuscation **raises that cost; it does not make analysis impossible**, and logic
+> that can live on a server belongs on the server ([threat model](docs/security.en.md)).
 
 ---
 
 > **Not just for games.** The target is any client-side computation you want to
 > keep but not expose — license checks, anti-cheat, scoring logic, pricing rules,
 > and so on. Games (physics, collision, state transitions) are one representative
-> application, and a working demo ships with the repo.
+> application, and a working demo ships with the repo. It is for web apps, games,
+> desktop apps (Electron, etc.), and WebViews inside native apps. Browser
+> extensions submitted to a store are out of scope (the stores ban obfuscated code).
 > → [docs/concepts.en.md](docs/concepts.en.md) (what it solves, use cases, limits)
 
 ---
@@ -39,14 +43,15 @@ and a meaningless array of numbers in linear memory.
 ## 🔬 The measurement trilogy — obfuscation measured & proven, not asserted
 
 Every obfuscator makes code harder to read. But **how do you know it didn't
-quietly break your logic? And how much obfuscation is really in the build you
-ship?** ts2vault answers both with a check you can run yourself, and fails CI if
-either answer gets worse.
+quietly break your logic?** Answering that first is the heart of ts2vault. It
+also measures how much obfuscation is really in the build you ship, and fails CI
+if either answer gets worse.
 
-Most obfuscation tools only **argue "strong" in prose**. ts2vault doesn't: it
-**measures, proves, and CI-regresses its own obfuscation using its own
-verification stack (a Z3 SMT solver + a differential fuzzer).** This is the
-project's core value, and we know of no other JS obfuscation tool that does it.
+Most obfuscation tools only **argue "strong" in prose**; they do not show the
+logic still works. ts2vault does: it **proves its obfuscation did not break your
+logic with its own verification stack (a Z3 SMT solver + a differential fuzzer),
+and CI-regresses it.** This is the project's core value, and we know of no other
+JS obfuscation tool that does it.
 
 | | Question | How it answers |
 | --- | --- | --- |
