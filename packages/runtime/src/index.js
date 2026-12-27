@@ -486,9 +486,11 @@ export class VaultModule {
     const { exports, memory } = vm;
     const len = encryptedModule.length;
 
-    // 1. reserve input scratch, copy bytes in
+    // 1. reserve input scratch, copy bytes in. For a module over its size limit the VM
+    // returns a null pointer. Writing there would overwrite the VM itself; d() refuses the
+    // module below, like any other it cannot load.
     const inPtr = exports.c(len);
-    new Uint8Array(memory.buffer, inPtr, len).set(encryptedModule);
+    if (inPtr !== 0) new Uint8Array(memory.buffer, inPtr, len).set(encryptedModule);
 
     // 2. decrypt + parse + build VM; get state window pointer. `nonce` is the
     // per-session key rotation (M12): 0 (default) reproduces the plain

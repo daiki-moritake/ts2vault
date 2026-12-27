@@ -31,6 +31,7 @@ const REFUSED = {
   "end cut off": ["bad-digest", good.module.slice(0, -1), good.seed],
   "header cut off": ["truncated", good.module.slice(0, 10), good.seed],
   empty: ["truncated", new Uint8Array(0), good.seed],
+  "over the size limit": ["truncated", new Uint8Array(16 * 1024 * 1024 + 1).fill(7), good.seed],
 };
 
 const refusal = (vm, [, module, seed, nonce]) => {
@@ -97,6 +98,21 @@ test("load: a refused module leaves the one before it running", () => {
   // And the reason does not outlive the next good load.
   load(good, vm);
   assert.equal(vm.exports.l(), 0);
+});
+
+test("load: a module over the size limit is not written into the VM's memory", () => {
+  // The VM has no room to offer for it. It must not end up at address 0, over the VM's own
+  // data, when the memory is large enough to take it.
+  const vm = newVm();
+  const m = load(good, vm);
+  vm.memory.grow(300);
+  const before = new Uint8Array(vm.memory.buffer).slice();
+  refusal(vm, REFUSED["over the size limit"]);
+  const after = new Uint8Array(vm.memory.buffer);
+  const changed = before.reduce((n, byte, i) => n + (byte !== after[i]), 0);
+  assert.ok(changed < 64, `${changed} bytes changed`);
+  assert.equal(m.tick(), "ok");
+  assert.equal(load(good, vm).tick(), "ok");
 });
 
 const DRAWS = `let d: i32; let x: i32;
