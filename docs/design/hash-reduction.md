@@ -33,7 +33,7 @@ hash 比較を暗号学的に上回る実装可能な方法は事実上存在し
 | --- | --- | --- |
 | 点関数難読化 | RO モデルで成熟。だが実質「hash 比較の理論的裏付け」そのもの | △ 素朴 hash を超えない |
 | 白箱暗号（white-box） | **攻撃側が一貫して優勢**。DCA/DFA、WhibOx で歴代ほぼ全提出が競技中に破られる | ✕ 巨大テーブル。**決定的 tick は DCA の餌食** |
-| Lockable / compute-and-compare | **用途は理想**（`f(x)==y ? msg : ⊥`）。LWE 格子で distributional-VBB 安全 | ✕ 近縁実装で **9TB・評価25分**。i32 VM で物理的に無理 |
+| Lockable / compute-and-compare | **用途は理想**（`f(x)==y ? msg : ⊥`）。LWE 格子で distributional-VBB 安全 | ✕ 重く狭い。近縁の conjunction 実装は 32bit で約 7 分・評価 43ms・<6GB、64bit で 6.7 時間（Cousins et al. S&P 2018）。隠せるのは**高エントロピーの等価値だけ**で、しきい値・スコア・算術・ロジックは対象外。しかも秘密を**サーバー保持**しないと実行者＝敵モデルで破綻する |
 | memory-hard KDF（Argon2/scrypt/balloon） | 実装可能・実務標準。辞書攻撃の**単価**を上げる唯一の実用手段 | **◎ 唯一の実用的強化。決定性と相性良** |
 | iO（識別不能性難読化） | 存在は確立（Jain-Lin-Sahai 2021）だが**非実用・理論段階** | ✕ |
 

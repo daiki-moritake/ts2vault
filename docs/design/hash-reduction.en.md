@@ -42,7 +42,7 @@ cryptographically.**
 | --- | --- | --- |
 | Point-function obfuscation | Mature in the RO model, but essentially *is* hash comparison | △ doesn't beat naive hash |
 | White-box cryptography | **Attackers consistently win.** DCA/DFA; nearly every WhibOx entry broken mid-contest | ✕ huge tables; **deterministic ticks feed DCA** |
-| Lockable / compute-and-compare | **Ideal use case** (`f(x)==y ? msg : ⊥`), distributional-VBB under LWE | ✕ a near implementation was **9 TB / 25 min**; physically impossible on an i32 VM |
+| Lockable / compute-and-compare | **Ideal use case** (`f(x)==y ? msg : ⊥`), distributional-VBB under LWE | ✕ heavy and narrow. A near conjunction implementation is ~7 min / 43 ms eval / <6 GB at 32-bit, 6.7 h at 64-bit (Cousins et al., S&P 2018). It hides only a **high-entropy equality value**, not thresholds, scores, arithmetic or logic — and the secret must live on the **server**, or the executor-is-adversary model defeats it |
 | Memory-hard KDF (Argon2/scrypt/balloon) | Implementable, industry standard. The only practical way to raise the *unit cost* of dictionary attacks | **◎ the one practical hardening; fits determinism** |
 | iO (indistinguishability obfuscation) | Existence established (Jain-Lin-Sahai 2021) but **impractical, theoretical** | ✕ |
 

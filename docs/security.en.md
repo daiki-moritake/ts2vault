@@ -16,6 +16,7 @@ layer, see [bytecode.en.md](bytecode.en.md) / [architecture.en.md](architecture.
 | Patching / tampering (decrypt and rewrite instructions) | **Defended** (a self-verifying digest catches it at load and during execution) |
 | Offline decryption from the bundle seed | **Made harder** (the split key's `seedB` is not in the JS. It is in the wasm, which the browser downloads too, so it takes analyzing the wasm to get it) |
 | Runtime dynamic tracing (observing instruction by instruction) | **Not defended** (stated honestly: obfuscation raises cost, it does not make analysis impossible) |
+| Cryptographically *hiding the logic* (e.g. iO) | **Not a goal** (§10; impossible in principle under the executor-is-adversary model, and iO does not fit either — see below) |
 
 In short, ts2vault aims to **substantially raise the cost of static analysis and
 tampering**. Dynamic analysis that single-steps a running VM remains possible,
@@ -325,3 +326,57 @@ The **residual risk that slips past both** (a miscompile only under flatten:true
 on inputs the N seeds miss) is stated, not hidden. It does **not** claim the program is
 proven equivalent. Mechanism and boundary:
 [design/equivalence-cert.en.md](design/equivalence-cert.en.md).
+
+## 10. Data vs logic, and a note on iO
+
+"Can't we compute while encrypted and cover the places obfuscation can't reach?"
+"Can't we use **iO** (indistinguishability obfuscation) to hide the logic
+cryptographically?" These come up often. The short answer: **under the
+executor-is-adversary model, keeping your logic secret from the user who runs it is
+impossible in principle** — by any means. Here is the honest split.
+
+**Data and logic are different things.**
+
+- **Hiding logic (your code's behaviour) from the user who runs it** — this is
+  ts2vault's domain, and there is no way to guarantee it cryptographically. Because
+  the user's browser runs the code, the user necessarily holds any key the code needs
+  to run. FHE, MPC and homomorphic computation all assume the **mirror-image** model —
+  a trusted key-holding client and an untrusted server that must not see plaintext — so
+  they do not apply to client-side protection. That is why ts2vault's axis is **raising
+  analysis cost plus verifying behaviour preservation** (§7–§9), not secrecy.
+- **Hiding data (a user's input values) from an untrusted server that computes on it** —
+  this is the one place FHE genuinely fits, but it protects *data*, not *logic*, and it
+  is a **different feature in a different direction** from ts2vault's goal (and the
+  client code doing the encryption is itself still fully visible to the browser
+  executor).
+
+**On iO (honestly).** iO is the one primitive that could, in principle, hide logic
+from someone who can run it — but it is not ts2vault's answer, for two reasons.
+
+1. **Definition mismatch (the more fundamental one).** iO hides only **which of two
+   equal-size, functionally-equivalent implementations you shipped** — never what the
+   program computes or any property you can learn by evaluating it (*best-possible
+   obfuscation*, Goldwasser–Rothblum, TCC 2007). Anyone holding iO-obfuscated code can
+   compute its output on any input, clone the functionality (code-lifting), and extract
+   any constant or threshold that is learnable from input/output. ts2vault's small i32
+   circuits (price math, scores, thresholds, short checks) are largely that
+   I/O-learnable case — exactly where iO protects the **least**. The guarantee you
+   actually want — "reveal nothing beyond the I/O behaviour" (VBB obfuscation) — is
+   **provably impossible** in general (Barak et al., CRYPTO 2001).
+2. **Not implementable.** The one runnable implementation to date (Diamond iO, 2025)
+   needs about 6 hours, 88 GB of output and 270 GB of RAM for a 4-input-bit toy circuit,
+   leaves its security-critical hash step unimplemented, and rests on a lattice
+   assumption that is still unsettled. ts2vault's domain is iO's friendliest case, and
+   even so a single real program is far out of reach.
+
+So iO is treated as a **monitored research horizon, not a deployment candidate**.
+
+**Principle: what you cannot hide, you prove or move to the server.** Logic that must
+truly stay secret (a high-value license check, billing logic, answer data) belongs
+**on the server, enforced there** — or the client sends only a **proof that it is
+entitled** (a signed challenge-response, or ZK if needed), rather than shipping the
+secret and obfuscating it. One narrow exception: a **high-entropy equality check** (a
+license-key check of the form `H(input) === secret`) can be hidden cryptographically by
+LWE-based compute-and-compare / lockable obfuscation — but even then the secret must
+live on the server, and it does nothing for thresholds, scores or general arithmetic
+([design/hash-reduction.en.md](design/hash-reduction.en.md) §2).
