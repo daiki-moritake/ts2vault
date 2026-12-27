@@ -1,6 +1,6 @@
 {
   "name": "@ts2vault/vite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Vite plugin for ts2vault: import a .ts2 logic module and get back the encrypted bytecode plus the VM wasm, wired automatically",
   "keywords": [
     "ts2vault",
@@ -52,7 +52,7 @@
     "vite": ">=4"
   },
   "dependencies": {
-    "@ts2vault/compiler": "0.1.0"
+    "@ts2vault/compiler": "0.2.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

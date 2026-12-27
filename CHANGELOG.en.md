@@ -24,9 +24,26 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Bytecode VERSION: **10** (M84's `MULDIV`). A module that was built with 0.1.0 is rejected by the new VM
-with `bad-version`. After updating the packages, build your `.ts2` files again. (Files made with
-`ts2vault compile` too, together with the VM wasm.)
+Nothing yet.
+
+## [0.2.0] - 2026-12-28
+
+More of TypeScript works as you would write it: `Math.*` and `boolean` are new, and `&&` and `||` have the
+value they have in TypeScript.
+
+Bytecode VERSION: **10** (M84's `MULDIV`).
+
+**Updating from 0.1.0**
+
+1. Update the three packages to 0.2.0 together.
+2. Build your `.ts2` files again. The new VM rejects a module that was built with 0.1.0 with `bad-version`.
+   Make files from `ts2vault compile` again too, together with the VM wasm.
+3. **If you build the VM with a key of your own (`TS2VAULT_KEY_B`), build it again too.** Switch your
+   ts2vault source to v0.2.0 (`git fetch --tags && git checkout v0.2.0`),
+   [build it](docs/quickstart.en.md#5-build-for-production) with the same key, and replace the
+   `ts2vault_vm.wasm` in your app. With the old VM, `vite build` stops with `key mismatch or stale VM`.
+4. **Go through your uses of `&&` and `||`.** Their values changed, and the build does not point out every
+   place. "Changed" below says where to look and what to write.
 
 ### Added
 
@@ -34,12 +51,12 @@ with `bad-version`. After updating the packages, build your `.ts2` files again. 
   - [`Math.*`](docs/language.en.md#math): `Math.max` and `Math.min` with any number of arguments,
     `Math.abs`, `Math.sign`, `Math.imul`, `Math.pow`, and `Math.floor`, `Math.ceil`, `Math.round` and
     `Math.trunc` to round a division. In a form such as `Math.round(cents * bps / 10000)` the product is
-    computed in 64 bits, so large amounts do not overflow.
+    computed in 64 bits, so the result is right whenever it fits in an i32 itself.
   - Powers of runtime values, `x ** 2` and `x **= 2` (the exponent is a constant of 0 or more).
   - The `.length` of an array and of a `const` array.
-  - Rounding that would not give TypeScript's number, such as `Math.round(x)` without a division inside or
+  - Rounding after the fraction is already gone, such as `Math.round(x)` without a division inside or
     `Math.floor(a / b / c)` with one too many, is a compile error that shows what to write instead. The
-    error for multiplying by a decimal shows it in integers too: `* 5 / 10` for `* 0.5`.
+    error for an expression such as `x * 0.5` shows it in integers too: `* 5 / 10`.
 - **`boolean` with `true` and `false`** (M85), for state, arrays, `const`, locals, parameters and return
   values ([Booleans](docs/language.en.md#booleans)). Putting a number in one is an error, as in TypeScript,
   that says what to write instead (`hp != 0`). The host's `set()` and `initial` take `true` and `false`
@@ -49,22 +66,27 @@ with `bad-version`. After updating the packages, build your `.ts2` files again. 
   `const LIVES: i32 = HARD ? 1 : 3;`.
 - **Presets for the strength of the protection, `profile`** (M83). `compile()` and the Vite plugin take
   `none`, `light`, `balanced` (the default, as strong as before) or `max`. The plugin's `overrides` change
-  it per file.
+  it per file. The plugin also takes `weave`, `fuse` and `splitDepth` one by one now (0.1.0 ignored them).
 
 ### Changed
 
 - **`&&` and `||` have the value they have in TypeScript** (M85). It used to be 0 or 1 always, and is now
   that of the operand that decided: `x = limit || 10` is 5 if `limit` is 5, where it used to be 1. Between
-  comparisons or `!` it is 0 or 1 as before, and as the condition of an `if` or a `?:` nothing changes.
-  **If you join plain numbers with `&&` or `||` and use the result as 0 or 1**, write
-  `(flags & 4) != 0` for `flags & 4`. The build does not point out the places that join two numbers, so look
-  for `&&` and `||` outside conditions: in an assignment, a `return`, an argument, or a comparison such as
-  `=== 1`.
+  comparisons or `!` it is 0 or 1 as before, and as the condition itself of an `if` or a `?:` nothing changes.
+  - **Where you need the 0 or 1 that you had, make the number a comparison**: `(flags & 4) != 0` for
+    `flags & 4`, and `a > b && n != 0` for `a > b && n`.
+  - **The build does not point out every place.** It is silent where two numbers are joined, and where the
+    value goes into a calculation or a comparison, as in `100 * (a > b && n)`, `x += a > b && n` and
+    `(a > b && n) === 1`. Look for `&&` and `||` anywhere but as a condition itself: in an assignment, the
+    initializer of a `const` or an enum member, a `return`, an argument, an index, a calculation, a `switch`,
+    or a comparison such as `=== 1`.
 - **A value that can be a boolean or a number**, such as `a > b && n`, is a compile error in an `i32`
   variable, parameter, return value or index (M85). So is `as i32` on it, and comparing it by `===`, `!==`
   or `switch` where that could compare `false` with 0 or `true` with 1. TypeScript tells these apart and
-  would give another result. Make it a number with `+(a > b && n)`, or compare with `==`
-  ([Booleans](docs/language.en.md#booleans)).
+  would give another result ([Booleans](docs/language.en.md#booleans)). For the 0 or 1 of 0.1.0, write
+  `a > b && n != 0` as above. The `+(a > b && n)` that the error suggests has the value of `n`, as in
+  TypeScript, which is not what 0.1.0 gave. In a comparison with 0, `==` instead of `===` gives the same
+  result as before.
 - A local or a `const` without a type is a `boolean` if its initializer is one, such as a comparison or
   `!` (M85). After `let hit = a > b;`, `hit = 5;` is an error, as in TypeScript. Give a variable that
   holds numbers the type `: i32`.
@@ -80,8 +102,9 @@ with `bad-version`. After updating the packages, build your `.ts2` files again. 
 
 ### Security
 
-- The seeds of a build come from the random numbers of Web Crypto. A build that sets its own seeds is
-  unchanged.
+- The seeds of a build come from the random numbers of Web Crypto. Seeds that you set yourself are used as
+  before. (The module's bytes still differ from 0.1.0 for the same seeds, because the bytecode version
+  changed.)
 - One value of `layoutSeed` out of 2^32 left the opcodes almost in their original order. It no longer
   does.
 - A module over 16 MiB is rejected with `truncated` before any memory is reserved for it, so that data
@@ -381,5 +404,6 @@ These changes need action if you used `main` before the first tag.
   not make it impossible.** See [docs/security.en.md](docs/security.en.md) for the
   threat model.
 
-[Unreleased]: https://github.com/daiki-moritake/ts2vault/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/daiki-moritake/ts2vault/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/daiki-moritake/ts2vault/releases/tag/v0.2.0
 [0.1.0]: https://github.com/daiki-moritake/ts2vault/releases/tag/v0.1.0
