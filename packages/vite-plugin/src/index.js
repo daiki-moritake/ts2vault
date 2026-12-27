@@ -9,8 +9,8 @@
 // The returned `logic` object carries EVERYTHING the runtime needs — the
 // encrypted bytecode, the build seed, the state-slot name map, AND where to get
 // the VM wasm — so the app never hand-wires `fetch(wasmUrl)` or threads the seed by
-// hand. The plaintext .ts2 never reaches the browser; only the encrypted bytes
-// (base64 in the emitted JS) and the opaque wasm do.
+// hand. A production build contains the encrypted bytes (base64 in the emitted JS)
+// and the wasm, but not the .ts2 source.
 //
 // Options (all optional):
 //   wasm        "plain" | "obfuscated" | "<absolute-or-cwd-relative path>"

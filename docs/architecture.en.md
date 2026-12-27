@@ -54,7 +54,7 @@ An analyst faces two walls.
    itself never appears as an instruction stream. The interpreter dispatches through a table shuffled
    at runtime.
 2. **The custom-ISA wall** — the logic is laid into linear memory as encrypted custom bytecode that
-   only the custom VM can interpret. The byte of each instruction differs per build, control flow is
+   the custom VM interprets. The byte of each instruction differs per build, control flow is
    flattened, and the data (constants) and operations are obfuscated as well.
 
 There are two stages of obfuscation. The **bytecode stage** (on the compiler side; hides the flow and

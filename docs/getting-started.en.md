@@ -62,8 +62,8 @@ Saving a `.ts2` file compiles it again automatically.
 
 With the plugin in `vite.config.js`, you can write `import logic from "./logic/price.ts2?vault"`.
 `logic` holds the encrypted bytecode, the seed that decrypts it, the table of slot names and the
-location of the VM's wasm, and you hand it to the runtime as it is. The `.ts2` source code never
-reaches the browser.
+location of the VM's wasm, and you hand it to the runtime as it is. A production build
+does not contain the `.ts2` source code (the dev server sends source lines, to show errors).
 
 ```js
 // vite.config.js

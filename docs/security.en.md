@@ -12,8 +12,8 @@ layer, see [bytecode.en.md](bytecode.en.md) / [architecture.en.md](architecture.
 
 | Target | ts2vault's stance |
 | --- | --- |
-| Static analysis of the bundle | **Defended** (no plaintext ships; even after decryption you must recover the instruction set, undo flattening, and strip the obfuscation) |
-| Patching / tampering (decrypt and rewrite instructions) | **Defended** (a self-verifying digest catches it at load and during execution) |
+| Static analysis of the bundle | **Made harder** (no plaintext ships; even after decryption you must recover the instruction set, undo flattening, and strip the obfuscation) |
+| Patching / tampering (decrypt and rewrite instructions) | **Made harder** (a self-verifying digest catches it at load and during execution, unless the digest is rebuilt to match) |
 | Offline decryption from the bundle seed | **Made harder** (the split key's `seedB` is not in the JS. It is in the wasm, which the browser downloads too, so it takes analyzing the wasm to get it) |
 | Runtime dynamic tracing (observing instruction by instruction) | **Not defended** (stated honestly: obfuscation raises cost, it does not make analysis impossible) |
 | Cryptographically *hiding the logic* (e.g. iO) | **Not a goal** (§10; impossible in principle under the executor-is-adversary model, and iO does not fit either — see below) |
@@ -147,8 +147,9 @@ The decryption key is a split key, derived from `key_schedule3(seedA, seedB, non
   and decrypt offline" shortcut. In the default VM it is an ordinary constant in the
   wasm; only the opt-in LLVM build (§3) obfuscates the code around it.
 - **`nonce`** — per-session/per-build key rotation (default `0` = identity, for
-  backward compatibility). Analyzing one blob does not yield a key reusable for
-  other sessions.
+  backward compatibility). Modules with a different `nonce` have a different key. The
+  `nonce` is in the bundle in plain text, though, so it is no protection once somebody knows
+  the key of one module.
 
 For a hardening release, pass the same `TS2VAULT_KEY_B` (a u32 in decimal or `0x`
 hex) as an environment variable to **both** the wasm build and the plugin, for a
@@ -275,8 +276,7 @@ part of what flattening and decoys are for.
 
 ## 8. Measured, not asserted
 
-Obfuscation is usually only **argued "strong" in prose**. `npm run deobf-cost` counts
-instead what the two layers that inflate arithmetic, handler fusion (FUSE) and dummy
+`npm run deobf-cost` counts what the two layers that inflate arithmetic, handler fusion (FUSE) and dummy
 ops, add to a **default build**. It compiles nine programs from this repository 100
 times each and compares the number of VM instructions with the same builds without the
 two layers.
@@ -302,17 +302,22 @@ Method and limits: [design/deobf-cost-metric.en.md](design/deobf-cost-metric.en.
 ## 9. Equivalence certificate (did obfuscation break the logic?)
 
 The thing an author fears most about heavy obfuscation is that it got **stronger but
-quietly changed behaviour**. ts2vault can emit a build-time **equivalence certificate**
-(dev tooling; it does not ship and does not change the emitted module bytes). For
-honesty it labels **two halves of different scope** explicitly.
+quietly changed behaviour**. In the ts2vault repository, `npm run certify` prints an
+**equivalence certificate** (dev tooling; the packages do not contain it, and it does not
+change the emitted module bytes). Despite the name, for the module as a whole it is a test.
+For honesty it labels **two halves of different scope** explicitly.
 
-- **Differential (N seeds)** — the real "same function?" answer. It runs the **actual
-  module**, compiled with the shipping options (flatten + fuse on), on the real wasm VM
-  against an **AST interpreter that shares nothing with the compiler** (`fuzz/reference.js`),
-  comparing trap, state and draw tick by tick over N seeds × T ticks. It is the only half
-  that drives the shipped artifact end to end: control flow, loops, CALL, state across
-  ticks, traps and draw. But it is **sampling, not proof** — it cannot see a divergence on
-  an input or branch it never reaches. A **minimum compared-tick floor** is part of the
+- **Differential (N seeds)** — the real "same function?" answer. It compiles the source
+  again with the default options (flatten + fuse on), runs that **complete module** on the real
+  wasm VM against an **AST interpreter written separately from the compiler**
+  (`fuzz/reference.js`), and compares trap, state and draw tick by tick over N seeds × T ticks.
+  It is the only half that runs control flow, loops, CALL, state across ticks, traps and draw.
+  It uses ten fixed seeds and the default key, so the modules are made in the same way as the
+  one you ship but are not the same bytes; builds with another `profile` or other dials are not
+  covered. The interpreter loads no code of the compiler; the two share only the TypeScript
+  parser. Some built-ins, such as `isqrt` and `avg`, follow the same formula on both sides,
+  though, so a mistake in the formula itself would not show. And it is **sampling, not
+  proof** — it cannot see a divergence on an input or branch it never reaches. A **minimum compared-tick floor** is part of the
   pass condition, so a short-circuited run cannot masquerade as a near-zero-coverage
   "pass". As a **sensitivity self-check**, every run also pushes a **deliberately broken
   VM** (one state slot bit-flipped) through the same differential harness and confirms it
@@ -324,13 +329,15 @@ honesty it labels **two halves of different scope** explicitly.
   (FUSE/MBA/const-split/weave) preserve the kernel's value. This can only run on a
   `flatten:false` re-compile — on the shipped `flatten:true` the lift stops at the
   comparison/dispatcher ops. So the SMT half proves **emission === emission** (the layers
-  preserve arithmetic), not the shipped module or the frontend lowering. It also cites the
-  standing `provePool`/`proveFuse` proofs (every MBA rewrite and the whole FUSE
-  superoperator proven over 2³² inputs).
+  preserve arithmetic), not the shipped module or the frontend lowering. It covers 24
+  calculations with a single add, subtract, multiply, bitwise or shift operation (the same
+  whatever the source). Separately, the compiler's tests prove every MBA rewrite of add,
+  subtract, multiply, and, or and xor, and the FUSE superoperator, over all inputs. The
+  rewrites of division and modulo are only tested on chosen values, not proven.
 
 The honest split: **SMT = emission ≡ emission** (layers preserve arithmetic, all inputs);
-**differential = independent source-model ≡ shipped VM** (sampled). Only the differential
-half rests on an independent oracle and only it touches the shipped flatten:on artifact.
+**differential = separately written interpreter ≡ real VM** (sampled). Only the differential
+half compares with another implementation, and only it runs the default flatten:on build.
 The **residual risk that slips past both** (a miscompile only under flatten:true *and* only
 on inputs the N seeds miss) is stated, not hidden. It does **not** claim the program is
 proven equivalent. Mechanism and boundary:

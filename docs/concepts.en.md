@@ -21,12 +21,12 @@ which fails offline or low-latency requirements. What you actually want is to
 
 Write the logic you want to protect in a subset of TypeScript (`.ts2`) and
 compile it at build time to a **custom bytecode**. That bytecode is encrypted,
-polymorphized, and control-flow-flattened, and only the **custom wasm VM** can
-run it.
+polymorphized, and control-flow-flattened, and a **custom wasm VM** runs it.
 
-- The browser receives only encrypted bytes (no plaintext `.ts2`, no intermediate JS).
+- In a production build the protected logic arrives as encrypted bytes (no `.ts2` source and no
+  JS version of it). The names of the state variables and the seed are in the bundle in plain text.
 - Decompiling the `.wasm` reveals only a generic VM interpreter; your logic lives
-  in linear memory merely as "data for a private instruction set."
+  in linear memory merely as "data for a custom instruction set."
 - An analyst must first recover the instruction set, undo the flattening, strip
   polymorphism / MBA / dummy ops, and then deal with tamper detection and key rotation.
 
@@ -36,32 +36,50 @@ costlier**. For the defense mechanisms and threat model, see [security.en.md](se
 ## How it compares (honestly)
 
 The obvious question is "how is this different from javascript-obfuscator?" This is
-a **capability** comparison — no invented "N× stronger" or "hours to crack" numbers
-(that fabrication is exactly the dishonesty this project rejects). Where competitors
-are stronger, it says so.
+a **capability** comparison, without unfounded numbers such as "N× stronger" or "hours to
+crack". Where other tools are better, it says so. The columns of the other tools are what
+their official pages said on 2026-12-28 (listed below the table). "Not found" means that those
+pages do not say; it does not mean that the feature is missing.
 
-| Aspect | ts2vault | javascript-obfuscator / obfuscator.io | Jscrambler | bytenode |
-| --- | --- | --- | --- | --- |
-| How the logic runs | **custom-opcode data** interpreted by a custom VM | transformed **JS, still JS** | transformed JS, still JS | **V8 bytecode** (a documented format) run by Node |
-| Per-build polymorphism | ✅ seed shuffles opcodes, keys, layout | partial (seed-dependent) | ✅ | ❌ (deterministic) |
-| Tamper detection | ✅ self-verifying digest (load + runtime) | limited (self-defending) | ✅ (RASP) | ❌ |
-| **Obfuscation measured** | ✅ instructions added to default builds, checked in CI ([what the number means](design/deobf-cost-metric.en.md)) | ❌ (argued in prose) | ❌ (no published figure) | ❌ |
-| **Equivalence proven** | ✅ independent-oracle differential + SMT | ❌ | ❌ | n/a |
-| Published threat model | ✅ [security.en.md](security.en.md) | partial | documented (paid) | ❌ |
-| Runtime target | browser (wasm client) | browser / Node | browser / Node / mobile | **Node only** (no browser) |
-| License / price | MIT (free, OSS) | MIT (free, OSS) | commercial (paid) | MIT (free, OSS) |
+| Aspect | ts2vault | javascript-obfuscator | obfuscator.io VM obfuscation | Jscrambler | bytenode |
+| --- | --- | --- | --- | --- | --- |
+| How the logic runs | custom bytecode run by a **wasm VM** | transformed JS | custom bytecode run by a VM written in JavaScript | transformed JS, with an option to run chosen parts on a VM | V8 bytecode run by Node.js / Electron |
+| Code it takes | **must be rewritten in `.ts2`** (32-bit integers and booleans only) | ordinary JS | ordinary JS | ordinary JS | ordinary JS |
+| Differs per build | ✅ order of the opcodes, keys, layout | ✅ random by default (a seed makes it repeatable) | ✅ | ✅ | not found |
+| Tamper detection | ✅ at load and every 240 ticks | ✅ `selfDefending` | ✅ | ✅ | not found |
+| Amount of obfuscation measured | instructions added to default builds, checked in CI ([what the number means](design/deobf-cost-metric.en.md)) | not found | not found | rates its transformations (potency and so on); no measured figures found | n/a |
+| **Checks that results do not change** | comparison with a separately written implementation (testing), and SMT proofs for some operations ([scope](security.en.md#9-equivalence-certificate-did-obfuscation-break-the-logic)) | tests in the public repository that run obfuscated code | says that it tests on current browsers, and tells users how to compare before and after | says that it tests against libraries and browser versions | n/a |
+| States its limits | threat model in [security.en.md](security.en.md) | the comparison in the README names weaknesses | in the docs | not found | in the README |
+| Runs in | browser (wasm) | browser / Node.js | browser / Node.js | browser / Node.js / mobile | Node.js / Electron |
+| License / price | MIT (free) | BSD-2-Clause (free) | paid service (from $19 a month, billed monthly; free quota of 25 MB in total) | commercial (no price found) | MIT (free) |
 
-**Where competitors are stronger (honestly):** `bytenode` runs at native V8 speed
-with no extra VM layer (but its protection rests on the known V8 bytecode format and
-it cannot run in a browser). `Jscrambler` is a mature commercial product with RASP,
-mobile support, and support contracts. `javascript-obfuscator` is the easiest to
-adopt and fits "obfuscate my JS as-is."
+Pages read:
+the README and the tests of [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator);
+obfuscator.io's [pricing](https://obfuscator.io/pricing), [FAQ](https://obfuscator.io/docs/faq) and [testing guide](https://obfuscator.io/docs/testing);
+Jscrambler's [product page](https://jscrambler.com/code-integrity/), [release history](https://jscrambler.com/whats-new/), [FAQ](https://docs.jscrambler.com/code-integrity/faq) and [browser compatibility](https://docs.jscrambler.com/code-integrity/documentation/browser-compatibility);
+the README of [bytenode](https://github.com/bytenode/bytenode).
+Jscrambler's list of transformations needs a login, so we did not read it.
 
-**The axis only ts2vault has** is virtualizing the logic into **custom-VM data**
-rather than leaving it as JS (a known stall point for LLM-driven reversing) *and*
-**measuring, proving and CI-regressing its own obfuscation** (security.en.md §8/§9).
-The trade-off is real: **integers and booleans only**, in the browser client only (see below), so for
-obfuscating a whole JS app as-is, the alternatives fit better.
+**Where other tools are better:** all of them take ordinary JS as it is.
+`javascript-obfuscator` is free, runs offline, and has plugins for the common bundlers.
+obfuscator.io's VM obfuscation turns your code into custom bytecode without a rewrite.
+`Jscrambler` is a commercial product with support. With `bytenode`, V8 runs the code itself, so
+there is no extra VM layer. For a desktop app, look at other ways first: `bytenode` on Electron,
+or writing the logic in Rust on Tauri.
+
+**Neither running logic on a custom VM nor testing the obfuscated result is unique to
+ts2vault.** obfuscator.io and Jscrambler have a VM option, and so do open-source tools such as
+[KrakVm](https://github.com/krakes-dev/KrakVm) and
+[KProtect](https://github.com/yang-zhongtian/KProtect). What ts2vault offers is this:
+
+- The way it checks. It **compares the obfuscated result with a separately written
+  implementation, and proves some of the operations with SMT**. The code of the checks is
+  public too, so anyone can run them ([security.en.md](security.en.md) §9).
+- It is MIT-licensed, and you build the VM yourself, with your own key. No outside service is
+  involved.
+
+In return it handles **32-bit integers and booleans only** and needs a rewrite (see below). To
+obfuscate a whole JS app as it is, the other tools fit better.
 
 ## Not just for games — general use cases
 

@@ -86,7 +86,7 @@ const DICT = {
 
     // Bytecode pane
     bytecodeIntro:
-      "The module is <strong>encrypted at rest</strong> (XOR keystream from a split key) and uses a <strong>per-build opcode permutation</strong>, so the bytes below differ every compile and reveal no opcodes. This is what ships to the client.",
+      "The module is <strong>encrypted at rest</strong> (XOR keystream from a split key) and uses a <strong>per-build opcode permutation</strong>, so the bytes below differ every compile and cannot be read as instructions without decrypting them. This is what ships to the client. The playground uses the public default key; set your own for a release.",
     bcVersion: "bytecode VERSION",
     bcModuleSize: "module size",
     bcPlaintextSize: "plaintext size",
@@ -213,7 +213,7 @@ const DICT = {
 
     // Bytecode pane
     bytecodeIntro:
-      "モジュールは<strong>静止時に暗号化</strong>されており（分割鍵による XOR キーストリーム）、<strong>ビルドごとのオペコード置換</strong>を使うため、下のバイト列はコンパイルのたびに変わり、オペコードを一切明かしません。これがクライアントへ配布されるものです。",
+      "モジュールは<strong>静止時に暗号化</strong>されており（分割鍵による XOR キーストリーム）、<strong>ビルドごとのオペコード置換</strong>を使うため、下のバイト列はコンパイルのたびに変わり、復号しなければ命令として読めません。これがクライアントへ配布されるものです。プレイグラウンドは公開の既定の鍵を使います。リリースでは自分の鍵を設定してください。",
     bcVersion: "バイトコード VERSION",
     bcModuleSize: "モジュールサイズ",
     bcPlaintextSize: "平文サイズ",

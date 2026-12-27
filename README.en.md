@@ -9,24 +9,29 @@ bytecode (Japanese / English toggle; locally, `npm run playground`).
 
 **A client-side logic-protection toolchain that mechanically checks its
 obfuscation did not break your logic.** It seals the integer logic you want to
-protect inside an encrypted custom bytecode + a homegrown wasm VM, and uses an
-independent implementation and an SMT solver to verify the result did not
-change — failing CI if it ever does. It also measures how much obfuscation it added.
+protect inside an encrypted custom bytecode + a homegrown wasm VM. This repository's CI
+checks that obfuscation does not change what the code computes, by comparing it with a
+separately written implementation and by using an SMT solver. It also measures how much
+obfuscation was added. It fails if a result differs or if that amount drops.
 
-Write the logic you want to protect in a subset of TypeScript (`.ts2`). At build
-time it compiles to a custom bytecode that is encrypted, polymorphized, and
-control-flow-flattened — and only the custom wasm VM can run it. No plaintext
-ever reaches the browser. In devtools you see only a `<canvas>` or minimal DOM
-and a meaningless array of numbers in linear memory.
+Write the logic you want to protect in a subset of TypeScript (`.ts2`). It compiles to a
+custom bytecode that is encrypted, polymorphized, and control-flow-flattened, and a custom
+wasm VM runs it. **It has 32-bit integers and booleans only.** You cannot pass in existing JS or
+TS as it is: the part you want to protect has to be rewritten in `.ts2`.
 
-> **Why "prove" it.** Every obfuscator makes code harder to read, but you
-> normally cannot tell whether it quietly broke your logic. ts2vault uses an
-> independent implementation that shares no code with the compiler, plus an SMT
-> solver, to check mechanically that the result is unchanged across obfuscation —
-> and it fails CI if it degrades. As far as we found, no other JS obfuscator does
-> this. Running instructions on a custom VM also raises the cost of analysis, but
-> obfuscation **raises that cost; it does not make analysis impossible**, and logic
-> that can live on a server belongs on the server ([threat model](docs/security.en.md)).
+A production build does not contain the `.ts2` source (the dev server does send source lines, to
+show errors). The rest of your app's JS, the VM's `.wasm`, the names of the state variables, and
+the input and output values stay visible in devtools.
+
+> **Why check it.** Every obfuscator makes code harder to read, but you
+> normally cannot tell whether it quietly broke your logic. ts2vault compares the
+> results with an implementation written separately from the compiler (testing). It also uses
+> an SMT solver (a tool that checks a formula for every possible input) to prove that
+> obfuscating additions, subtractions, multiplications, bit operations and shifts does not
+> change their value. Division, branches and loops are not covered by the proof, only by the
+> tests. Obfuscation **raises the cost of analysis; it does not make analysis impossible**, and
+> logic that can live on a server belongs on the server ([threat model](docs/security.en.md),
+> [comparison with other tools](docs/concepts.en.md#how-it-compares-honestly)).
 
 ---
 
@@ -40,24 +45,25 @@ and a meaningless array of numbers in linear memory.
 
 ---
 
-## 🔬 The measurement trilogy — obfuscation measured & proven, not asserted
+## 🔬 The measurement trilogy — obfuscation measured & checked, not asserted
 
 Every obfuscator makes code harder to read. But **how do you know it didn't
 quietly break your logic?** Answering that first is the heart of ts2vault. It
-also measures how much obfuscation is really in the build you ship, and fails CI
-if either answer gets worse.
+also measures, on programs in this repository, how much obfuscation a default build
+contains. This repository's CI fails if either answer gets worse.
 
-Most obfuscation tools only **argue "strong" in prose**; they do not show the
-logic still works. ts2vault does: it **proves its obfuscation did not break your
-logic with its own verification stack (a Z3 SMT solver + a differential fuzzer),
-and CI-regresses it.** This is the project's core value, and we know of no other
-JS obfuscation tool that does it.
+ts2vault **checks that its obfuscation did not break the logic, with a differential fuzzer
+(testing) and the Z3 SMT solver (proofs for some operations).** This is the project's core
+value. The checks are development tools of this repository; the packages do not contain them. To
+check your own `.ts2`, run `npm run certify -- --file mine.ts2` in the repository. The
+differential test runs on your file; the SMT proof covers the same 24 small calculations
+whatever the file.
 
 | | Question | How it answers |
 | --- | --- | --- |
 | **① De-obfuscation cost** | How much is there to strip? | Builds nine real programs with the default options and counts VM instructions: handler fusion (FUSE) and dummy ops make a module **2.3× on average** as long as without them. CI fails if that drops. It is an amount of code, not a measure of difficulty |
 | **② Protection report** | What was applied? | Per-module tally of the obfuscation that fired (MBA substitutions, FUSE fusions, const splits, plaintext immediates = 0). A **byte-identical side channel** |
-| **③ Equivalence certificate** | Did it break the logic? | **Independent-oracle differential** (an AST interpreter sharing nothing with the compiler vs the real VM, N seeds) + **SMT** (proves the obfuscation layers preserve the arithmetic over all inputs) |
+| **③ Equivalence certificate** | Did it break the logic? | **Differential testing** (an AST interpreter written separately from the compiler vs the real VM, N seeds) + **SMT** (for 24 one-operation calculations, proves over all inputs that obfuscation keeps the value; no division) |
 
 Certificate ③ reproduces verbatim from one command on your machine (this is the real
 full output, not an excerpt; only the last paragraph has line breaks added):
@@ -109,7 +115,7 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
 | A compute core that **reduces to integer math** (checks, scoring, physics, rules) | Code whose main job is strings, crypto, or network I/O       |
 | Logic that **must live on the client** but whose internals you don't want exposed | Logic you could put on the server (then put it on the server) |
 | Sealing **part** of an app (just the core you want to protect) | Replacing a whole app wholesale                              |
-| Raising the **cost** of static analysis, LLM analysis, and tampering | Wanting a guarantee that it "can never be broken" (none exists) |
+| Raising the **cost** of static analysis and tampering         | Wanting a guarantee that it "can never be broken" (none exists) |
 
 > Client-side protection is **one layer of defense in depth**, not a replacement
 > for server-side enforcement. Use it as a layer that makes analysis expensive,
@@ -124,19 +130,20 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
   tick runs they are not: someone who stops the VM in the middle of one sees them all
   ([what is and is not hidden](docs/security.en.md#4-tamper-detection)).
 - **Tamper detection** — a self-verifying digest is embedded in the module and
-  checked at load and during execution, rejecting patch attacks that decrypt and
-  rewrite instructions.
-- **Key rotation** — the decryption key can be rotated per session/build, so
-  analyzing one blob does not carry over to other sessions.
+  checked at load and every 240 ticks. Changed instructions are rejected unless the
+  digest is rebuilt to match.
+- **Key rotation** — a `nonce` can change the decryption key per build (off by default; per
+  session it needs a server of your own that encrypts again). The `nonce` is in the bundle
+  in plain text, so it is no protection once somebody knows the key of one module.
 - **A type-safe input language** — `.ts2` is a real TypeScript subset. `Math.max(a, b)` and
   `Math.round(a * b / c)` are written as in TypeScript, and give the same number as long as
   it fits in an `i32`. Anything outside the subset becomes a compile error with line/column
   and a caret. In VS Code, [two small files](docs/language.en.md#editor-completion-setup)
   give you completion.
-- **Obfuscation measured & proven** — strength is not argued in prose: the project
+- **Obfuscation measured & checked** — strength is not argued in prose: the project
   counts what the obfuscation adds to a default build and guards it in CI (①),
   surfaces what was applied (②), and checks that it did not break the logic, by proof
-  for the arithmetic layers and by testing for the whole module (③). See the
+  for some operations and by testing for the whole module (③). See the
   **🔬 measurement trilogy** above.
 - **One plugin does the wiring** — `@ts2vault/vite` takes care of everything from
   compiling to serving the VM's wasm. The packages are not on npm yet, so you install them
@@ -166,7 +173,7 @@ npm test             # the Rust, compiler, plugin and runtime tests
 # 🔬 the measurement trilogy, right now (= feel the project's core value)
 npm run deobf-cost         # ① count what the obfuscation adds to a default build
 npm run protection-report  # ② tally what this one compile obfuscated (no wasm/Z3 needed)
-npm run certify            # ③ prove obfuscation didn't break the logic — equivalence certificate (needs build:vm)
+npm run certify            # ③ check that obfuscation didn't break the logic — equivalence certificate (needs build:vm)
 ```
 
 > `certify`/`deobf-cost` use Z3 (a devDependency), and `certify` needs the VM wasm
@@ -250,6 +257,12 @@ VM on every run. The browser tests of the packages run in Chromium, Firefox and 
 production, but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
+The code and the documents are written together with AI (Claude). The reference
+implementation behind the checks is separate code from the compiler, but not the work of a
+different person or team. To show that the check can find a mistake, every `npm run certify`
+also compares a VM whose results were altered on purpose, and has to reject it (CI's tests run
+this too).
+
 <details>
 <summary>Implemented milestones (M1–M85)</summary>
 
@@ -266,7 +279,7 @@ deep-dive (M44-C…H, up to a full-i32 SMT/Z3 proof), M45 handler semantic mergi
 helpers, M47 integer square root `isqrt` (bytecode v9), M48–M50 playground polish
 (shareable links, static GitHub Pages deploy), and the **measurement trilogy**
 (M53 de-obfuscation cost metric, M54 protection report, M55 equivalence
-certificate) that turns obfuscation from asserted to measured & proven. Since then
+certificate) that turns obfuscation from asserted to measured & checked. Since then
 the work has been about getting ready for a release: the `ts2vault compile` CLI for use
 without Vite (M65), more recipes (M66), CI on GitHub-hosted runners and automatic
 releases (M68–M71, M82), a more robust runtime and compiler (M72, M73), protection claims
