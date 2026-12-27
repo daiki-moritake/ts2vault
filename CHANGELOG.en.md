@@ -24,7 +24,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- The seeds of a build come from the random numbers of Web Crypto. A build that sets its own seeds is
+  unchanged.
+- One value of `layoutSeed` out of 2^32 left the opcodes almost in their original order. It no longer
+  does.
+- A module over 16 MiB is rejected with `truncated` before any memory is reserved for it, so that data
+  of absurd size cannot crash the VM.
 
 ## [0.1.0] - 2026-12-27
 
