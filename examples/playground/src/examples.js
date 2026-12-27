@@ -33,6 +33,36 @@ export function tick(): void {
 `,
   },
   {
+    nameKey: "exPriceName",
+    blurbKey: "exPriceBlurb",
+    initial: { "qty[0]": 3, "qty[1]": 2, "qty[2]": 1 },
+    source: `// Written as in ordinary TypeScript. Every value is an i32, so money is in cents.
+const PRICE: i32[] = [1250, 899, 19999];
+const TAX_BPS: i32 = 880;   // 8.8% (1 is 0.01%)
+
+let qty: i32[3];            // how many of each
+
+let subtotal: i32;
+let tax: i32;
+let total: i32;
+let average: i32;           // per item
+
+export function tick(): void {
+  let items: i32 = 0;
+  subtotal = 0;
+  for (let i: i32 = 0; i < PRICE.length; i++) {
+    items += qty[i];
+    subtotal += PRICE[i] * qty[i];
+  }
+  // The division belongs inside Math.round(): outside of it, / drops the fraction.
+  // The product before it may be larger than an i32.
+  tax = Math.round(subtotal * TAX_BPS / 10000);
+  total = subtotal + tax;
+  average = Math.round(subtotal / Math.max(items, 1));
+}
+`,
+  },
+  {
     nameKey: "exCounterName",
     blurbKey: "exCounterBlurb",
     initial: {},

@@ -112,3 +112,40 @@ export function foldFixedPointBin(op, a, b, s) {
   }
   return undefined;
 }
+
+// Fold a `MULDIV` (vm.rs h_muldiv): a * b / d, rounded by `mode` (opcodes.js ROUNDING),
+// with a 64-bit product. Returns the wrapped i32 result, or DIV_BY_ZERO for d === 0.
+export function foldMulDiv(a, b, d, mode) {
+  if ((d | 0) === 0) return DIV_BY_ZERO;
+  const p = BigInt(a | 0) * BigInt(b | 0);
+  const bd = BigInt(d | 0);
+  let q = p / bd; // toward zero
+  const r = p % bd;
+  const above = r !== 0n && r < 0n === bd < 0n; // the exact quotient is above q
+  const below = r !== 0n && !above;
+  const twice = 2n * (r < 0n ? -r : r);
+  const whole = bd < 0n ? -bd : bd;
+  switch (mode & 3) {
+    case 1:
+      if (below) q -= 1n;
+      break;
+    case 2:
+      if (above) q += 1n;
+      break;
+    case 3: // a half goes up
+      if (above && twice >= whole) q += 1n;
+      if (below && twice > whole) q -= 1n;
+      break;
+  }
+  return Number(BigInt.asIntN(32, q));
+}
+
+// `a ** n` for n >= 0, with every product wrapped to 32 bits like `*`.
+export function powI32(a, n) {
+  let r = 1;
+  for (; n > 0; n >>>= 1) {
+    if (n & 1) r = Math.imul(r, a);
+    a = Math.imul(a, a);
+  }
+  return r;
+}

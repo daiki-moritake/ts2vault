@@ -97,7 +97,7 @@ const bitsAdvice = (path) =>
 test("unsigned shift: every operator said to need no `>>> 0` gives TypeScript's bits without it", () => {
   const [, inMessage] = messageOf(shifting("x = x >>> 0;")).match(/matter \((.*?)\), leave it out/);
   const named = [
-    ["the message", inMessage.replace("* in place of Math.imul", "Math.imul").split(/[\s,]+|and /)],
+    ["the message", inMessage.split(/[\s,]+|and /)],
     ...GUIDES.map((path) => {
       const [, list] = bitsAdvice(path).match(/`>>> 0`([^(（]*)/);
       return [path, codeIn(list).flatMap((code) => code.split(" "))];
@@ -109,7 +109,7 @@ test("unsigned shift: every operator said to need no `>>> 0` gives TypeScript's 
     for (const op of operators) {
       const [typescript, ts2] =
         op === "Math.imul"
-          ? ["Math.imul(x >>> 0, y >>> 0)", "x * y"]
+          ? ["Math.imul(x >>> 0, y >>> 0)", "Math.imul(x, y)"]
           : op === "~"
             ? ["~(x >>> 0)", "~x"]
             : [`(x >>> 0) ${op} (y >>> 0)`, `x ${op} y`];

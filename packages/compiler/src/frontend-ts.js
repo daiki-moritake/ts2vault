@@ -20,13 +20,14 @@
 //     for (let i: i32 = 0; i < 3; i = i + 1) { ... }   // for loop (-> while)
 //     if (hp <= 0) { ... } else { ... }
 //   }
-// Expressions: + - * / %, unary - and !, comparisons (== === != !== < <= > >=),
-//   logical && || (see note), min(a,b), max(a,b), user function calls, integer
+// Expressions: + - * / % and ** by a constant, unary - and !, comparisons (== ===
+//   != !== < <= > >=), logical && || (see note), min(a,b), max(a,b) and the other
+//   built-ins, Math.* (math.js), array.length, user function calls, integer
 //   literals, state/local identifiers, parentheses.
 // Statements: assignment (incl. compound += -= *= /= %=), local `let` decls,
 //   draw calls, if/else, while, for, return, blocks.
-// Not supported (clear error): other types, any/unions, floats, strings,
-//   ~, member access, do loops, recursion-via-mutual-forward-ref before decl.
+// Not supported (clear error): other types, any/unions, floats, strings, objects,
+//   methods. docs/language.md has the whole subset.
 //
 // Functions (M6): compile to a real VM call frame (CALL/RET). Params and locals
 // live frame-relative on the operand stack (LOADL/STOREL); a call pushes a
@@ -49,10 +50,19 @@
 // so `board[N]` can never reach the next state slot.
 
 import ts from "typescript";
-import { DRAW } from "./opcodes.js";
+import { DRAW, ROUNDING } from "./opcodes.js";
 import { mayTrapOrEffect, irHasCall, isLeafOperand } from "./codegen.js";
-import { foldI32Bin, foldI32Unary, foldFixedPointBin, isqrtI32, DIV_BY_ZERO } from "./i32.js";
+import {
+  foldI32Bin,
+  foldI32Unary,
+  foldFixedPointBin,
+  foldMulDiv,
+  isqrtI32,
+  powI32,
+  DIV_BY_ZERO,
+} from "./i32.js";
 import { hashString, hashBytes, finalizerKey } from "./hash.js";
+import { readMathCall, mathValueError, roundingAround } from "./math.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }. No prototype:
 // it is indexed by names from the source, and `toString` is not a draw call.
@@ -114,6 +124,7 @@ const MAX_FN_LOCALS = 255;
 const MAX_FN_PARAMS = 255;
 // Slot indices are u16 in the bytecode, and so is the module's slot count.
 const MAX_STATE_SLOTS = 65535;
+const INT_MAX = 0x7fffffff;
 // The longest source line an error frame shows whole.
 const MAX_FRAME_WIDTH = 160;
 
@@ -305,6 +316,8 @@ class Builder {
     this.enumScope = null;
     // Names of the top-level consts that have no value yet.
     this.pendingConsts = new Set();
+    // Every top-level declaration: name -> { kind, node }.
+    this.topLevel = new Map();
     this.stmts = []; // tick() body
     this.tickLocals = 0; // local slot count used by tick()
     this.tickSeen = false;
@@ -393,7 +406,7 @@ class Builder {
   // TS. Their passes run at different times, so without this a clash between two
   // kinds would silently resolve to whichever is looked up first.
   checkTopLevel() {
-    const names = new Map(); // name -> { kind, node }
+    const names = this.topLevel;
     const declare = (node, id, kind) => {
       if (!id || !ts.isIdentifier(id)) return; // the declaration's own pass reports it
       const name = id.text;
@@ -669,20 +682,31 @@ class Builder {
   misused(node, name, used) {
     const what = this.lookupLocal(name, node)
       ? "a local i32"
-      : this.arrays.has(name)
-        ? "a state array"
-        : this.globalIndex.has(name)
-          ? "a state slot"
-          : this.constArrays.has(name)
-            ? "a const array"
-            : this.consts.has(name)
-              ? "a const"
-              : this.enums.has(name)
-                ? "an enum"
-                : this.sigs.has(name)
-                  ? "a function"
-                  : null;
+      : this.isEnumMember(name)
+        ? "a member of this enum"
+        : this.arrays.has(name)
+          ? "a state array"
+          : this.globalIndex.has(name)
+            ? "a state slot"
+            : this.constArrays.has(name)
+              ? "a const array"
+              : this.consts.has(name)
+                ? "a const"
+                : this.enums.has(name)
+                  ? "an enum"
+                  : this.sigs.has(name)
+                    ? "a function"
+                    : this.topLevel.get(name)?.kind === "state slot"
+                      ? "a state slot" // not laid out yet, while a constant is evaluated
+                      : null;
     return what && this.err(node, `'${name}' is ${what} here, not ${used}`);
+  }
+
+  // Is `name` a member of the enum whose initializers are being evaluated? All of its
+  // members are in scope there, also the later ones, and hide an outer name.
+  isEnumMember(name) {
+    const members = this.enumScope ? this.enumScope.node.members : [];
+    return members.some((m) => ts.isIdentifier(m.name) && m.name.text === name);
   }
 
   // Is this an assertion the i32-only subset erases: `e!`, `e as i32`,
@@ -911,8 +935,16 @@ class Builder {
     }
     // A char literal `'A'` folds to its code point.
     if (ts.isStringLiteral(node)) return this.charLiteral(node);
-    // An enum member `E.M` folds to its value.
-    if (ts.isPropertyAccessExpression(node)) return this.enumMember(node);
+    // An operand of something that is lowered the same way as at run time.
+    const operand = (n) => ({ kind: "num", v: this.evalConst(n) });
+    // `E.M` and `arr.length`.
+    if (ts.isPropertyAccessExpression(node)) return this.member(node, operand);
+    if (ts.isCallExpression(node) && this.isMath(node.expression)) {
+      // Over numbers, every `Math` call folds, but for a division by zero.
+      const v = foldIr(this.mathCall(node, operand));
+      if (v === undefined) throw this.err(node, "division by zero in a constant expression");
+      return v;
+    }
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.evalConst(node.operand);
       if (node.operator === ts.SyntaxKind.MinusToken) return -v | 0;
@@ -932,16 +964,7 @@ class Builder {
       if (this.consts.has(node.text) && this.localSlot(node.text, node) === undefined) {
         return this.consts.get(node.text);
       }
-      if (this.pendingConsts.has(node.text)) {
-        const { name, usedAt } = this.enumScope || {};
-        const early = usedAt
-          ? `; enum '${name}' is needed on line ${this.position(usedAt).line}, so it may use only constants declared above that line`
-          : "";
-        throw this.err(
-          node,
-          `'${node.text}' is not a constant yet (constants and enums are evaluated in source order${early})`,
-        );
-      }
+      this.checkEvaluated(node);
       throw this.err(
         node,
         `'${node.text}' is not a constant (only literals, char literals, enum members, and earlier consts are allowed here)`,
@@ -1023,7 +1046,7 @@ class Builder {
       }
       throw this.err(
         node,
-        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/avg()/mulfp()/divfp()/tofp()/fromfp()/lerp()/isqrt() may be called in a constant expression",
+        "only min()/max()/min3()/max3()/abs()/sign()/clamp()/avg()/mulfp()/divfp()/tofp()/fromfp()/lerp()/isqrt() and Math.* may be called in a constant expression",
       );
     }
     if (ts.isBinaryExpression(node)) {
@@ -1034,7 +1057,20 @@ class Builder {
     }
     throw this.err(
       node,
-      "constant initializer must be a constant expression (literals, char literals, enum members, consts, ~ +-*/% & | ^ << >> >>>, comparisons, min/max)",
+      "constant initializer must be a constant expression (literals, char literals, enum members, consts, array.length, ~ + - * / % ** & | ^ << >> >>>, comparisons, min/max and Math.*)",
+    );
+  }
+
+  // Refuse a const that is declared further down and has no value yet.
+  checkEvaluated(id) {
+    if (!this.pendingConsts.has(id.text)) return;
+    const { name, usedAt } = this.enumScope || {};
+    const early = usedAt
+      ? `; enum '${name}' is needed on line ${this.position(usedAt).line}, so it may use only constants declared above that line`
+      : "";
+    throw this.err(
+      id,
+      `'${id.text}' is not a constant yet (constants and enums are evaluated in source order${early})`,
     );
   }
 
@@ -1066,7 +1102,7 @@ class Builder {
     const same = amount === 0 ? "" : ` is the same as \`${sign} 0\`: it`;
     throw this.err(
       op,
-      `\`${sign} ${amount}\`${same} makes a number unsigned in TypeScript but changes nothing here, because an i32 is always signed. Where only the bits matter (^ & | << >>> + -, and * in place of Math.imul), leave it out. For a number that must not be negative, such as a random number or an index, clear the sign bit: (x & 0x7fffffff) % n. To compare as unsigned, or to get the same numbers as TypeScript, whose plain * rounds a large product, see "Unsigned numbers" in docs/language.en.md`,
+      `\`${sign} ${amount}\`${same} makes a number unsigned in TypeScript but changes nothing here, because an i32 is always signed. Where only the bits matter (^ & | << >>> + - and Math.imul), leave it out. For a number that must not be negative, such as a random number or an index, clear the sign bit: (x & 0x7fffffff) % n. To compare as unsigned, or to get the same numbers as TypeScript, whose plain * rounds a large product, see "Unsigned numbers" in docs/language.en.md`,
     );
   }
 
@@ -1086,7 +1122,7 @@ class Builder {
         );
       }
       // Fixed-size array: `let board: i32[N];` or multi-dim `let g: i32[R][C];`
-      const arr = decl.type && this.arrayI32(decl.type);
+      const arr = this.stateArrayType(decl);
       if (arr) {
         const dims = this.arrayDims(decl, arr);
         const len = dims.reduce((a, b) => a * b, 1);
@@ -1106,22 +1142,27 @@ class Builder {
         continue;
       }
 
-      // Unsized array `i32[]` is not allowed — the layout is static.
-      if (decl.type && ts.isArrayTypeNode(decl.type)) {
-        throw this.err(decl, `array '${name}' must have a fixed size, e.g. i32[9] (not i32[])`);
-      }
-
       // Scalar: `let hp: i32;`
-      if (!decl.type || !this.isI32Type(decl.type)) {
-        throw this.err(
-          decl,
-          `state '${name}' must be typed as i32 or i32[N]${typeHint(decl.type)}`,
-        );
-      }
       this.checkStateRoom(decl, name, 1);
       this.globalIndex.set(name, this.globals.length);
       this.globals.push(name);
     }
+  }
+
+  // The type of a state slot that is an array, or undefined for a plain i32.
+  stateArrayType(decl) {
+    const { type } = decl;
+    const name = decl.name.text;
+    const arr = type && this.arrayI32(type);
+    if (arr) return arr;
+    // Unsized array `i32[]` is not allowed — the layout is static.
+    if (type && ts.isArrayTypeNode(type)) {
+      throw this.err(decl, `array '${name}' must have a fixed size, e.g. i32[9] (not i32[])`);
+    }
+    if (!type || !this.isI32Type(type)) {
+      throw this.err(decl, `state '${name}' must be typed as i32 or i32[N]${typeHint(type)}`);
+    }
+    return undefined;
   }
 
   // Slot indices are u16: a module with more slots would wrap around and write
@@ -1824,9 +1865,7 @@ class Builder {
         throw this.err(left, `cannot assign to const local '${name}'`);
       }
       let expr = this.rightSide(e);
-      if (compound) {
-        expr = { kind: "binop", op: compound, left: { kind: "local-load", slot }, right: expr };
-      }
+      if (compound) expr = applyCompound(compound, { kind: "local-load", slot }, expr);
       return { kind: "local-store", slot, expr };
     }
 
@@ -1851,9 +1890,7 @@ class Builder {
     }
     let expr = this.rightSide(e);
     // Desugar `x op= e` to `x = x op e`.
-    if (compound) {
-      expr = { kind: "binop", op: compound, left: { kind: "load", g }, right: expr };
-    }
+    if (compound) expr = applyCompound(compound, { kind: "load", g }, expr);
     return { kind: "assign", g, expr };
   }
 
@@ -1895,9 +1932,7 @@ class Builder {
       pre.push({ kind: "local-store", slot, expr: index });
       index = { kind: "local-load", slot };
     }
-    const expr = op
-      ? { kind: "binop", op, left: { kind: "index", base, len, index }, right: value }
-      : value;
+    const expr = op ? applyCompound(op, { kind: "index", base, len, index }, value) : value;
     const store = { kind: "store-index", base, len, index, expr };
     return pre.length ? { kind: "block", stmts: [...pre, store] } : store;
   }
@@ -2122,6 +2157,9 @@ class Builder {
 
   // The right side of a binary expression or an assignment.
   rightSide(node) {
+    if (node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskEqualsToken) {
+      return { kind: "num", v: this.exponent(node.right) };
+    }
     const ir = this.expr(node.right);
     if (UNSIGNED_SHIFTS.has(node.operatorToken.kind)) {
       this.checkUnsignedShift(node, foldIr(ir) ?? this.tryEvalConst(node.right));
@@ -2157,10 +2195,10 @@ class Builder {
       return { kind: "num", v: this.charLiteral(node) };
     }
 
-    // Enum member reference `E.Member` -> the folded const value. Only enum
-    // members are valid property accesses in this subset (there are no objects).
+    // `E.Member` and `arr.length`: constants, the only values behind a `.` (there are
+    // no objects).
     if (ts.isPropertyAccessExpression(node)) {
-      return { kind: "num", v: this.enumMember(node) };
+      return { kind: "num", v: this.member(node, (n) => this.operand(n)) };
     }
 
     if (ts.isIdentifier(node)) {
@@ -2270,21 +2308,10 @@ class Builder {
           right: this.expr(node.right),
         };
       }
-      // Exponentiation `**` is supported only in a CONSTANT expression (folded
-      // at compile time); there is no runtime `**` op. Fold it iff BOTH sides
-      // are themselves constant. If a side is a runtime value, give a targeted
-      // hint; if both are constant but the fold itself is invalid (e.g. a
-      // negative exponent), foldBinary's error propagates unchanged.
       if (k === ts.SyntaxKind.AsteriskAsteriskToken) {
-        const a = this.tryEvalConst(node.left);
-        const b = this.tryEvalConst(node.right);
-        if (a === undefined || b === undefined) {
-          throw this.err(
-            node,
-            "`**` (exponentiation) is only supported in a constant expression (it folds at compile time); a runtime `**` is not supported — use repeated multiplication or a loop",
-          );
-        }
-        return { kind: "num", v: foldBinary(k, a, b, (m) => this.err(node, m)) };
+        const base = this.tryEvalConst(node.left);
+        const x = base === undefined ? this.operand(node.left) : { kind: "num", v: base };
+        return power(x, this.exponent(node.right));
       }
       const op = BINOP[k];
       if (!op) {
@@ -2302,19 +2329,13 @@ class Builder {
   }
 
   call(node, { asStatement = false } = {}) {
+    if (this.isMath(node.expression)) return this.mathCall(node, (n) => this.operand(n));
     if (!ts.isIdentifier(node.expression)) {
-      // A property call like `Math.floor(x)` / `arr.push(x)`. Point at what the
-      // subset offers instead of a generic "only direct calls". (M42)
-      let hint = "";
-      if (ts.isPropertyAccessExpression(node.expression)) {
-        const obj = node.expression.expression;
-        if (ts.isIdentifier(obj) && obj.text === "Math") {
-          hint =
-            " — .ts2 has no Math.*; use the built-ins min/max/abs/sign/clamp, integer `/` (which truncates), `>> 0` to floor, or mulfp/divfp for fixed-point.";
-        } else {
-          hint = " — .ts2 has no methods; call a top-level function name(args) instead.";
-        }
-      }
+      // A property call like `arr.push(x)`. Point at what the subset offers instead of
+      // a generic "only direct calls". (M42)
+      const hint = ts.isPropertyAccessExpression(node.expression)
+        ? " — .ts2 has no methods; call a top-level function name(args) instead."
+        : "";
       throw this.err(node, `only direct function calls are supported (name(args))${hint}`);
     }
     this.checkCallee(node);
@@ -2411,22 +2432,8 @@ class Builder {
         throw this.err(node, `${fn}() takes exactly ${want} argument${want === 1 ? "" : "s"}`);
       }
       const args = node.arguments.map((a) => this.operand(a));
-      if (fn === "abs") {
-        // |x| = max(x, -x)
-        if (!isLeafOperand(args[0])) return { kind: "abs", expr: args[0] };
-        return { kind: "binop", op: "MAX", left: args[0], right: { kind: "neg", expr: args[0] } };
-      }
-      if (fn === "sign") {
-        // sign(x) = (x > 0) - (x < 0)  -> -1 / 0 / 1
-        if (!isLeafOperand(args[0])) return { kind: "sign", expr: args[0] };
-        const zero = { kind: "num", v: 0 };
-        return {
-          kind: "binop",
-          op: "SUB",
-          left: { kind: "binop", op: "GT", left: args[0], right: zero },
-          right: { kind: "binop", op: "LT", left: args[0], right: zero },
-        };
-      }
+      if (fn === "abs") return absolute(args[0]);
+      if (fn === "sign") return signOf(args[0]);
       if (fn === "avg") {
         // Overflow-safe floor average (M46): (a & b) + ((a ^ b) >> 1). Unlike
         // (a + b) >> 1 this never overflows i32 — a+b can wrap, but a&b and a^b
@@ -2532,6 +2539,127 @@ class Builder {
     };
   }
 
+  // Is `node` a member of the built-in `Math`? A program that declares something of
+  // that name hides it, as in TS; an enum is then the only kind that has members.
+  isMath(node) {
+    if (!ts.isPropertyAccessExpression(node)) return false;
+    const { expression: object } = node;
+    if (!ts.isIdentifier(object) || object.text !== "Math") return false;
+    return !(
+      this.lookupLocal("Math", object) ||
+      this.isEnumMember("Math") ||
+      this.topLevel.has("Math")
+    );
+  }
+
+  // `Math.name(...)` as IR (M84). `operand` lowers an argument: to an expression at run
+  // time, to a number in a constant expression. Both go through here, so a value folded
+  // at build time cannot differ from the one the VM computes.
+  mathCall(node, operand) {
+    this.checkCallSyntax(node);
+    this.checkNoOptionalChain(node.expression);
+    const { op, args, rounding, reason } = readMathCall(node, this);
+    if (op === "pow") return power(operand(args[0]), this.exponent(args[1], operand));
+    const [x, ...rest] = args.map(operand);
+    switch (op) {
+      case "refused":
+        throw this.err(node, reason);
+      case "max":
+      case "min":
+        return rest.reduce(
+          (left, right) => ({ kind: "binop", op: op === "max" ? "MAX" : "MIN", left, right }),
+          x,
+        );
+      case "abs":
+        return absolute(x);
+      case "sign":
+        return signOf(x);
+      case "imul":
+        return { kind: "binop", op: "MUL", left: x, right: rest[0] };
+      case "isqrt":
+        return { kind: "isqrt", expr: x };
+      case "quotient":
+        return rest.length === 2
+          ? { kind: "muldiv", a: x, b: rest[0], d: rest[1], mode: ROUNDING[rounding] }
+          : roundedQuotient(x, rest[0], ROUNDING[rounding]);
+    }
+    throw new Error(`cannot lower Math operation: ${op}`);
+  }
+
+  // The exponent of a power, which must be known at build time: there is no loop to
+  // multiply in.
+  exponent(node, operand = (n) => this.operand(n)) {
+    const ir = operand(node);
+    const n = foldIr(ir) ?? this.tryEvalConst(node);
+    if (n === undefined) {
+      throw this.err(
+        node,
+        "the exponent must be a constant, as in x ** 2. For a power of two write 1 << n; otherwise multiply in a loop",
+      );
+    }
+    if (n < 0) throw this.err(node, negativeExponent(n));
+    return n;
+  }
+
+  // The value of `object.name` outside a call: an enum member or the length of an array.
+  // Both are constants. `operand` is as in mathCall().
+  member(node, operand) {
+    if (this.isMath(node)) throw this.err(node, mathValueError(node.name.text));
+    const length = node.name.text === "length" ? this.arrayLength(node, operand) : undefined;
+    return length ?? this.enumMember(node);
+  }
+
+  // `board.length` or `grid[r].length`: the size it was declared with, or undefined if
+  // `node` does not start with the name of an array. All rows of a grid are equally long,
+  // so `r` does not matter and is not evaluated at run time. It is checked all the same:
+  // a constant must be in range, and a subscript that would do something is refused.
+  arrayLength(node, operand) {
+    const subscripts = [];
+    let object = node.expression;
+    while (ts.isElementAccessExpression(object)) {
+      subscripts.unshift(object);
+      object = object.expression;
+    }
+    if (!ts.isIdentifier(object)) return undefined;
+    const dims = this.dimensions(object);
+    if (!dims) return undefined;
+    this.checkNoOptionalChain(node);
+    if (subscripts.length >= dims.length) {
+      const text = node.expression.getText(this.sf);
+      throw this.err(node, `'${text}' is an i32, not an array, so it has no length`);
+    }
+    subscripts.forEach((access, i) => {
+      this.checkNoOptionalChain(access);
+      const index = operand(access.argumentExpression);
+      const k = foldIr(index);
+      if (k === undefined ? mayTrapOrEffect(index) : k < 0 || k >= dims[i]) {
+        throw this.err(
+          access.argumentExpression,
+          k === undefined
+            ? `this subscript is not evaluated, because all rows of '${object.text}' have the same length; write ${object.text}${"[0]".repeat(subscripts.length)}.length`
+            : `subscript ${i + 1} of '${object.text}' is ${k}, out of bounds (valid range is 0..${dims[i] - 1})`,
+        );
+      }
+    });
+    return dims[subscripts.length];
+  }
+
+  // The dimensions of the array that `id` names, or undefined if it names none. A
+  // constant is evaluated before the state is laid out, so a state array is looked up in
+  // the source then. Like any other name, it must be declared above.
+  dimensions(id) {
+    const name = id.text;
+    if (this.lookupLocal(name, id) || this.isEnumMember(name)) return undefined;
+    if (this.constArrays.has(name)) return [this.constArrays.get(name).len];
+    if (this.arrays.has(name)) return this.arrays.get(name).dims;
+    this.checkEvaluated(id);
+    const { kind, node } = this.topLevel.get(name) ?? {};
+    const type = kind === "state slot" && this.stateArrayType(node);
+    if (!type) return undefined;
+    if (node.pos > id.pos) throw this.err(id, `'${name}' is used before its declaration`);
+    return this.arrayDims(node, type);
+  }
+
   // M43: lower a hash() call. See the comment at its call() dispatch for the two
   // forms. Both compute FNV-1a + triple32 (src/hash.js) — the literal form folds
   // to a constant in JS; the runtime form unrolls to IR that computes the SAME
@@ -2626,7 +2754,11 @@ class Builder {
   intLiteral(node) {
     const text = node.getText(this.sf);
     if (/[.eE]/.test(text) && !/^0[xX]/.test(text)) {
-      throw this.err(node, "only integer literals are allowed (no floats)");
+      const rounding = roundingAround(node, this) ?? "round";
+      throw this.err(
+        node,
+        `only integer literals are allowed (no floats)${ratioHint(node, text, rounding)}`,
+      );
     }
     const n = Number(text.replace(/_/g, ""));
     // Accept signed i32 and unsigned u32 (e.g. 0xRRGGBBAA color constants);
@@ -2656,22 +2788,22 @@ class Builder {
 
   // Resolve an enum member access `E.Member` to its folded i32 value. Both `E`
   // and `E.Member` must be known from a top-level `enum E { ... }` collected by
-  // collectEnum. This is the ONLY property access the subset allows.
+  // collectEnum.
   enumMember(node) {
     if (!ts.isIdentifier(node.expression) || !ts.isIdentifier(node.name)) {
-      throw this.err(node, "only enum member access `Enum.Member` is supported");
+      throw this.err(node, "`.` is supported only in `Enum.Member`, `array.length` and `Math.*`");
     }
     this.checkNoOptionalChain(node);
     const enumName = node.expression.text;
-    const members = this.lookupLocal(enumName, node.expression)
-      ? undefined
-      : this.enumMembers(node.expression, enumName);
+    const hidden = this.lookupLocal(enumName, node.expression) || this.isEnumMember(enumName);
+    const members = hidden ? undefined : this.enumMembers(node.expression, enumName);
     if (!members) {
+      const wanted = node.name.text === "length" ? "array" : "enum";
       throw (
-        this.misused(node.expression, enumName, "an enum") ||
+        this.misused(node.expression, enumName, `an ${wanted}`) ||
         this.err(
           node.expression,
-          `unknown enum '${enumName}' (member access is only allowed on a top-level enum)`,
+          `unknown ${wanted} '${enumName}' (\`.\` is supported only in \`Enum.Member\`, \`array.length\` and \`Math.*\`)`,
         )
       );
     }
@@ -2687,11 +2819,10 @@ class Builder {
   // one further down. Looking past it would find an outer const of that name,
   // which TS does not do.
   checkNotLaterMember(id) {
-    const { name, node } = this.enumScope;
-    if (node.members.some((m) => ts.isIdentifier(m.name) && m.name.text === id.text)) {
+    if (this.isEnumMember(id.text)) {
       throw this.err(
         id,
-        `enum member '${name}.${id.text}' is used before it has a value (an initializer may use only the members above it)`,
+        `enum member '${this.enumScope.name}.${id.text}' is used before it has a value (an initializer may use only the members above it)`,
       );
     }
   }
@@ -2741,6 +2872,21 @@ function typeHint(typeNode) {
     return " — .ts2 has no objects; use separate i32 state slots, or a fixed-size array.";
   }
   return "";
+}
+
+// How to multiply by a decimal in integers: `x * 1.1` is `x * 11 / 10`, inside the function
+// `Math[rounding]`. Returns "" where that advice does not fit.
+function ratioHint(literal, text, rounding) {
+  const [, whole, fraction] = /^(\d*)\.(\d+)$/.exec(text.replaceAll("_", "")) ?? [];
+  const { parent } = literal;
+  if (!fraction || !ts.isBinaryExpression(parent)) return "";
+  const [value, scale] = [Number(whole + fraction), 10 ** fraction.length];
+  if (value === 0 || value > INT_MAX || scale > INT_MAX) return "";
+  const times = parent.operatorToken.kind === ts.SyntaxKind.AsteriskToken;
+  const over = parent.operatorToken.kind === ts.SyntaxKind.SlashToken && parent.right === literal;
+  if (!times && !over) return "";
+  const ratio = times ? `${value} / ${scale}` : `${scale} / ${value}`;
+  return `; write \`${times ? "*" : "/"} ${text}\` as \`* ${ratio}\`, inside Math.${rounding}()`;
 }
 
 function isLetList(list) {
@@ -2836,6 +2982,12 @@ function foldIr(node) {
     const v = foldIr(node.expr);
     return v === undefined ? undefined : foldI32Unary("ISQRT", v);
   }
+  if (node.kind === "muldiv") {
+    const [a, b, d] = [node.a, node.b, node.d].map(foldIr);
+    if (a === undefined || b === undefined || d === undefined) return undefined;
+    const v = foldMulDiv(a, b, d, node.mode);
+    return v === DIV_BY_ZERO ? undefined : v;
+  }
   if (node.kind !== "binop") return undefined;
   const a = foldIr(node.left);
   if (a === undefined) return undefined;
@@ -2846,6 +2998,45 @@ function foldIr(node) {
   // returns undefined — both map to "not a constant" here.
   const v = foldI32Bin(node.op, a, b);
   return typeof v === "number" ? v : undefined;
+}
+
+// |x| = max(x, -x). Like the next one it reads x twice: see isLeafOperand().
+function absolute(x) {
+  if (!isLeafOperand(x)) return { kind: "abs", expr: x };
+  return { kind: "binop", op: "MAX", left: x, right: { kind: "neg", expr: x } };
+}
+
+// The sign of x, -1 / 0 / 1: (x > 0) - (x < 0).
+function signOf(x) {
+  if (x.kind === "num") return { kind: "num", v: Math.sign(x.v) };
+  if (!isLeafOperand(x)) return { kind: "sign", expr: x };
+  const zero = { kind: "num", v: 0 };
+  return {
+    kind: "binop",
+    op: "SUB",
+    left: { kind: "binop", op: "GT", left: x, right: zero },
+    right: { kind: "binop", op: "LT", left: x, right: zero },
+  };
+}
+
+// a / d rounded once. Two roundings have a cheaper form than MULDIV: DIV truncates, and
+// a shift rounds down when d is a power of two.
+function roundedQuotient(a, d, mode) {
+  if (mode === ROUNDING.trunc) return { kind: "binop", op: "DIV", left: a, right: d };
+  if (mode === ROUNDING.floor && d.kind === "num" && d.v > 0 && (d.v & (d.v - 1)) === 0) {
+    return { kind: "binop", op: "SHR", left: a, right: { kind: "num", v: 31 - Math.clz32(d.v) } };
+  }
+  return { kind: "muldiv", a, b: { kind: "num", v: 1 }, d, mode };
+}
+
+const negativeExponent = (n) =>
+  `the exponent is ${n} here, and a power with a negative exponent is not an integer`;
+
+// x ** n for a constant n >= 0: repeated multiplication, wrapping like `*`.
+function power(x, n) {
+  if (x.kind === "num") return { kind: "num", v: powI32(x.v, n) };
+  if (n === 0 && !mayTrapOrEffect(x)) return { kind: "num", v: 1 };
+  return n === 1 ? x : { kind: "pow", expr: x, n };
 }
 
 // The element of a const array at `index` (a slot read known to be in range), as
@@ -2934,7 +3125,14 @@ const COMPOUND_ASSIGN = {
   [ts.SyntaxKind.LessThanLessThanEqualsToken]: "SHL",
   [ts.SyntaxKind.GreaterThanGreaterThanEqualsToken]: "SHR",
   [ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken]: "USHR",
+  [ts.SyntaxKind.AsteriskAsteriskEqualsToken]: "POW", // not an opcode: see power()
 };
+
+// The new value of the target of `target op= right`.
+function applyCompound(op, target, right) {
+  if (op === "POW") return power(target, right.v);
+  return { kind: "binop", op, left: target, right };
+}
 
 const UNSIGNED_SHIFTS = new Set([
   ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
@@ -2961,15 +3159,10 @@ function foldBinary(opKind, a, b, mkErr) {
       if (b === 0) throw mkErr("modulo by zero in a constant expression");
       return a % b | 0;
     case ts.SyntaxKind.AsteriskAsteriskToken: {
-      // Integer exponentiation, CONSTANT expressions only (there is no runtime
-      // `**` op — it would need a loop/POW opcode). Negative exponents are not
-      // integer-valued; reject them. Fold with wrapping 32-bit multiply so the
-      // result matches what repeated `*` would give on the VM.
-      if (b < 0)
-        throw mkErr("a negative exponent is not an integer (** needs a non-negative exponent)");
-      let r = 1 | 0;
-      for (let i = 0; i < b; i++) r = Math.imul(r, a);
-      return r | 0;
+      // Negative exponents are not integer-valued; reject them. Every product wraps,
+      // as repeated `*` does on the VM.
+      if (b < 0) throw mkErr(negativeExponent(b));
+      return powI32(a, b);
     }
     case ts.SyntaxKind.AmpersandToken:
       return (a & b) | 0;

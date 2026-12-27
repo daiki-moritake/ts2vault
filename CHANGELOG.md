@@ -13,13 +13,38 @@ English: **[CHANGELOG.en.md](CHANGELOG.en.md)**
 > - **バイトコード VERSION** — 出荷モジュールのワイヤ形式の版。VM とコンパイラが
 >   同梱・同時更新されるので互換性の問題にはなりませんが、形式が変わるとこの番号が
 >   上がり、古いモジュールは新 VM に `bad-version` で拒否されます（モジュールは毎
->   ビルドの生成物なので運用影響はありません）。現在 **9**。
+>   ビルドの生成物なので運用影響はありません）。現在 **10**。
 >
 > パッケージはまだ npm 未公開（`private: true`）です。導入には、
 > [Release](https://github.com/daiki-moritake/ts2vault/releases) に添付した tarball、リポジトリから作る
 > tarball、リポジトリの npm workspace のどれかを使います（[docs/quickstart.md](docs/quickstart.md)）。
 
 ## [Unreleased]
+
+バイトコード VERSION: **10**（M84 の `MULDIV`）。0.1.0 でビルドしたモジュールは、新しい VM では
+`bad-version` で拒否されます。パッケージを更新したら、`.ts2` をビルドし直してください（`ts2vault compile`
+で作ったファイルは、VM の wasm と一緒に作り直します）。
+
+### Added
+
+- **TypeScript と同じ書き方が増えました**（M84）。
+  - [`Math.*`](docs/language.md#math): `Math.max`・`Math.min`（引数は何個でも）・`Math.abs`・`Math.sign`・
+    `Math.imul`・`Math.pow` と、割り算を丸める `Math.floor`・`Math.ceil`・`Math.round`・`Math.trunc`。
+    `Math.round(cents * bps / 10000)` のような式は、割る前の積を 64 ビットで計算するので、金額が
+    大きくても溢れません。
+  - 実行時の値のべき乗 `x ** 2` と `x **= 2`（指数は 0 以上の定数）。
+  - 配列と `const` 配列の `.length`。
+  - 丸めた値が TypeScript と変わってしまう書き方（割り算を含まない `Math.round(x)`、途中でもう一度割る
+    `Math.floor(a / b / c)` など）は、代わりの書き方を示すコンパイルエラーになります。小数を掛けたときの
+    エラーにも、`* 0.5` なら `* 5 / 10` のように、整数での書き方が出ます。
+- **保護の強さのプリセット `profile`**（M83）。`compile()` と Vite プラグインに、`none`・`light`・
+  `balanced`（既定。これまでと同じ強さ）・`max` のどれかを指定できます。プラグインの `overrides` を使うと、
+  ファイルごとに変えられます。
+
+### Fixed
+
+- `enum E { F = 1, B = F.X }` の `F` は、TypeScript では外側の `enum F` ではなくメンバの `E.F` を指すので、
+  `F.X` をコンパイルエラーにしました。これまでは外側の enum を読んでいました。
 
 ### Security
 

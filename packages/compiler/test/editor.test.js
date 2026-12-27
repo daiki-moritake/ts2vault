@@ -27,7 +27,8 @@ const read = (path) => readFileSync(join(REPO, path), "utf8");
 const PAGES = ["docs/language.md", "docs/language.en.md"];
 
 // Every feature that an editor could stumble over: state arrays in one and two dimensions,
-// for-of over them, enums, tables, unsigned colors, assertions, and each built-in.
+// their length, for-of over them, enums, tables, unsigned colors, assertions, and each
+// built-in and Math function.
 const FEATURES = `
 enum Phase { Idle, Run = 4 }
 const TABLE: i32[] = [3, 5, 8];
@@ -42,7 +43,10 @@ function sum(n: i32): i32 {
   for (const x of board) total += x;
   for (let i: i32 = 0; i < n; i++) {
     if (i === 2 || !start) continue;
-    total += TABLE[i % 3];
+    total += TABLE[i % TABLE.length];
+  }
+  for (let r: i32 = 0; r < grid.length; r++) {
+    for (let c: i32 = 0; c < grid[r].length; c++) total += grid[r][c] ** 2;
   }
   return total;
 }
@@ -53,8 +57,12 @@ export function tick(): void {
   grid[1][2] = min3(1, 2, hp) + max3(1, 2, hp) + (hp & 0xff) as i32;
   grid[2][0] = mulfp(hp, 3, 8) + divfp(hp, 3, 8) + avg(hp, 2) + isqrt(hp);
   grid[3][1] = tofp(hp, 8) + fromfp(hp, 8) + lerp(0, 9, hp, 8);
+  hp = Math.floor(hp / 3) + Math.ceil(hp * 7 / 3) + Math.round(hp * 11 / 10) + Math.trunc(hp / 2);
+  hp = Math.max(hp, 1, start) + Math.min(hp, 9) + Math.abs(-hp) + Math.sign(hp) + Math.imul(hp, 5);
+  hp += Math.pow(hp, 3) + Math.floor(Math.sqrt(hp));
+  hp **= 2;
   phase = hp > 0 && start > 0 ? Phase.Run : Phase.Idle;
-  if (hash("open") === hash(board, 4)) hp = sum(3);
+  if (hash("open") === hash(board, 4) || hash("wide open") === hash(board, board.length)) hp = sum(3);
   switch (phase) {
     case Phase.Run:
       hp++;

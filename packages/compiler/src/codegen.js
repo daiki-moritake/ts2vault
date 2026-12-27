@@ -4,7 +4,7 @@
 // assembler's Pass 0 (M27) then interns every surviving PUSHI into the masked
 // constant pool as PUSHC, so no plaintext immediate reaches the shipped module.
 
-import { foldI32Bin, foldI32Unary, foldFixedPointBin } from "./i32.js";
+import { foldI32Bin, foldI32Unary, foldFixedPointBin, foldMulDiv } from "./i32.js";
 import { loopBodyMask } from "./assembler.js";
 
 const INT_MIN = -2147483648;
@@ -103,6 +103,11 @@ export function mayTrapOrEffect(node) {
     for (const k of ["a", "b", "shift"]) {
       if (node[k] && mayTrapOrEffect(node[k])) return true;
     }
+  }
+  // muldiv traps on a zero divisor too.
+  if (node.kind === "muldiv") {
+    if (!(node.d.kind === "num" && node.d.v !== 0)) return true;
+    return mayTrapOrEffect(node.a) || mayTrapOrEffect(node.b);
   }
   // seq (M42, dynamic const-array read): writes a temp slot (an effect) and
   // carries a bounds check that can trap. Always treat as trap/effect.
@@ -356,6 +361,19 @@ export function emitExpr(instrs, node) {
       emitExpr(instrs, node.shift);
       instrs.push({ op: node.op }); // MULFP / DIVFP
       break;
+    case "muldiv":
+      // a * b / d rounded once (M84): the three operands, the rounding mode, MULDIV.
+      emitExpr(instrs, node.a);
+      emitExpr(instrs, node.b);
+      emitExpr(instrs, node.d);
+      instrs.push({ op: "PUSHI", i: node.mode });
+      instrs.push({ op: "MULDIV" });
+      break;
+    case "pow":
+      // x ** n for a constant n, by repeated squaring, highest bit of n first.
+      emitExpr(instrs, node.expr); // x
+      emitPower(instrs, node.n);
+      break;
     case "ternary": {
       if (node.lazy || mayTrapOrEffect(node.whenTrue) || mayTrapOrEffect(node.whenFalse)) {
         // Lazy ?: (M16): an arm could trap or has a side effect, so only the
@@ -418,6 +436,22 @@ export function emitExpr(instrs, node) {
     }
     default:
       throw new Error(`cannot generate expr kind: ${node.kind}`);
+  }
+}
+
+// Replace the x on top of the stack by x ** n (n >= 0).
+function emitPower(instrs, n) {
+  if (n === 0) {
+    instrs.push({ op: "DROP" }, { op: "PUSHI", i: 1 });
+    return;
+  }
+  const top = 31 - Math.clz32(n);
+  const last = 31 - Math.clz32(n & -n); // the lowest bit set: the last use of x
+  if (top !== last) instrs.push({ op: "DUP" }); // x r, with r = x
+  for (let bit = top - 1; bit >= 0; bit--) {
+    instrs.push({ op: "DUP" }, { op: "MUL" }); // r * r
+    if (bit === last) instrs.push({ op: "MUL" });
+    else if ((n >> bit) & 1) instrs.push({ op: "OVER" }, { op: "MUL" });
   }
 }
 
@@ -756,7 +790,17 @@ function reducePeepholeTail(out) {
   const t2 = out[n - 2];
   const t3 = out[n - 3];
   const t4 = out[n - 4];
+  const t5 = out[n - 5];
   if (!t1 || t1.op === undefined) return false;
+
+  // PUSHI a; PUSHI b; PUSHI d; PUSHI m; MULDIV  ->  PUSHI fold(a,b,d,m), unless d is 0.
+  if (t1.op === "MULDIV" && isPushi(t2) && isPushi(t3) && isPushi(t4) && isPushi(t5)) {
+    const v = foldMulDiv(t5.i, t4.i, t3.i, t2.i);
+    if (typeof v === "number") {
+      out.splice(n - 5, 5, { op: "PUSHI", i: v });
+      return true;
+    }
+  }
 
   // PUSHI a; PUSHI b; PUSHI s; MULFP|DIVFP  ->  PUSHI fold(a,b,s)
   // (3-wide: the fixed-point ops take value, value, shift.) A constant DIVFP /0

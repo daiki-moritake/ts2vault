@@ -15,6 +15,8 @@
 //     more than once (abs, sign, clamp, avg, lerp), directly or hidden in
 //     another built-in, and long `?:` chains and hashes, whose code must grow
 //     with their length and not faster;
+//   - `Math.*`, above all a division inside a rounding function, whose fraction and wide
+//     product must reach the rounding (M84);
 //   - switch: any statement in a clause, switches directly inside a clause,
 //     `default` in any position with or without a way out, repeated labels,
 //     clauses that leave through every branch of an `if` or a nested switch;
@@ -265,12 +267,51 @@ export function generate(seed) {
     return s;
   };
 
+  // `Math.*`, `**` and `.length` (M84). A rounding function refuses a division further in
+  // than its last step, and any operand here may hide one, so those get a `| 0`, which
+  // makes them whole in TypeScript too. So does an operand that is only a literal outside
+  // the i32 range, with or without signs in front, which `Math` refuses.
+  const aboveI32 = /^[-+( ]*(0x80000000|0xFFFFFFFF|2147483648)([)! ]|as i32)*$/;
+  const mathExpr = (depth, env) => {
+    const whole = () => `(${expr(depth - 1, env)} | 0)`;
+    const sub = () => {
+      const e = expr(depth - 1, env);
+      return aboveI32.test(e) ? `(${e} | 0)` : e;
+    };
+    const r = rand();
+    if (r < 0.5) {
+      const divisor = chance(0.3)
+        ? pick(["1", "2", "8", "1024", "0x40000000", "-2", "3", "7", "-10", "10_000", "KH"])
+        : env.risky && chance(0.25)
+          ? whole()
+          : `(${sub()} | 1)`;
+      const dividend = chance(0.5) ? `${whole()} * ${whole()}` : whole();
+      const quotient = `${dividend} / ${divisor}`;
+      const rounded = `Math.${pick(["floor", "ceil", "round", "trunc"])}(${chance(0.2) ? `(${quotient})` : quotient})`;
+      // On its own in an arm, where the division must not run unless the arm is taken.
+      return chance(0.3) ? `(${cmp(0, env)} ? ${rounded} : ${leaf(env)})` : rounded;
+    }
+    if (r < 0.55) return `Math.${pick(["floor", "trunc"])}(Math.sqrt(${whole()}))`;
+    if (r < 0.7) {
+      const args = Array.from({ length: 1 + ((rand() * 4) | 0) }, sub);
+      return `Math.${pick(["max", "min"])}(${args.join(", ")})`;
+    }
+    if (r < 0.77) return `Math.${pick(["abs", "sign"])}(${sub()})`;
+    if (r < 0.8) return `Math.imul(${sub()}, ${sub()})`;
+    if (r < 0.9) {
+      const n = pick(["0", "1", "2", "2", "3", "6", "13", "KH"]);
+      return chance(0.5) ? `((${sub()}) ** ${n})` : `Math.pow(${sub()}, ${n})`;
+    }
+    return pick(["arr", "grid", "grid[1]", "cube[0][1]", "buf", "LUT", "LONG"]) + ".length";
+  };
+
   // Free of calls and traps, so the compiler may evaluate it eagerly.
   const pureLeaf = (env) =>
     chance(0.5) ? leaf(env) : `(${leaf(env)} ${pick(["+", "-", "^"])} ${leaf(env)})`;
 
   const expr = (depth, env) => {
     if (depth <= 0) return leaf(env);
+    if (chance(0.08)) return mathExpr(depth, env);
     const sub = () => expr(depth - 1, env);
     const r = rand();
     if (r < 0.18) return `(${sub()} ${pick(["+", "-", "*"])} ${sub()})`;
@@ -355,7 +396,7 @@ export function generate(seed) {
     if (r < 0.9) return pick(["-", "~", "!", "+"]) + `(${sub()})`;
     if (r < 0.93) return `(${sub()} as i32)`;
     if (r < 0.95) return `(${sub()})!`;
-    if (r < 0.97) return `(${pick(["2", "3", "(-2)", "7"])} ** ${pick(["0", "1", "3", "5"])})`; // constant-only
+    if (r < 0.97) return `(${pick(["2", "3", "(-2)", "7"])} ** ${pick(["0", "1", "3", "5"])})`;
     return pick(["Dir.Up", "Dir.Down", "Dir.Left", "Dir.Right"]);
   };
 
@@ -378,6 +419,7 @@ export function generate(seed) {
     if (r < 0.18) return `${target}${pick(["++", "--"])};`;
     if (r < 0.45) {
       const op = pick(["+=", "-=", "*=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "/=", "%="]);
+      if (chance(0.08)) return `${target} **= ${pick(["0", "1", "2", "3", "KH"])};`;
       const rhs =
         (op === "/=" || op === "%=") && (!env.risky || chance(0.75))
           ? `(${expr(2, env)} | 1)`

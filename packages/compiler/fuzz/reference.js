@@ -57,6 +57,7 @@ const COMPOUND = new Map([
   [K.LessThanLessThanEqualsToken, K.LessThanLessThanToken],
   [K.GreaterThanGreaterThanEqualsToken, K.GreaterThanGreaterThanToken],
   [K.GreaterThanGreaterThanGreaterThanEqualsToken, K.GreaterThanGreaterThanGreaterThanToken],
+  [K.AsteriskAsteriskEqualsToken, K.AsteriskAsteriskToken],
 ]);
 
 // One i32 binary operation. Throws Trap for a zero divisor.
@@ -148,6 +149,32 @@ function unparen(e) {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   return e;
 }
+
+// `e` without the parentheses and assertions around it.
+function bare(e) {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isNonNullExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+const isBinary = (e, op) => ts.isBinaryExpression(e) && e.operatorToken.kind === op;
+const isMath = (e) => ts.isPropertyAccessExpression(e) && e.expression.getText() === "Math";
+
+// The rounding functions of `Math` over the exact fraction n / d with d > 0.
+const floorDiv = (n, d) => (n - (((n % d) + d) % d)) / d;
+const ROUND = {
+  floor: floorDiv,
+  ceil: (n, d) => -floorDiv(-n, d),
+  trunc: (n, d) => n / d,
+  round: (n, d) => floorDiv(2n * n + d, 2n * d), // floor(x + 1/2)
+};
 
 // `i32` -> [], `i32[9]` -> [9], `i32[2][3]` -> [2, 3]. TypeScript parses
 // `i32[R][C]` as nested IndexedAccessTypes with the LAST dimension outermost.
@@ -347,6 +374,7 @@ export class Reference {
     if (ts.isStringLiteral(node)) return node.text.charCodeAt(0);
     if (ts.isIdentifier(node)) return this.readName(node.text, env);
     if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === "length") return this.length(node.expression);
       const members = this.enums.get(node.expression.text);
       if (!members || !members.has(node.name.text)) {
         throw new Error(`reference: unknown enum member ${node.getText()}`);
@@ -402,7 +430,54 @@ export class Reference {
     throw new Error(`reference: unsupported expression ${K[node.kind]}`);
   }
 
+  // `arr.length`, `grid[r].length`: the declared size. The subscript has no effect.
+  length(array) {
+    let depth = 0;
+    for (; ts.isElementAccessExpression(array); array = array.expression) depth++;
+    const table = this.constArrays.get(array.text);
+    return table ? table.length : this.slots.get(array.text).dims[depth];
+  }
+
+  // `Math.*` (M84), as TypeScript has it but for the i32 result.
+  math(node, env) {
+    const name = node.expression.name.text;
+    if (Object.hasOwn(ROUND, name)) {
+      const value = bare(node.arguments[0]);
+      if (ts.isCallExpression(value) && value.expression.getText() === "Math.sqrt") {
+        return Math.floor(Math.sqrt(Math.max(this.ev(value.arguments[0], env), 0)));
+      }
+      const [n, d] = this.fraction(value, env);
+      return Number(BigInt.asIntN(32, ROUND[name](n, d)));
+    }
+    const values = node.arguments.map((a) => this.ev(a, env));
+    switch (name) {
+      case "max":
+      case "min":
+      case "abs":
+      case "sign":
+      case "imul":
+        return Math[name](...values) | 0;
+      case "pow":
+        return binop(K.AsteriskAsteriskToken, ...values);
+    }
+    throw new Error(`reference: unsupported Math.${name}`);
+  }
+
+  // What a rounding function sees: the exact fraction [n, d], d > 0, of a division
+  // directly inside it, of whose dividend a product is exact too.
+  fraction(node, env) {
+    if (!isBinary(node, K.SlashToken)) throw new Error("reference: rounding without a division");
+    const dividend = bare(node.left);
+    const n = isBinary(dividend, K.AsteriskToken)
+      ? BigInt(this.ev(dividend.left, env)) * BigInt(this.ev(dividend.right, env))
+      : BigInt(this.ev(dividend, env));
+    const d = BigInt(this.ev(node.right, env));
+    if (d === 0n) throw new Trap("div-by-zero");
+    return d < 0n ? [-n, -d] : [n, d];
+  }
+
   call(node, env) {
+    if (isMath(node.expression)) return this.math(node, env);
     const name = node.expression.text;
 
     // hash() (M43). Handled before the generic arg eval because its arguments

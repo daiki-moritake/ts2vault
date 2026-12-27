@@ -38,6 +38,11 @@ const HIDDEN = [
   "(g > 0 && next() > 0)",
   "abs(next())",
   "-next()",
+  "Math.abs(next())",
+  "Math.max(next(), g, next())",
+  "Math.floor(next() / 2)",
+  "Math.round(next() * next() / 9)",
+  "next() ** 3",
 ];
 const MACROS = [
   (e) => `abs(${e})`,
@@ -55,6 +60,18 @@ const MACROS = [
   (e) => `(${e} > 0 ? g + 1 : g - 1)`,
   (e) => `(${e} > 0 ? abs(g + 1) : avg(g, n + 3))`,
   (e) => `abs(sign(${e}) - avg(${e}, g + 1))`,
+  (e) => `Math.abs(${e})`,
+  (e) => `Math.sign(${e})`,
+  (e) => `Math.min(${e}, g, ${e})`,
+  (e) => `Math.floor(${e} / 5)`,
+  (e) => `Math.ceil(g * ${e} / 5)`,
+  (e) => `Math.round(${e} * g / 4)`,
+  (e) => `Math.trunc(100 / ${e})`,
+  (e) => `Math.round(100 / ${e})`,
+  (e) => `Math.floor(Math.sqrt(${e}))`,
+  (e) => `(${e}) ** 2`,
+  (e) => `Math.pow(${e}, 5)`,
+  (e) => `(${e}) ** 0`,
 ];
 
 test("a call in any operand of any built-in runs once, in source order", () => {

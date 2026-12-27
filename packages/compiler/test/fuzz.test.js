@@ -22,7 +22,7 @@ import { checkInProcesses } from "../fuzz/pool.js";
 
 const RUN = fileURLToPath(new URL("../fuzz/run.mjs", import.meta.url));
 
-const READS_TWICE = new Set(["abs", "sign", "clamp", "avg", "lerp"]);
+const READS_TWICE = new Set(["abs", "sign", "clamp", "avg", "lerp", "Math.abs", "Math.sign"]);
 const isUserCall = (n) =>
   ts.isCallExpression(n) && /^(f|g|rec|ping|h\d+)$/.test(n.expression.getText());
 
@@ -34,6 +34,16 @@ const chainLength = (node) => {
   while (ts.isParenthesizedExpression(node)) node = node.expression;
   if (!ts.isConditionalExpression(node)) return 0;
   return 1 + Math.max(chainLength(node.whenTrue), chainLength(node.whenFalse));
+};
+
+// Is this Math.floor/ceil/round over a division? `product`: with a product above the line.
+const roundsQuotient = (n, product) => {
+  if (!ts.isCallExpression(n) || !/^Math\.(floor|ceil|round)$/.test(n.expression.getText()))
+    return false;
+  const [value] = n.arguments;
+  if (!ts.isBinaryExpression(value) || value.operatorToken.getText() !== "/") return false;
+  const { left } = value;
+  return product === (ts.isBinaryExpression(left) && left.operatorToken.getText() === "*");
 };
 
 const leaves = (s) =>
@@ -94,6 +104,21 @@ const SHAPES = {
     ts.isBinaryExpression(n) && n.operatorToken.getText() === ">>>" && ts.isIdentifier(n.right),
   "a compound unsigned shift": (n) =>
     ts.isBinaryExpression(n) && n.operatorToken.getText() === ">>>=",
+  "a quotient rounded by Math": (n) => roundsQuotient(n, false),
+  "a product divided and rounded by Math": (n) => roundsQuotient(n, true),
+  "a quotient of a call rounded by Math": (n) =>
+    (roundsQuotient(n, false) || roundsQuotient(n, true)) && contains(n, isUserCall),
+  "Math.max or Math.min of three or more": (n) =>
+    ts.isCallExpression(n) &&
+    /^Math\.(max|min)$/.test(n.expression.getText()) &&
+    n.arguments.length > 2,
+  "a power of a runtime value": (n) =>
+    ts.isBinaryExpression(n) &&
+    n.operatorToken.getText() === "**" &&
+    /[a-z]/i.test(n.left.getText()),
+  "a compound power": (n) => ts.isBinaryExpression(n) && n.operatorToken.getText() === "**=",
+  "the length of an array": (n) =>
+    ts.isPropertyAccessExpression(n) && n.name.getText() === "length",
 };
 
 test("fuzz: the generator produces every shape the compiler rewrites", () => {

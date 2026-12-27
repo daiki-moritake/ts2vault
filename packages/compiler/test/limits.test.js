@@ -8,6 +8,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { compile, CompileError } from "../src/index.js";
 import { Assembler } from "../src/assembler.js";
+import { generate } from "../src/codegen.js";
+import { compileSource } from "../src/frontend-ts.js";
+import { stackNeed } from "../src/limits.js";
 import { load, runTick, CODEGENS } from "../fuzz/vm.js";
 
 const rejects = (src, line, reason, opts) =>
@@ -106,6 +109,27 @@ export function tick(): void { x = r(x); }`),
   assert.equal(rec.tick(), "ok");
   rec.set("x", 50);
   assert.equal(rec.tick(), "stack-overflow");
+});
+
+test("limits: every kind of expression leaves the counted stack as it found it", () => {
+  // A wrong effect of one instruction adds up over a long program, which is then refused
+  // or, worse, accepted and overflows. A deep expression after the copies shows both.
+  const deep = "x = " + "(y + ".repeat(60) + "1" + ")".repeat(60) + ";";
+  const need = (s, copies) => {
+    const src = `const T: i32[] = [4, 8, 6]; let x: i32; let y: i32; let a: i32[5];
+      function f(v: i32): i32 { return v; }
+      export function tick(): void { ${s.repeat(copies)} ${deep} }`;
+    return stackNeed(generate(compileSource(src))).slots;
+  };
+  for (const e of [
+    ...["Math.round(x / 7)", "Math.floor(x * y / 7)", "Math.trunc(x / 7)", "Math.floor(x / 8)"],
+    ...["Math.max(x, y, 3)", "Math.abs(f(x))", "Math.sign(f(x))", "Math.imul(x, y)"],
+    ...["Math.floor(Math.sqrt(x))", "x ** 5", "f(x) ** 0", "mulfp(x, y, 8)", "divfp(x, y, 8)"],
+    ...["x ? f(y) : 3", "x && f(y)", "a[x]", "T[x]", "f(x)", "!x", "~x", "-x", "x % 3 == 1"],
+  ]) {
+    assert.equal(need(`x = ${e};`, 50), need(`x = ${e};`, 2), e);
+    assert.equal(need(`a[x] = ${e};`, 50), need(`a[x] = ${e};`, 2), e);
+  }
 });
 
 const table = (n) => `[${Array.from({ length: n }, (_, i) => (i * 7919) % 100003).join(", ")}]`;

@@ -1,4 +1,4 @@
-# 独自バイトコード／VM 仕様 (v9)
+# 独自バイトコード／VM 仕様 (v10)
 
 English: **[bytecode.en.md](bytecode.en.md)**
 
@@ -13,7 +13,7 @@ English: **[bytecode.en.md](bytecode.en.md)**
 ```
 offset  size   field
 0       4      magic = 0x42 0x32 0x56 0x00  ("B2V\0")
-4       2      version (u16, LE) = 9
+4       2      version (u16, LE) = 10
 6       2      num_globals (u16, LE)   ; 状態スロット数 (= 線形メモリ state 領域)
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; オペコード多態化の seed
@@ -107,10 +107,13 @@ offset  size   field
 | `MULFP`   | 40 | —        | a b s → ((a*b)>>(s&31)) | 固定小数点乗算。**64bit 中間**で計算してから i32 へ narrow（素の `MUL`＋`SHR` では積が 32bit を溢れて壊れる） |
 | `DIVFP`   | 41 | —        | a b s → ((a<<(s&31))/b) | 固定小数点除算。分子を 64bit に先行スケール。`b==0` で `div-by-zero` トラップ（`DIV` と同じ） |
 | `ISQRT`   | 43 | —        | x → floor(sqrt(x)) | 整数平方根。`x<0` は `0`（符号マスク、分岐なし）。全域で**トラップしない**。結果は最大 `isqrt(INT_MAX)=46340` |
+| `MULDIV`  | 44 | —        | a b d m → a*b/d | 積の商を 1 回だけ丸める。積は **64bit 中間**。`m & 3` が丸め方で、0 = 0 の方向、1 = 小さいほう、2 = 大きいほう、3 = 近いほう（ちょうど半分なら大きいほう）。`d==0` で `div-by-zero` トラップ（`DIV` と同じ） |
 
 `MULFP`/`DIVFP`（v7 で追加）はコンパイラの `mulfp(a, b, s)` / `divfp(a, b, s)` 組み込みが生成する。`s`（小数ビット数）はスタックから取るので実行時に変えられ、`& 31` でマスクされる。固定小数点の解説と定石は `examples/recipes/fixed-point/` を参照。
 
-`ISQRT`（v9 で追加、slot 43）はコンパイラの `isqrt(x)` 組み込みが生成する。ビット法（16 ラウンド、2 つの相互依存状態語）は有限の式ツリーに展開できず指数的に膨張するため、M46 のヘルパ（式マクロ）と違い専用オペコードを持つ。分岐なし・全域トータル（負は 0）で、定数は畳み込まれる。
+`ISQRT`（v9 で追加、slot 43）はコンパイラの `isqrt(x)` 組み込みと `Math.floor(Math.sqrt(x))` が生成する。ビット法（16 ラウンド、2 つの相互依存状態語）は有限の式ツリーに展開できず指数的に膨張するため、M46 のヘルパ（式マクロ）と違い専用オペコードを持つ。分岐なし・全域トータル（負は 0）で、定数は畳み込まれる。
+
+`MULDIV`（v10 で追加、slot 44）は、`Math.floor(a / b)` や `Math.round(a * b / c)` のような、`Math` の丸めの中の割り算が生成する。丸めには割り算の余りが要り、積は 32bit を超えうるので、`MUL` と `DIV` では正しく書けない。`m` は `MULFP` の `s` と同じくスタックから取る。そのため、丸め方はコードではなく、マスク済みの定数プールに入る。安い命令で済む丸めには使わない（`Math.trunc(a / b)` は `DIV`、2 のべき乗で割る `Math.floor(a / 8)` は `SHR` になる）。
 
 > slot 42（`FUSE`）はユーザー向けでない内部の難読化スーパーオペレータで、意図的にこの表に載せていない。詳細は `docs/design/handler-semantic-merging.md` を参照。
 

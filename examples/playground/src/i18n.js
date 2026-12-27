@@ -122,6 +122,8 @@ const DICT = {
     // example chips (name) + tooltips (blurb). The .ts2 source stays English.
     exCalculatorName: "Calculator",
     exCalculatorBlurb: "Pure function of its inputs — no draw, watch the State tab.",
+    exPriceName: "Price",
+    exPriceBlurb: "Math.round, Math.max and .length, written as in TypeScript.",
     exCounterName: "Counter",
     exCounterBlurb: "State persists across ticks — press Loop and watch it climb.",
     exBouncingName: "Bouncing box",
@@ -246,6 +248,8 @@ const DICT = {
     // example chips (name) + tooltips (blurb). The .ts2 source stays English.
     exCalculatorName: "計算機",
     exCalculatorBlurb: "入力に対する純粋関数 — draw なし、「状態」タブを見てください。",
+    exPriceName: "料金計算",
+    exPriceBlurb: "Math.round・Math.max・.length を、TypeScript と同じ書き方で。",
     exCounterName: "カウンター",
     exCounterBlurb:
       "状態はティックをまたいで保持されます — 「ループ」を押して増えていく様子を見てください。",

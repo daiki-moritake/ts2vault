@@ -1964,27 +1964,25 @@ test("M46: every helper takes a function call in any argument but a constant shi
 
 // --- M47: isqrt dedicated opcode -------------------------------------------
 
-test("M47: ISQRT is wired into the layout as the newest opcode (append-only)", () => {
-  // ISQRT is appended after FUSE, so it takes slot 43, grows NUM_OPS 43 -> 44 and
-  // bumps the wire VERSION 8 -> 9. The JS constants must be in lockstep with the
-  // Rust Op enum or a real module would mis-decode every byte after the first
-  // unknown one. FUSE keeps its slot (42) — appends never shift earlier opcodes.
-  assert.equal(OP.ISQRT, 43, "ISQRT is the 44th logical opcode (slot 43)");
-  assert.equal(OP.FUSE, 42, "the prior opcode (FUSE) keeps its slot");
-  assert.equal(NUM_OPS, 44, "the opcode count grew by one for ISQRT");
-  assert.equal(VERSION, 9, "adding an opcode bumps the wire VERSION 8 -> 9");
+test("M47, M84: a new opcode is appended, and gets its own byte in every layout", () => {
+  // The JS constants must be in lockstep with the Rust Op enum, or a real module would
+  // mis-decode every byte after the first unknown one. An appended opcode takes the next
+  // slot, so the earlier ones keep theirs, and it bumps the wire VERSION.
+  assert.equal(OP.FUSE, 42);
+  assert.equal(OP.ISQRT, 43);
+  assert.equal(OP.MULDIV, 44);
+  assert.equal(NUM_OPS, 45);
+  assert.equal(VERSION, 10);
 
-  // ISQRT gets a real, distinct physical byte under the per-build layout for
-  // every seed (the layout is a permutation over all NUM_OPS slots).
+  // Each gets a real, distinct physical byte under the per-build layout for every seed
+  // (the layout is a permutation over all NUM_OPS slots).
   for (const seed of [1, 0x2730d4a7, 0xc0ffee42, 0xffffffff]) {
     const { phys } = deriveLayout(seed);
     assert.equal(phys.length, NUM_OPS, `layout covers all ${NUM_OPS} slots`);
     const seen = new Set(phys);
     assert.equal(seen.size, NUM_OPS, `seed ${seed}: layout bytes are distinct`);
-    assert.ok(
-      phys.indexOf(phys[OP.ISQRT]) === OP.ISQRT,
-      `seed ${seed}: ISQRT's byte maps back only to slot 43`,
-    );
+    for (const slot of [OP.ISQRT, OP.MULDIV])
+      assert.equal(phys.indexOf(phys[slot]), slot, `seed ${seed}: the byte of slot ${slot}`);
   }
 });
 
@@ -2061,7 +2059,7 @@ test("M47: a function call is allowed in isqrt's argument (evaluated once)", () 
   );
 });
 
-// --- M15: ** (const-only), min3/max3, literal coverage ---------------------
+// --- M15: ** by a constant, min3/max3, literal coverage --------------------
 
 test("M15: `**` folds in a constant expression", () => {
   assert.doesNotThrow(() =>
@@ -2071,10 +2069,10 @@ test("M15: `**` folds in a constant expression", () => {
   assert.doesNotThrow(() => compile(`let x: i32;\nexport function tick(): void { x = 3 ** 3; }`));
 });
 
-test("M15: a runtime `**` is rejected with a helpful hint", () => {
+test("M15, M84: a runtime exponent is rejected with a helpful hint", () => {
   assert.throws(
-    () => compile(`let x: i32;\nexport function tick(): void { x = x ** 2; }`),
-    /only supported in a constant expression/,
+    () => compile(`let x: i32;\nexport function tick(): void { x = 2 ** x; }`),
+    /the exponent must be a constant, as in x \*\* 2\. For a power of two write 1 << n/,
   );
 });
 
@@ -2171,13 +2169,13 @@ test("M16: a local that shadows a const is not treated as a constant", () => {
       `const K: i32 = 9;\nlet board: i32[5];\nfunction at(K: i32): i32 { return board[K]; }\nexport function tick(): void { board[0] = at(1); }`,
     ),
   );
-  // `**`: with K a runtime param it is a runtime `**` (rejected), not 3 ** 2.
+  // `**`: with K a runtime param this is a runtime exponent (rejected), not 2 ** 3.
   assert.throws(
     () =>
       compile(
-        `const K: i32 = 3;\nlet v: i32;\nfunction f(K: i32): i32 { return K ** 2; }\nexport function tick(): void { v = f(5); }`,
+        `const K: i32 = 3;\nlet v: i32;\nfunction f(K: i32): i32 { return 2 ** K; }\nexport function tick(): void { v = f(5); }`,
       ),
-    /only supported in a constant expression/,
+    /the exponent must be a constant/,
   );
 });
 
@@ -3108,7 +3106,7 @@ test("M42: a const array is read-only; a sized type must match the literal lengt
   );
 });
 
-test("M42: porting diagnostics teach the fix (float/string/boolean/Math.*)", () => {
+test("M42: porting diagnostics teach the fix (float/string/boolean)", () => {
   // Each error should point at the i32-world replacement, not just reject.
   assert.throws(
     () => compile(`let x: number;\nexport function tick(): void {}`),
@@ -3118,10 +3116,6 @@ test("M42: porting diagnostics teach the fix (float/string/boolean/Math.*)", () 
   assert.throws(
     () => compile(`let b: boolean;\nexport function tick(): void {}`),
     /no boolean; use i32/,
-  );
-  assert.throws(
-    () => compile(`let x: i32;\nexport function tick(): void { x = Math.floor(x); }`),
-    /no Math\.\*/,
   );
 });
 

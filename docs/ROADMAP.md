@@ -6,7 +6,7 @@ ts2vault の実装マイルストーン一覧。すべて実装済みです。�
 [security.md](security.md)（難読化・防御）、[bytecode.md](bytecode.md)（VM 仕様）、
 [language.md](language.md)（`.ts2`）を参照してください。
 
-バイトコードは現在 **v9**（M45 の `FUSE` で v7→v8、M47 の `ISQRT` で v8→v9）。多くのマイルストーンは VM・バイトコード形式を変えずに
+バイトコードは現在 **v10**（M45 の `FUSE` で v7→v8、M47 の `ISQRT` で v8→v9、M84 の `MULDIV` で v9→v10）。多くのマイルストーンは VM・バイトコード形式を変えずに
 （コンパイラまたはランタイムのみで）難読化や言語機能を足しています。リリースごとの
 変更は [../CHANGELOG.md](../CHANGELOG.md) を参照してください。
 
@@ -97,6 +97,8 @@ ts2vault の実装マイルストーン一覧。すべて実装済みです。�
 | M80 | 難読化した VM の週次検証に、復号済みコードがメモリに残らないかのテストを追加 |
 | M81 | パッケージのブラウザテスト（読み込み・Worker・CSP・描画）を、Chromium に加えて Firefox と WebKit でも実行 |
 | M82 | リリースの自動化: 新しいバージョンを main にマージすると、CI の成功後にタグと GitHub Release（tarball 3 つと変更履歴）を作る。準備は `npm run release:prepare`（[releasing.md](releasing.md)） |
+| M83 | 保護の強さのプリセット `profile`（`none`・`light`・`balanced`・`max`）と、ファイルごとに変える `overrides`。指定しなければ、これまでと同じ強さの `balanced` になる |
+| M84 | TypeScript の書き方を増やす: `Math.max` や `Math.round(a * b / c)` などの [`Math.*`](language.md#math)、実行時の値の `x ** 2`、配列の `.length`。丸めた値が TypeScript と変わる書き方は、直し方を示すビルドエラーにする。割り算の丸めのために専用オペコード `MULDIV` を追加。→ バイトコード **v10** |
 
 ## 公開準備・エコシステム（M40 以降と並行）
 

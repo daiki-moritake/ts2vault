@@ -57,13 +57,12 @@ const CAP_BPS: i32 = 5000; // stacked % never exceeds 50%
 // Tax, applied to the discounted subtotal.
 const TAX_BPS: i32 = 880; // 8.8% sales tax
 
-// A percentage of an amount that is not negative, to the nearest cent, with half a
-// cent rounded up. The plain `cents * bps` overflows i32 from about $14,316 at 15%.
-// So take the whole $100s first (1 bp of $100 is exactly one cent), then the rest, which
-// is under $100: no step overflows for any amount and any rate up to 100%. If your
-// prices need another rounding rule, change the `+ FULL / 2`.
+// A percentage of an amount, to the nearest cent, with half a cent rounded up. On its own,
+// `cents * bps` would overflow an i32 from about $14,316 at 15%. Divided inside
+// Math.round(), it is computed in 64 bits, so this is exact for any amount and any rate up
+// to 100%. If your prices need another rounding rule, use Math.floor() or Math.ceil().
 function pctOf(cents: i32, bps: i32): i32 {
-  return (cents / FULL) * bps + ((cents % FULL) * bps + FULL / 2) / FULL;
+  return Math.round(cents * bps / FULL);
 }
 
 // The spend-tier percentage for a subtotal (0 if below the first tier).
