@@ -139,7 +139,13 @@ export function deriveLayout(seed) {
   const bytes = new Uint8Array(256);
   for (let i = 0; i < 256; i++) bytes[i] = i;
 
+  // 0 is xorshift32's absorbing fixed point: a seed of 0x9e3779b9 makes the
+  // initial state 0, which would leave the shuffle a near-identity (phys ==
+  // [1,2,3,...]) — a trivially recoverable layout. Reseed a zero state to a
+  // fixed nonzero so no seed degenerates. MUST mirror OpLayout::derive in the
+  // Rust VM (opcodes.rs) byte-for-byte.
   let state = (seed ^ 0x9e3779b9) >>> 0;
+  if (state === 0) state = 1;
   const next = () => {
     state = (state ^ (state << 13)) >>> 0;
     state = (state ^ (state >>> 17)) >>> 0;

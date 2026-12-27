@@ -776,7 +776,9 @@ fn h_mulfp(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let s = vm.pop()? & 31;
     let b = vm.pop()?;
     let a = vm.pop()?;
-    let r = ((a as i64) * (b as i64)) >> s;
+    // wrapping_mul keeps panic-freedom local to this line: i32*i32 (<= 2^62) can
+    // never overflow i64, but do not lean on that + the release profile for it.
+    let r = (a as i64).wrapping_mul(b as i64) >> s;
     vm.push(r as i32)?;
     Ok(Cont::Go)
 }
@@ -886,7 +888,10 @@ fn h_isqrt(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
     let mut rem: u32 = n;
     let mut bit: u32 = 1 << 30; // highest power of four <= u32::MAX
     while bit != 0 {
-        let t = res + bit;
+        // wrapping_add keeps panic-freedom local: res+bit is provably <= ~1.07e9
+        // (res <= 65535, bit <= 1<<30) so it never overflows u32, but do not lean
+        // on that bound + the release profile for it.
+        let t = res.wrapping_add(bit);
         // ge = 1 when rem >= t, else 0; neg_ge is its 0/all-ones mask.
         let ge = (rem >= t) as u32;
         let neg_ge = ge.wrapping_neg();

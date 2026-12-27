@@ -73,7 +73,20 @@ import { VERSION } from "./opcodes.js";
  *   (code size, operand stack; see limits.js)
  */
 export function compile(source, opts = {}) {
-  const rand = () => (Math.random() * 0xffffffff) >>> 0;
+  // Per-build seeds want unpredictability (they are the independence-of-builds
+  // guarantee), so draw from a CSPRNG when one is available, over the full u32
+  // range. Math.random() (not a CSPRNG) is only the fallback for a host without
+  // Web Crypto. Explicitly-passed seeds below bypass this, so reproducible and
+  // test builds are unaffected.
+  const rand = () => {
+    const webcrypto = globalThis.crypto;
+    if (webcrypto && typeof webcrypto.getRandomValues === "function") {
+      const a = new Uint32Array(1);
+      webcrypto.getRandomValues(a);
+      return a[0] >>> 0;
+    }
+    return (Math.random() * 0x100000000) >>> 0;
+  };
 
   // M43-B: per-build finalizer key for hash(). Like the other seeds it is random
   // per build (so each build's hash() constants differ, breaking cross-build

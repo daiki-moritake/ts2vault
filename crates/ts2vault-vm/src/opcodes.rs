@@ -211,8 +211,16 @@ impl OpLayout {
             *b = i as u8;
         }
 
-        // seeded Fisher–Yates using xorshift32 (mirrors crypto PRNG step)
+        // seeded Fisher–Yates using xorshift32 (mirrors crypto PRNG step).
+        // 0 is xorshift32's absorbing fixed point: a seed of 0x9E37_79B9 makes
+        // the initial state 0, which would leave the shuffle a near-identity
+        // (phys == [1,2,3,...]) — a trivially recoverable layout. Reseed a zero
+        // state to a fixed nonzero so no seed degenerates. MUST mirror the JS
+        // compiler's deriveLayout (opcodes.js) byte-for-byte.
         let mut state = seed ^ 0x9E37_79B9;
+        if state == 0 {
+            state = 1;
+        }
         let mut next = || {
             state ^= state << 13;
             state ^= state >> 17;
@@ -239,7 +247,13 @@ impl OpLayout {
         for (i, o) in order.iter_mut().enumerate() {
             *o = i as u8;
         }
+        // Same zero-state guard as the physical shuffle above. This permutation
+        // is VM-internal (the dispatch table is never observable at the wire), so
+        // it has no JS mirror; the guard only needs to hold on the Rust side.
         let mut s2 = seed.rotate_left(16) ^ 0x1234_5678;
+        if s2 == 0 {
+            s2 = 1;
+        }
         let mut next2 = || {
             s2 ^= s2 << 13;
             s2 ^= s2 >> 17;
@@ -289,6 +303,32 @@ mod tests {
             let b = l.phys[slot];
             assert!(seen.insert(b), "physical byte {b} assigned twice");
             assert_eq!(l.decode(b), Some(LOGICAL[slot]));
+        }
+    }
+
+    #[test]
+    fn degenerate_seed_does_not_collapse_the_layout() {
+        // 0x9E37_79B9 drives the physical-shuffle PRNG to its all-zero fixed
+        // point; without the zero-state guard the layout would be the trivially
+        // recoverable near-identity phys == [1,2,3,...]. The guard must keep it a
+        // real shuffle. (0x5678_1234 does the same to the dispatch PRNG.)
+        for seed in [0x9E37_79B9u32, 0x5678_1234] {
+            let l = OpLayout::derive(seed);
+            let identity: Vec<u8> = (1..=NUM_OPS as u8).collect();
+            assert_ne!(
+                l.phys.to_vec(),
+                identity,
+                "seed {seed:#x} left a near-identity phys"
+            );
+            // Still a valid bijection that decodes.
+            let mut seen = std::collections::HashSet::new();
+            for slot in 0..NUM_OPS {
+                assert!(
+                    seen.insert(l.phys[slot]),
+                    "seed {seed:#x}: byte assigned twice"
+                );
+                assert_eq!(l.decode(l.phys[slot]), Some(LOGICAL[slot]));
+            }
         }
     }
 

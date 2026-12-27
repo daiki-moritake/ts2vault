@@ -54,6 +54,18 @@ test("different layout seeds produce different opcode bytes", () => {
   assert.notDeepEqual([...a.module], [...b.module], "layout must change bytes");
 });
 
+test("a degenerate layout seed does not collapse the opcode layout", () => {
+  // 0x9e3779b9 drives the shuffle PRNG to xorshift32's all-zero fixed point;
+  // without the zero-state guard the layout would be the trivially recoverable
+  // near-identity phys == [1,2,3,...]. The guard (mirrored in opcodes.rs) must
+  // keep it a real, distinct shuffle. Must stay byte-identical to the Rust VM,
+  // which the e2e suite checks by running modules built at this seed.
+  const { phys } = deriveLayout(0x9e3779b9);
+  const identity = Uint8Array.from({ length: NUM_OPS }, (_, i) => i + 1);
+  assert.notDeepEqual([...phys], [...identity], "layout collapsed to a near-identity");
+  assert.equal(new Set(phys).size, NUM_OPS, "layout bytes stay distinct");
+});
+
 test("random crypto seed differs, same plaintext for a fixed layout", () => {
   // Pin layout + flatten seeds so only the at-rest encryption seed varies.
   const a = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
