@@ -66,6 +66,14 @@ test("a degenerate layout seed does not collapse the opcode layout", () => {
   assert.equal(new Set(phys).size, NUM_OPS, "layout bytes stay distinct");
 });
 
+test("no seed of a build comes from Math.random()", (t) => {
+  t.mock.method(Math, "random", () => assert.fail("Math.random() was called"));
+  const [a, b] = [compile(INC), compile(INC)];
+  for (const name of ["seed", "layoutSeed", "flattenSeed", "hashSeed"]) {
+    assert.notEqual(a[name], b[name], name);
+  }
+});
+
 test("random crypto seed differs, same plaintext for a fixed layout", () => {
   // Pin layout + flatten seeds so only the at-rest encryption seed varies.
   const a = compile(INC, { layoutSeed: 7, flattenSeed: 3 });
