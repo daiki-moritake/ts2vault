@@ -132,7 +132,7 @@ npm run format            # JS/MJS を prettier --write で自動整形
 
 # 差分ファジング（CI の fuzz ジョブ相当）
 node packages/compiler/fuzz/run.mjs                 # 既定 400 シード
-FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
+FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_JOBS=4 FUZZ_MIN_OK=0.4 \
   node packages/compiler/fuzz/run.mjs               # CI と同じ規模（開始シードは §5）
 #   失敗時は再現シードを表示 → node packages/compiler/fuzz/run.mjs 1 <seed>
 
@@ -163,6 +163,7 @@ npm run protection-report # 保護レポート（適用難読化の集計）
 | `FUZZ_COUNT` | 400 | 実行するシード数（CLI 第 1 引数が優先） |
 | `FUZZ_START` | 1 | 最初のシード（CLI 第 2 引数が優先）。CI は run 番号 N に対して `N*2000+1` を使い、実行どうしのシードが重ならない |
 | `FUZZ_TICKS` | 150 | 1 プログラムあたりの比較 tick 数 |
+| `FUZZ_JOBS` | 1 | 同時に動かすプロセス数。CI は、ランナーのコア数に合わせて `4`。変わるのは時間だけで、検査の内容と報告は同じ |
 | `FUZZ_MIN_OK` | （未設定） | ジェネレータ縮退ガード。**1 未満なら比率**（例 `0.4`＝比較 tick の 40%）、1 以上なら絶対数。下回ると exit 3 |
 
 終了コードで、何が見つかったかが分かります：
@@ -170,12 +171,13 @@ npm run protection-report # 保護レポート（適用難読化の集計）
 | 終了コード | 意味 |
 | --- | --- |
 | 0 | すべて一致し、わざと壊したプログラムもすべて正しい位置で拒否された |
-| 1 | 参照インタプリタと VM の結果が違う（`MISMATCH`）、または、壊したプログラムをコンパイラが受け入れたか、違う位置のエラーを出した（`NOT REFUSED`） |
+| 1 | 参照インタプリタと VM の結果が違う（`MISMATCH`）、または、壊したプログラムをコンパイラが受け入れたか、違う位置のエラーを出した（`NOT REFUSED`）か、検査のプログラム自体が途中で落ちた（`CRASHED`） |
 | 2 | 正しいプログラムをコンパイラが拒否した |
 | 3 | 検査の中身が薄い。モジュールに収まらないプログラムが多すぎる（シード数の 1% と 5 個の、大きい方を超えた）か、`FUZZ_MIN_OK` を下回ったか、数値でない値や 0 シードを指定した |
 
 ミスマッチが出ると、再現用の正確なシードが表示されます：
-`node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。CI で同じ run を
+`node packages/compiler/fuzz/run.mjs 1 <seed>` で 1 件だけ再実行できます。複数のシードが失敗する
+ときに表示されるのは、`FUZZ_JOBS` の値にかかわらず、いちばん小さいシードです。CI で同じ run を
 re-run した場合も run 番号は変わらないので、同じシードが回ります。
 
 ---

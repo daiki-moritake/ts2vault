@@ -1,5 +1,6 @@
 // The fuzzer itself: that its programs reach the shapes the compiler rewrites,
-// and that invalid programs are refused.
+// that invalid programs are refused, and that a run split over several processes
+// checks and reports the same as one process.
 //
 // A generator can only find a bug in a shape it produces. Three wrong lowerings
 // (a switch directly in a clause, a default that runs on, a call run twice inside
@@ -7,12 +8,19 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import ts from "typescript";
 import { compile, CompileError } from "../src/index.js";
 import { generate, tsParseRejects } from "../fuzz/generate.js";
 import { corrupt, checkRefused, CORRUPTIONS } from "../fuzz/corrupt.js";
+import { checkInProcesses } from "../fuzz/pool.js";
+
+const RUN = fileURLToPath(new URL("../fuzz/run.mjs", import.meta.url));
 
 const READS_TWICE = new Set(["abs", "sign", "clamp", "avg", "lerp"]);
 const isUserCall = (n) =>
@@ -142,19 +150,130 @@ export function tick(): void { a = (a < (b > c)) ? b : c; }
 });
 
 test("fuzz: run.mjs refuses numbers that would make it check nothing", () => {
-  const run = fileURLToPath(new URL("../fuzz/run.mjs", import.meta.url));
   for (const [args, env, message] of [
     [["many"], {}, /count must be a whole number/],
     [["0"], {}, /count must be a whole number/],
     [["1", "x"], {}, /start seed must be a whole number/],
     [["1"], { FUZZ_TICKS: "" }, /FUZZ_TICKS must be a whole number/],
+    [["1"], { FUZZ_JOBS: "0" }, /FUZZ_JOBS must be a whole number/],
     [["1"], { FUZZ_MIN_OK: "half" }, /FUZZ_MIN_OK must be a number/],
   ]) {
-    const { status, stderr } = spawnSync(process.execPath, [run, ...args], {
+    const { status, stderr } = spawnSync(process.execPath, [RUN, ...args], {
       env: { ...process.env, ...env },
       encoding: "utf8",
     });
     assert.match(stderr, message);
     assert.equal(status, 3, args.join(" "));
   }
+});
+
+test("fuzz: several processes report what one process reports", async () => {
+  const [one, three] = await Promise.all(
+    ["1", "3"].map((jobs) =>
+      promisify(execFile)(process.execPath, [RUN, "8", "1"], {
+        env: { ...process.env, FUZZ_JOBS: jobs, FUZZ_TICKS: "20" },
+      }),
+    ),
+  );
+  assert.match(one.stdout, /across 8 seeds agreed/);
+  assert.deepEqual(three, one);
+});
+
+// Stands in for worker.mjs. The plan says what happens at a seed: it can fail, end the
+// process, or wait until another seed has been handed out ("13 got") or answered
+// ("13 done"), which fixes the order without relying on time. After 20 s it gives up, so
+// that a pool that waits for something that never comes fails its test instead of hanging.
+const FAKE_WORKER = `
+import { existsSync, writeFileSync } from "node:fs";
+const [plan, folder] = [JSON.parse(process.argv[2]), process.argv[3]];
+if (plan.start?.exit != null) process.exit(plan.start.exit);
+setTimeout(() => process.exit(3), 20_000);
+process.on("disconnect", () => process.exit());
+process.on("message", async (seed) => {
+  const { after, exit, fails } = plan[seed] ?? {};
+  writeFileSync(folder + "/" + seed + " got", "");
+  while (after && !existsSync(folder + "/" + after)) await new Promise((r) => setTimeout(r, 5));
+  if (exit != null) process.exit(exit);
+  const failure = fails ? { code: 1, message: "failed at " + seed } : null;
+  process.send({ seed, failure }, () => writeFileSync(folder + "/" + seed + " done", ""));
+});
+process.send("ready");
+`;
+
+async function runPool(t, plan, opts) {
+  const folder = mkdtempSync(join(tmpdir(), "ts2vault-fuzz-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const worker = join(folder, "worker.mjs");
+  writeFileSync(worker, FAKE_WORKER);
+  const seeds = [];
+  const failure = await checkInProcesses({
+    worker,
+    args: [JSON.stringify(plan), folder],
+    onResult: (r) => seeds.push(r.seed),
+    ...opts,
+  });
+  return { failure, seeds: seeds.sort((a, b) => a - b) };
+}
+
+test("fuzz: every seed is checked once, side by side", async (t) => {
+  // Seeds 10 and 11 can only be answered while other processes go on to 12 and 13.
+  const plan = { 10: { after: "12 done" }, 11: { after: "13 done" } };
+  const { failure, seeds } = await runPool(t, plan, { start: 10, count: 30, jobs: 3 });
+  assert.equal(failure, null);
+  assert.deepEqual(
+    seeds,
+    Array.from({ length: 30 }, (_, i) => 10 + i),
+  );
+
+  // More processes than seeds.
+  const few = await runPool(t, {}, { start: 5, count: 2, jobs: 4 });
+  assert.deepEqual(few, { failure: null, seeds: [5, 6] });
+});
+
+test("fuzz: the lowest failing seed is reported", async (t) => {
+  // One process holds 12 while the other goes on to 15, which fails first. The run must
+  // wait for 12, and must not hand out anything after 15.
+  const later = { 12: { after: "15 done", fails: true }, 15: { fails: true } };
+  assert.deepEqual(await runPool(t, later, { start: 10, count: 50, jobs: 2 }), {
+    failure: { code: 1, message: "failed at 12" },
+    seeds: [10, 11, 13, 14],
+  });
+
+  // The other way round: 13 fails after 11, while 10 still keeps the run open.
+  const earlier = {
+    10: { after: "13 done" },
+    11: { after: "13 got", fails: true },
+    13: { after: "11 done", fails: true },
+  };
+  assert.deepEqual(await runPool(t, earlier, { start: 10, count: 50, jobs: 3 }), {
+    failure: { code: 1, message: "failed at 11" },
+    seeds: [10, 12],
+  });
+});
+
+test("fuzz: a process that ends early fails the run", async (t) => {
+  // Exit code 0 on purpose: it must not count as a success.
+  const opts = { start: 10, count: 20, jobs: 3 };
+  const during = await runPool(t, { 14: { exit: 0 } }, opts);
+  assert.equal(during.failure.code, 1);
+  assert.match(during.failure.message, /CRASHED seed=14: .*exit code 0/);
+
+  const before = await runPool(t, { start: { exit: 9 } }, opts);
+  assert.equal(before.failure.code, 1);
+  assert.match(before.failure.message, /ended without a seed to check \(exit code 9\)/);
+  assert.deepEqual(before.seeds, []);
+
+  // And run.mjs passes the failure on. The preloaded line ends its workers at once.
+  const preload = 'if (process.argv[1].endsWith("worker.mjs")) process.exit(0);';
+  const { status, stdout, stderr } = spawnSync(process.execPath, [RUN, "4"], {
+    env: {
+      ...process.env,
+      FUZZ_JOBS: "2",
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(preload)}`,
+    },
+    encoding: "utf8",
+  });
+  assert.match(stderr, /ended without a seed to check \(exit code 0\)/);
+  assert.equal(stdout, "");
+  assert.equal(status, 1);
 });
