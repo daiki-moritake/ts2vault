@@ -86,8 +86,8 @@ jobs:
   # codegens and at every flattenChunk setting.
   fuzz:
     runs-on: ubuntu-24.04
-    # 200 seeds took 86 s on a hosted runner, so 2000 need about 15 minutes.
-    timeout-minutes: 45
+    # 2000 seeds took 260 s in four processes on a hosted runner, and 14 to 17 minutes in one.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -99,11 +99,13 @@ jobs:
       # seeds, so a failure reproduces. The modulo keeps every seed below 2^31.
       # A mismatch prints its seed; reproduce it with
       # `node packages/compiler/fuzz/run.mjs 1 <seed>`.
+      # FUZZ_JOBS is one process per core of the runner. It changes the time only.
       # FUZZ_MIN_OK fails the job if under 40% of the compared ticks complete, which would
       # mean that the generator stopped producing runnable programs.
       - name: Differential fuzz (2000 seeds, new window every run)
         env:
           FUZZ_COUNT: "2000"
+          FUZZ_JOBS: "4"
           FUZZ_MIN_OK: "0.4"
         run: |
           export FUZZ_START=$(( GITHUB_RUN_NUMBER % 1000000 * FUZZ_COUNT + 1 ))

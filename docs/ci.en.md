@@ -136,7 +136,7 @@ npm run format            # auto-format JS/MJS with prettier --write
 
 # Differential fuzzing (the CI fuzz job)
 node packages/compiler/fuzz/run.mjs                 # default 400 seeds
-FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_MIN_OK=0.4 \
+FUZZ_COUNT=2000 FUZZ_START=1 FUZZ_JOBS=4 FUZZ_MIN_OK=0.4 \
   node packages/compiler/fuzz/run.mjs               # same size as CI (for its start seed see §5)
 #   on a mismatch it prints a reproducing seed -> node packages/compiler/fuzz/run.mjs 1 <seed>
 
@@ -168,6 +168,7 @@ args win):
 | `FUZZ_COUNT` | 400 | how many seeds to run (CLI arg 1 wins) |
 | `FUZZ_START` | 1 | first seed (CLI arg 2 wins). CI uses `N*2000+1` for run number N, so no two runs share a seed |
 | `FUZZ_TICKS` | 150 | compared ticks per program |
+| `FUZZ_JOBS` | 1 | how many processes to split the run over. CI uses `4`, one per core of the runner. It changes the time only, not what is checked or reported |
 | `FUZZ_MIN_OK` | (unset) | generator-shrink guard. **A ratio when < 1** (e.g. `0.4` = 40% of compared ticks), an absolute count when >= 1. Below it, exit 3 |
 
 The exit status tells you what it found:
@@ -175,12 +176,13 @@ The exit status tells you what it found:
 | Exit status | Meaning |
 | --- | --- |
 | 0 | Everything agreed, and every program broken on purpose was refused at the right place |
-| 1 | The reference interpreter and the VM disagree (`MISMATCH`), or the compiler accepted a broken program or put the error in the wrong place (`NOT REFUSED`) |
+| 1 | The reference interpreter and the VM disagree (`MISMATCH`), or the compiler accepted a broken program or put the error in the wrong place (`NOT REFUSED`), or the check itself crashed (`CRASHED`) |
 | 2 | The compiler refused a valid program |
 | 3 | The run did not test enough: too many programs do not fit in a module (more than 1% of the seeds or 5, whichever is larger), `FUZZ_MIN_OK` was not reached, or a setting is not a number or asks for 0 seeds |
 
 On a mismatch it prints the exact reproducing seed:
-`node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. Re-running a CI
+`node packages/compiler/fuzz/run.mjs 1 <seed>` re-runs just that one. If several seeds
+fail, it prints the lowest of them, whatever `FUZZ_JOBS` is. Re-running a CI
 run keeps its run number, so it covers the same seeds again.
 
 ---
