@@ -80,16 +80,27 @@ export function valuesOf(node, b) {
   if (isLogical(node)) {
     // The left side is the value only where it decides.
     const left = valuesOf(node.left, b);
-    const decides =
-      node.operatorToken.kind === K.BarBarToken ? truthy(left) : left & (FALSE | ZERO);
-    return decides | valuesOf(node.right, b);
+    const right = valuesOf(node.right, b);
+    if (node.operatorToken.kind === K.BarBarToken) return truthy(left) | right;
+    if (b.tryEvalConst(node.left)) return right;
+    // The right side stays even where the left is surely false, as in `!!DEBUG && DEBUG && n`.
+    // TypeScript can take that for `never`, and then it reports nothing at all. For the same
+    // reason `(!!DEBUG && DEBUG) || n` counts as a value that can be true.
+    const values = (left & (FALSE | ZERO)) | right;
+    return values === FALSE ? BOOLEAN : values;
   }
   if (ts.isConditionalExpression(node)) {
     return valuesOf(node.whenTrue, b) | valuesOf(node.whenFalse, b);
   }
-  if (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) return BOOLEAN;
+  if (node.kind === K.TrueKeyword) return TRUE;
+  if (node.kind === K.FalseKeyword) return FALSE;
+  if (ts.isNumericLiteral(node)) return number(node.text | 0);
   if (ts.isStringLiteral(node)) return NUMBER | TEXT;
-  if (ts.isPrefixUnaryExpression(node)) return only(node.operator === K.ExclamationToken);
+  if (ts.isPrefixUnaryExpression(node)) {
+    const { operator, operand } = node;
+    if (operator === K.MinusToken && ts.isNumericLiteral(operand)) return number(-operand.text | 0);
+    return only(operator === K.ExclamationToken);
+  }
   if (ts.isBinaryExpression(node)) return only(COMPARISONS.has(node.operatorToken.kind));
   if (ts.isCallExpression(node)) {
     return only(ts.isIdentifier(node.expression) && b.returnsBoolean(node.expression.text));
@@ -98,9 +109,13 @@ export function valuesOf(node, b) {
   return ts.isIdentifier(node) ? b.valuesOfName(node) : NUMBER;
 }
 
-// TypeScript has no type for "any number but 0", so `n || on` can be 0 to it. Follow it
-// there: what is a boolean here has to be one to TypeScript, or it would not report
-// `=== 0` on it.
+// The set of the literal `v`. 0 is any number here, so that `LEVEL || on` is not a boolean
+// for as long as LEVEL is 0.
+const number = (v) => (v === 0 ? NUMBER : holding(NUMBER, v));
+
+// What is left of `values` where they are true. TypeScript has no type for "any number but
+// 0", so `n || on` can be 0 to it. Follow it there: what is a boolean here has to be one to
+// TypeScript, or it would not report `=== 0` on it.
 const truthy = (values) => values & (values & (ONE | OTHER) ? ~FALSE : TRUE);
 
 const only = (boolean) => (boolean ? BOOLEAN : NUMBER);
@@ -153,8 +168,9 @@ function rewrite(node, b) {
     ts.isElementAccessExpression(node) ||
     ts.isPropertyAccessExpression(node);
   const operand = simple ? text : `(${text})`;
-  // TypeScript may take such a value for a boolean and reject a comparison with 0.
-  return isMixed(valuesOf(node, b)) ? `!!${operand}` : `${operand} != 0`;
+  // TypeScript rejects a comparison with 0 of what it takes for a boolean or for other numbers.
+  const values = valuesOf(node, b);
+  return isMixed(values) || !(values & ZERO) ? `!!${operand}` : `${operand} != 0`;
 }
 
 const LOGICAL = {

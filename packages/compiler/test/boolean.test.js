@@ -317,7 +317,7 @@ declare const K: number, Y: boolean; declare function fn(): number; declare func
   }
 });
 
-const TOP = `const T: i32[] = [4, 8]; const MIX = [true, 0]; const YES = [true, true]; const OFF = false; const PART = [OFF && 5, 3]; const ZERO = [0 && true, true]; const ONE = 1; const LIMIT: i32 = 3; const LETTER = 'A'; const LETTERS = ['A', 'B']; enum Kind { None, Some } let x: i32; let on: boolean; let arr: i32[3]; let flags: boolean[3];
+const TOP = `const T: i32[] = [4, 8]; const MIX = [true, 0]; const YES = [true, true]; const OFF = false; const HARD: boolean = false; const PART = [OFF && 5, 3]; const ZERO = [0 && true, true]; const ONE = 1; const LIMIT: i32 = 3; const LETTER = 'A'; const LETTERS = ['A', 'B']; enum Kind { None, Some } let x: i32; let on: boolean; let arr: i32[3]; let flags: boolean[3];
 function is(v: i32, sure: boolean): boolean { return sure || v > 0; } function next(): i32 { return x; }`;
 // The error for `code`, which must point at the \`@\` in it.
 function refusal(code) {
@@ -432,7 +432,28 @@ test("a number where a boolean belongs is refused with what to write", () => {
       "this value can be a boolean or a number, and `===` tells false from 0 and true from 1 in TypeScript but not here; write `==`, which takes false for 0 and true for 1",
     ],
     ["on = x !== @(on || x);", "write `!=`"],
-    ["on = @(x ? on : 3) === true;", "write `==`"],
+    ["on = @(x ? on : ONE) === true;", "write `==`"],
+    ["on = @(on || 0) === flags[0];", "write `==`"],
+    // -4294967295 is 1 here.
+    ["on = @(on || -0xFFFFFFFF) === true;", "write `==`"],
+    // TypeScript has no value that is surely true: it rejects these two as well.
+    ["on = @true || x;", "'on' is a boolean, and this value can be a number"],
+    ["x = @true || x;", "'x' is a number, and this value can be a boolean"],
+    // Whether the constant is 0 or not, the same code is fine or not.
+    ["on = @OFF && x;", "write `OFF && x != 0`"],
+    ["x = @OFF && x;", "write `+(OFF && x)`"],
+    ["x = @!YES[0] && x;", "'x' is a number, and this value can be a boolean"],
+    ["on = @0 || on;", "'on' is a boolean, and this value can be a number"],
+    // TypeScript takes the OFF after `!!OFF &&` for `never` and reports nothing here.
+    ["x = @!!OFF && OFF && 5;", "write `+(!!OFF && OFF && 5)`"],
+    ["on = @(!!OFF && (OFF && x)) === 0;", "write `==`"],
+    ["on = @((!!OFF && OFF) || x) === on;", "write `==`"],
+    // It takes the type of both sides of a `?:`, whatever the condition is.
+    ["on = @(OFF ? x : on) === 0;", "write `==`"],
+    // It rejects `k != 0` where k cannot be 0.
+    ["const k = OFF || 5; on = @k;", "this value is a number; write `!!k`"],
+    ["const k = x ? 2 : 4; on = @k;", "this value is a number; write `!!k`"],
+    ["const k = x ? 2 : x; on = @k;", "this value is a number; write `k != 0`"],
     ["on = @(x || on) === arr[0];", "write `==`"],
     ["on = @MIX[x] === 1;", "write `==`"],
     ["let k = on && x; on = @k === 0;", "write `==`"],
@@ -447,8 +468,8 @@ test("a number where a boolean belongs is refused with what to write", () => {
       "switch (@on && x) { case 5: break; case 0: break; }",
       "make it a number, as in `switch (+(...))`, where false is 0 and true is 1",
     ],
-    ["switch (x) { case 5: break; case @OFF && 9: break; }", "write `+(OFF && 9)`"],
-    ["switch (on) { case @OFF || 0: break; }", "make it a boolean: write `false`"],
+    ["switch (x) { case 5: break; case @HARD && 9: break; }", "write `+(HARD && 9)`"],
+    ["switch (on) { case @HARD || 0: break; }", "make it a boolean: write `false`"],
     // The same value where a number belongs. TypeScript does not report all of these.
     ["x = @on && x;", "'x' is a number, and this value can be a boolean; write `+(on && x)`"],
     ["x = @(x ? on : 5);", "write `+(x ? on : 5)`"],
@@ -508,9 +529,9 @@ test("a number where a boolean belongs is refused with what to write", () => {
     ["const @Q: i32[2] = 1;", "e.g. const Q: i32[] = [1, 2, 3];"],
     ["const @Q: number[] = 1;", "e.g. const Q: i32[] = [1, 2, 3];"],
     ["const Q = @(T.length > 1 || 3) === 1;", "write `==`"],
-    ["const Q: i32 = @OFF && 5;", "'Q' is a number"],
-    ["const Q: i32[] = [1, @OFF && 5];", "an element of 'Q' is a number"],
-    ["enum E { A, B = @OFF && 5 }", "'E.B' is a number"],
+    ["const Q: i32 = @HARD && 5;", "'Q' is a number"],
+    ["const Q: i32[] = [1, @HARD && 5];", "an element of 'Q' is a number"],
+    ["enum E { A, B = @HARD && 5 }", "'E.B' is a number"],
     ["function f(): i32 { return @on && x; }", "the result of f() is a number"],
     ["let @q: Boolean;", "must be typed as i32 or boolean"],
     ["let @q: true;", "must be typed as i32 or boolean"],
@@ -544,8 +565,12 @@ test("a value that is a boolean or a number compares as in TypeScript where it i
     // Only a number, or only a boolean.
     ...["(p && n || 7) === 1", "((p || n) && 3) === 0", "(n && p || p) === true"],
     ...["(p && n) === FIVE", "OFF_OR_FIVE === n", "OFF_AND_FIVE === n - 1"],
+    ...["(p && n) === MAX", "MAX !== (p || n)"],
+    // A literal is only its own value.
+    ...["(p || 5) === p", "(p || -1) === !p", "(n ? p : 5) === true", "(p || 5) === (n > 0)"],
+    ...["(p && NO_FIVE) === 1", "(p ? true : n) === 0", "(p ? false : n) === 1"],
   ];
-  const src = `const FIVE = 5; const OFF: boolean = false; const OFF_OR_FIVE = OFF || 5;
+  const src = `const FIVE = 5; const MAX: i32 = 5; const NO_FIVE = false && 5; const OFF: boolean = false; const OFF_OR_FIVE = OFF || 5;
     const OFF_AND_FIVE = (OFF && 5) || 0; enum E { FIVE = 1, B = FIVE }
     let n: i32; let p: boolean; let r: boolean[${conditions.length}]; let s: i32;
     export function tick(): void {
@@ -561,6 +586,21 @@ test("a value that is a boolean or a number compares as in TypeScript where it i
     }`;
   for (const n of [0, 1, 5, -1])
     for (const p of [true, false]) sameAsJs(src, { n, p, r: conditions.map(() => false), s: 0 });
+});
+
+test("after a constant that is true, && is its right side", () => {
+  const src = `const DEBUG = false; const FAST = true; const RELEASE = !DEBUG; const LEVEL = 3;
+    const HARD = LEVEL > 2; const LIVES: i32 = 3; const SOUND: boolean = true;
+    let n: i32; let p: boolean; let x: i32[9]; let on: boolean[3];
+    export function tick(): void {
+      x[0] = FAST && n; x[1] = RELEASE && n; x[2] = HARD && n; x[3] = LIVES && n; x[4] = SOUND && n;
+      x[5] = true && n; x[6] = DEBUG || n; x[7] = false || n; x[8] = (HARD && n) === 1 ? 1 : 2;
+      on[0] = LIVES && p; on[1] = LEVEL && FAST && p; on[2] = (LIVES && p) === p;
+    }`;
+  assert.deepEqual(acceptedByEditor([src]), [true]);
+  for (const n of [0, 1, 5])
+    for (const p of [true, false])
+      sameAsJs(src, { n, p, x: Array(9).fill(9), on: Array(3).fill(false) });
 });
 
 test("a long chain of || takes no more of the stack than a short one", () => {
@@ -636,6 +676,7 @@ test("no accepted program differs from TypeScript without a word from it", () =>
   const values = [
     ...["n", "p", "!p", "n > 1", "p && n", "p || n", "n && p", "n || p", "p ? n : m > 1"],
     ...["p && n || m", "(p || n) && m", "(n && p) || p", "p && 1", "p && n > 1", "+(p && n)"],
+    ...["p || 5", "FAST && n", "DEBUG || n", "(p && false) && n", "!FAST && n", "0 || p", "n && 0"],
   ];
   const uses = (e) => [
     `r = (${e}) === 0 ? 1 : 2;`,
@@ -660,7 +701,7 @@ test("no accepted program differs from TypeScript without a word from it", () =>
   ];
   const constants = [
     ...["OFF", "LEVEL", "OFF && 5", "!OFF || 5", "LEVEL > 1 && 5", "OFF && 5 || 1"],
-    ...["LEVEL && OFF", "!OFF && 5", "OFF || 5"],
+    ...["LEVEL && OFF", "!OFF && 5", "OFF || 5", "DEBUG && 5", "FAST && 1", "!DEBUG && 5"],
   ];
   const declared = (e) => [
     [`const C = ${e};`, "r = n === C ? 1 : 2;"],
@@ -671,7 +712,11 @@ test("no accepted program differs from TypeScript without a word from it", () =>
     ["", `switch (n) { case ${e}: r = 1; break; default: r = 2; }`],
     ["", `switch (p) { case ${e}: r = 1; break; default: r = 2; }`],
   ];
-  const program = ([top, body]) => `const OFF: boolean = false; const LEVEL: i32 = 1; ${top}
+  const program = ([
+    top,
+    body,
+  ]) => `const OFF: boolean = false; const LEVEL: i32 = 1; const FAST = true;
+    const DEBUG = false; ${top}
     let n: i32; let m: i32; let s: i32; let r: i32; let p: boolean; let b: boolean; let tab: i32[4];
     function isZero(v: i32): i32 { return v === 0 ? 1 : 2; }
     function pick(v: i32): i32 { switch (v) { case 1: return 1; default: return 2; } }

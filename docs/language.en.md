@@ -53,8 +53,9 @@ Completion is a convenience. What decides whether something is valid `.ts2` is t
   `x = a ? 0 : 1`, `x = 65` and `const K: i32[] = [1, 2, 3]` and the marks are gone. If `x` can be
   a [`boolean`](#booleans), `x = a > b` is fine as it is. After `alive = false;`, `alive === true` is
   marked too, even if a function called in between changed `alive`. Write `if (alive)`. TypeScript takes
-  the inside of that `if` for code that never runs, though, and does not mark a boolean used as a number
-  there. Where you need a number, write `+(alive)`.
+  the inside of that `if`, and what follows `if (!alive) return;`, for code that never runs, though, and
+  does not mark a boolean used as a number there. The same goes for `VERBOSE && DEBUG` where the constants
+  say that one is false if the other is true. Where you need a number, write `+(alive)`.
 - **Does not work**: the native TypeScript 7 (the VS Code setting `js/ts.experimental.useTsgo`)
   cannot load `.ts2` files. Use the TypeScript that comes with VS Code, which is the default. `tsc`
   does not accept `.ts2` either.
@@ -108,6 +109,9 @@ function near(d: i32, wide: boolean): boolean {
   - **Comparing it by `===`, `!==` or `switch`**, but only where that could compare `false` with 0 or `true`
     with 1: `(a > b && n) === 5` is fine. Use `==`, or make it a number with `+(...)`. To `==`, `false`
     equals 0 and `true` equals 1. A `let` variable counts as one that can become `true` and `false` later.
+- After a **constant that is true**, `&&` always gives its right side. With `const FAST = true;`,
+  `x = FAST && n` is a number and fine as it is. Change `FAST` to `false` and it is a boolean, which is a
+  build error. For a flag that you switch, write `+(FAST && n)` from the start.
 - The host can write one with `m.set("alive", true)`. `m.get("alive")` returns 1 or 0. If the host writes
   another number, the slot holds that number, and so does a variable you assign it to: `if (alive)` then
   holds, and `alive === true` does not.
