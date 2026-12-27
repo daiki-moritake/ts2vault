@@ -133,7 +133,8 @@ function chooseWasm(explicit, result) {
     "--copy-wasm: the VM wasm cannot open this module, so the pair would not work:\n" +
       paths.map((p) => `    ${p}\n`).join("") +
       "  It was built with another TS2VAULT_KEY_B, or by another ts2vault version. Build the VM\n" +
-      "  with the key used here (`npm run build:vm` in a ts2vault checkout) and pass it with --wasm." +
+      "  with the key used here (`npm run build:vm` in a ts2vault checkout of the same version as\n" +
+      "  this compiler) and pass it with --wasm." +
       versions,
   );
 }

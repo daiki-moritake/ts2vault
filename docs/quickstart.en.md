@@ -402,6 +402,9 @@ npm run dev
 - **Build the VM and the app with the same key.** If the two differ, `vite build` stops before it
   produces an app that does not work. As long as you keep the same VM, setting the same key and
   running `npm run build` is all you do from now on.
+- **When you update the packages, build the VM again too.** In `../ts2vault`, run `git fetch --tags`
+  and switch to the version you installed, as in `git checkout v0.2.0`. Then build the VM and copy it
+  to `vendor/` with the steps above. The key can stay the same.
 - Pass the key as an **environment variable** of the shell or of CI. The plugin does not read it from
   a `.env` file.
 - You can commit `vendor/ts2vault_vm.wasm` to your app's repository, because it is served to browsers

@@ -130,6 +130,12 @@ test("M83: resolveProfile — baseline, overrides win, undefined -> default, unk
   const noop = resolveProfile("light", { fuse: undefined, splitDepth: undefined });
   assert.deepEqual(noop, PROFILES.light, "undefined overrides must not change the baseline");
 
+  // Only `false` turns flattening off, as in 0.1.0: not a null or "" from a JavaScript config.
+  for (const flatten of [null, "", 0, true])
+    assert.deepEqual(resolveProfile("balanced", { flatten }), PROFILES.balanced);
+  assert.equal(resolveProfile("balanced", { flatten: false }).flatten, false);
+  assert.equal(resolveProfile("none").flatten, false);
+
   // an unknown name throws and names the valid set.
   assert.throws(
     () => resolveProfile("bogus"),

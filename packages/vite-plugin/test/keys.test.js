@@ -129,6 +129,7 @@ test("a build whose VM has another key fails, and says why without printing the 
   msg = await message(start(ts2vault({ wasmPath: other }), { root }));
   assert.match(msg, /the key from TS2VAULT_KEY_B/);
   assert.match(msg, /built with a different key/);
+  assert.match(msg, /in a ts2vault checkout of the same version as this plugin/);
   assertNoKey(msg, "the error");
 
   // It is an error in dev as well, where it would be a puzzling runtime failure.

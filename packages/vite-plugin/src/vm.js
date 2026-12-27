@@ -100,11 +100,15 @@ function explainRejected({ wasm }, rejected, keyB, keySource) {
   const otherVersion = rejected.some(
     ({ path, vm }) => path === BUNDLED_WASM && !opensWithKey(vm, DEFAULT_KEY_B),
   );
+  // After an update the checkout is still at the version before, and a VM from there fails again.
+  const checkout = rejected.every(({ vm }) => opensWithKey(vm, DEFAULT_KEY_B))
+    ? "the ts2vault checkout"
+    : "a ts2vault checkout of the same version as this plugin,\n ";
   const fix = usesDefault
     ? "set TS2VAULT_KEY_B here to the value the VM was built with, or rebuild the VM\n" +
       `  (${obfuscated ? "the obfuscated build, see tools/README.md" : "npm run build:vm"}) ` +
       "from the same ts2vault version as this plugin."
-    : "rebuild the VM in the ts2vault checkout with the SAME value in the environment\n" +
+    : `rebuild the VM in ${checkout} with the SAME value in the environment\n` +
       (obfuscated
         ? "  (the obfuscated build, see tools/README.md: docker run -e TS2VAULT_KEY_B ...)."
         : "  (TS2VAULT_KEY_B=... npm run build:vm).") +
