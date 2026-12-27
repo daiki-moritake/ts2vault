@@ -19,6 +19,6 @@ async function load() {
   }
 }
 
-const [{ compile }, { parseU32, DEFAULT_KEY_B }] = await load();
+const [{ compile, resolveProfile, PROFILE_NAMES }, { parseU32, DEFAULT_KEY_B }] = await load();
 
-export { compile, parseU32, DEFAULT_KEY_B };
+export { compile, resolveProfile, PROFILE_NAMES, parseU32, DEFAULT_KEY_B };

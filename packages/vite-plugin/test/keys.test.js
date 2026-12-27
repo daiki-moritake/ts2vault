@@ -6,9 +6,15 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Where the real `vite` lives, so a stand-in checkout can link it like a real
+// install. The plugin imports `createFilter` from vite at load time (for the
+// per-file `overrides` matcher), so src/index.js needs vite resolvable.
+const VITE_DIR = dirname(createRequire(import.meta.url).resolve("vite/package.json"));
 import { compile } from "@ts2vault/compiler";
 import { DEFAULT_KEY_B } from "@ts2vault/compiler/keys";
 import ts2vault from "../src/index.js";
@@ -198,6 +204,9 @@ async function checkout(t, { bundled, crate }) {
     fileURLToPath(new URL("../../compiler", import.meta.url)),
     join(repo, "node_modules/@ts2vault/compiler"),
   );
+  // vite is a peer dependency of the plugin; a real install always has it, so the
+  // stand-in must too (src/index.js imports createFilter from it).
+  await symlink(VITE_DIR, join(repo, "node_modules/vite"));
   if (bundled) await put(join(pkg, "wasm/ts2vault_vm.wasm"), bundled);
   if (crate) await put(join(repo, CRATE_REL), crate);
   const app = join(repo, "examples/my-app");

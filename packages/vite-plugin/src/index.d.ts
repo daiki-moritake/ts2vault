@@ -6,6 +6,44 @@
 
 import type { Plugin } from "vite";
 
+/**
+ * A named protection-STRENGTH preset (M83). It expands to the obfuscation dials
+ * (flatten/weave/fuse/split): `"none"` (encryption + opcode permutation only),
+ * `"light"` (flatten on, sparse weave/fuse, shallow split), `"balanced"` (the
+ * default — identical to a build that names no profile), `"max"` (heavy). It is a
+ * strength dial on the one VM, not a different VM or cipher (docs/security.md §10).
+ */
+export type Ts2VaultProfile = "none" | "light" | "balanced" | "max";
+
+/**
+ * A per-file protection override (M83): apply a different profile or dials to the
+ * `.ts2` files whose path matches, so a sensitive core can be `"max"` while the
+ * rest of the app stays lighter. `include`/`exclude` are Vite `createFilter`
+ * patterns (glob strings or RegExp) matched against the absolute `.ts2` path; the
+ * FIRST matching override in the array wins. Any dial set here overrides the
+ * (override's or build-wide) profile.
+ */
+export interface Ts2VaultOverride {
+  /** Paths to apply this override to (glob or RegExp; omitted = everything not excluded). */
+  include?: string | RegExp | Array<string | RegExp>;
+  /** Paths to skip for this override. */
+  exclude?: string | RegExp | Array<string | RegExp>;
+  /** Protection preset for the matched files. */
+  profile?: Ts2VaultProfile;
+  /** Override the profile's flattening choice. */
+  flatten?: boolean;
+  /** Override whether dummy-op weaving runs. */
+  weave?: boolean;
+  /** Override the dummy-op weave rate, in `(0, 1)`. */
+  weaveRate?: number;
+  /** Override whether handler fusion runs. */
+  fuse?: boolean;
+  /** Override the handler-fusion rate, in `(0, 1)`. */
+  fuseRate?: number;
+  /** Override the constant-split recursion depth (integer `>= 0`). */
+  splitDepth?: number;
+}
+
 /** Options for the {@link ts2vault} plugin. All fields are optional. */
 export interface Ts2VaultOptions {
   /**
@@ -45,21 +83,50 @@ export interface Ts2VaultOptions {
    */
   manifest?: string;
   /**
-   * Passed through to the compiler (default `true`). `false` emits
-   * straight-line bytecode for debugging.
+   * Build-wide protection-STRENGTH preset (M83), default `"balanced"`. Expands to
+   * the obfuscation dials below. A build that names no profile is byte-identical to
+   * one from before profiles existed. See {@link Ts2VaultProfile}.
+   */
+  profile?: Ts2VaultProfile;
+  /**
+   * Per-file protection overrides (M83): apply a different profile or dials to
+   * `.ts2` files matched by path, so a sensitive core can be `"max"` while the rest
+   * stays lighter — the honest "role-based VM". The first matching entry wins. See
+   * {@link Ts2VaultOverride}.
+   */
+  overrides?: Ts2VaultOverride[];
+  /**
+   * Passed through to the compiler. Overrides the {@link profile}'s flattening
+   * choice. `false` emits straight-line bytecode for debugging.
    */
   flatten?: boolean;
   /**
+   * Whether dummy-op weaving runs; passed through to the compiler. Overrides the
+   * {@link profile}'s choice.
+   */
+  weave?: boolean;
+  /**
    * How densely dummy ops are woven into the code, in `(0, 1)`; passed through to
-   * the compiler (default `1/16`). Lower this and {@link fuseRate} for a smaller and
-   * faster module with less obfuscation in it, for example `1/64` and `1/8`.
+   * the compiler. Overrides the {@link profile}'s rate. Lower this and
+   * {@link fuseRate} for a smaller and faster module with less obfuscation in it.
    */
   weaveRate?: number;
   /**
+   * Whether handler fusion runs; passed through to the compiler. Overrides the
+   * {@link profile}'s choice.
+   */
+  fuse?: boolean;
+  /**
    * The share of arithmetic operations that handler fusion rewrites, in `(0, 1)`;
-   * passed through to the compiler (default `1/2`). See {@link weaveRate}.
+   * passed through to the compiler. Overrides the {@link profile}'s rate. See
+   * {@link weaveRate}.
    */
   fuseRate?: number;
+  /**
+   * The constant-split recursion depth (integer `>= 0`); passed through to the
+   * compiler. Overrides the {@link profile}'s depth.
+   */
+  splitDepth?: number;
   /**
    * Emit the table that turns a runtime trap into a `.ts2` line and column.
    * Default: `true` in dev, `false` in a production build.
@@ -142,6 +209,8 @@ export interface ProtectionReportModule {
   poolSize: number;
   /** Immediates left in the clear (should be 0 — all are masked/split). */
   plaintextImmediates: number;
+  /** The protection profile this module was built with (M83). */
+  profile: Ts2VaultProfile;
   flattenEnabled: boolean;
   fuseEnabled: boolean;
   weaveEnabled: boolean;

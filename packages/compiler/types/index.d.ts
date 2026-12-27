@@ -8,8 +8,29 @@
 // IR, codegen, flattener and assembler are internal and intentionally not
 // exported.
 
+/**
+ * A named protection-STRENGTH preset (M83): a bundle of the obfuscation dials,
+ * from least to most. It is a strength dial on the one VM, NOT a different VM or
+ * cipher (see docs/security.md §10).
+ *
+ * - `none` — encryption + per-build opcode permutation only; no flattening,
+ *   weaving, fusion or constant splitting. Smallest and fastest.
+ * - `light` — flattening on, sparse weave/fuse, shallow split. For hot code.
+ * - `balanced` — the historical default. A build that names no profile is
+ *   byte-identical to one from before profiles existed.
+ * - `max` — heavy flatten/weave/fuse/split. For a rarely-run sensitive core.
+ */
+export type ProtectionProfile = "none" | "light" | "balanced" | "max";
+
 /** Options for {@link compile}. All fields are optional. */
 export interface CompileOptions {
+  /**
+   * Protection-strength preset (M83); default `"balanced"`. Expands to the
+   * obfuscation dials below. Any individual dial passed explicitly WINS over the
+   * profile, so you can start from `"max"` and still lower one rate. See
+   * {@link ProtectionProfile}.
+   */
+  profile?: ProtectionProfile;
   /**
    * At-rest encryption seed (this is `seedA`, which rides in the bundle).
    * Unsigned 32-bit; defaults to a random value per build.
@@ -147,6 +168,13 @@ export interface CompileResult {
 /** The obfuscation tally returned on {@link CompileResult.report} (M54). */
 export interface ProtectionReport {
   /**
+   * The protection profile this module was built with (M83): the name as
+   * resolved, i.e. the default `"balanced"` when the caller named none.
+   * Explicit per-dial overrides are reflected in the individual `*Enabled`
+   * flags and counts below, not in this name.
+   */
+  profile: ProtectionProfile;
+  /**
    * VM instructions the source compiled to, counted BEFORE the assembler's
    * obfuscation passes add theirs. With flattening on it includes the dispatcher
    * and its decoy arms.
@@ -211,6 +239,40 @@ export class CompileError extends Error {
  * goes stale when a new opcode bumps it.
  */
 export const VERSION: number;
+
+/** The concrete dial set a {@link ProtectionProfile} expands to (M83). */
+export interface ProfileShape {
+  flatten: boolean;
+  weave: boolean;
+  weaveRate: number;
+  fuse: boolean;
+  fuseRate: number;
+  splitDepth: number;
+}
+
+/**
+ * The named protection profiles (M83), from least to most protection: a map
+ * from each {@link ProtectionProfile} name to the dial set it expands to.
+ */
+export const PROFILES: Record<ProtectionProfile, ProfileShape>;
+
+/** The profile {@link compile} uses when none is named (`"balanced"`). */
+export const DEFAULT_PROFILE: ProtectionProfile;
+
+/** The profile names, in order (the keys of {@link PROFILES}). */
+export const PROFILE_NAMES: ProtectionProfile[];
+
+/**
+ * Resolve a profile name plus explicit dial overrides into the concrete
+ * {@link ProfileShape} {@link compile} uses — the same resolution compile() does
+ * internally. The profile sets the baseline; any dial present in `overrides`
+ * (i.e. not `undefined`) WINS over it.
+ * @throws if `name` is given but is not a known profile.
+ */
+export function resolveProfile(
+  name: ProtectionProfile | undefined,
+  overrides?: Partial<ProfileShape>,
+): ProfileShape;
 
 /**
  * The on-disk format version of a {@link PortableArtifact}. Independent of the

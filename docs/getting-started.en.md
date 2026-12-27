@@ -97,6 +97,8 @@ All options can be left out.
 | `report` | `false` | `true` writes a summary of the obfuscation that was applied (the protection report) |
 | `reportFile` | `ts2vault-protection-report.json` | where the protection report goes |
 | `srcMap` | `true` in dev, `false` in a production build | whether to emit the table that turns a trap into a `.ts2` line. Read [security.en.md, section 7](security.en.md#7-limits-stated-honestly) before you set it to `true` for production: the table helps an analyst |
+| `profile` | `"balanced"` | a protection-strength preset: `"none"` (encryption + opcode permutation only), `"light"` (lighter and faster), `"balanced"` (the default — identical bytes to a build that names no profile), `"max"` (heavier). The individual dials below override it |
+| `overrides` | `[]` | an array that applies a different preset or dials per file. Each entry is `{ include?, exclude?, profile?, ...dials }`, where `include`/`exclude` are Vite `createFilter` patterns (glob or RegExp) matched against the absolute `.ts2` path. The **first** matching entry wins. So a sensitive core can be `"max"` while the rest stays `"light"` (the honest "role-based VM") |
 | `flatten` | `true` | `false` turns control-flow flattening off (for debugging; the protection gets weaker) |
 | `weaveRate`, `fuseRate` | `1/16`, `1/2` | the shares of dummy ops and of fused arithmetic. Lower ones give a smaller module and a faster `tick()`, with less obfuscation ([measurements](design/deobf-cost-metric.en.md#2-what-decides-the-amount-and-what-it-costs)) |
 | `wasm` | `"plain"` | `"obfuscated"` uses the VM from the obfuscated build (needs Docker, see [tools/README.md](../tools/README.md)) |

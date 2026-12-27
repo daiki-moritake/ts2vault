@@ -95,6 +95,15 @@ Read-blocking layers stacked per build, all seed-driven (conceptual only; see
   belongs on the server. (M43/M43-B;
   [design/hash-reduction.en.md](design/hash-reduction.en.md))
 
+These layers are **dials** whose amount you can tune, bundled into named
+**strength presets** (`profile`: `none`/`light`/`balanced`/`max`) that you can
+switch per file (`overrides`). Making only a sensitive core `max` while the rest
+stays `light` is what section 10 means by "**a strength dial on the one VM**, not a
+different VM" (the full option list is in
+[getting-started.en.md](getting-started.en.md#configuring-the-vite-plugin)).
+Encryption and opcode permutation are not dials — they are always on, so they
+apply even under `none`.
+
 ## 4. Tamper detection
 
 - Each module embeds a **self-verifying digest**, so a patch attack that decrypts
