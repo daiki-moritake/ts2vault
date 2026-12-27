@@ -40,9 +40,38 @@ with `bad-version`. After updating the packages, build your `.ts2` files again. 
   - Rounding that would not give TypeScript's number, such as `Math.round(x)` without a division inside or
     `Math.floor(a / b / c)` with one too many, is a compile error that shows what to write instead. The
     error for multiplying by a decimal shows it in integers too: `* 5 / 10` for `* 0.5`.
+- **`boolean` with `true` and `false`** (M85), for state, arrays, `const`, locals, parameters and return
+  values ([Booleans](docs/language.en.md#booleans)). Putting a number in one is an error, as in TypeScript,
+  that says what to write instead (`hp != 0`). The host's `set()` and `initial` take `true` and `false`
+  too.
+- **Logical assignment, `&&=` and `||=`** (M85).
+- `?:` in constant expressions (M85), so that a flag can choose a constant:
+  `const LIVES: i32 = HARD ? 1 : 3;`.
 - **Presets for the strength of the protection, `profile`** (M83). `compile()` and the Vite plugin take
   `none`, `light`, `balanced` (the default, as strong as before) or `max`. The plugin's `overrides` change
   it per file.
+
+### Changed
+
+- **`&&` and `||` have the value they have in TypeScript** (M85). It used to be 0 or 1 always, and is now
+  that of the operand that decided: `x = limit || 10` is 5 if `limit` is 5, where it used to be 1. Between
+  comparisons or `!` it is 0 or 1 as before, and as the condition of an `if` or a `?:` nothing changes.
+  **If you join plain numbers with `&&` or `||` and use the result as 0 or 1**, write
+  `(flags & 4) != 0` for `flags & 4`. The build does not point out the places that join two numbers, so look
+  for `&&` and `||` outside conditions: in an assignment, a `return`, an argument, or a comparison such as
+  `=== 1`.
+- **A value that can be a boolean or a number**, such as `a > b && n`, is a compile error in an `i32`
+  variable, parameter, return value or index (M85). So is `as i32` on it, and comparing it by `===`, `!==`
+  or `switch` where that could compare `false` with 0 or `true` with 1. TypeScript tells these apart and
+  would give another result. Make it a number with `+(a > b && n)`, or compare with `==`
+  ([Booleans](docs/language.en.md#booleans)).
+- A local or a `const` without a type is a `boolean` if its initializer is one, such as a comparison or
+  `!` (M85). After `let hit = a > b;`, `hit = 5;` is an error, as in TypeScript. Give a variable that
+  holds numbers the type `: i32`.
+- A sign in front of a character literal, `+'A'`, `-'A'` or `~'A'`, is a compile error (M85). TypeScript
+  does not use the code of the character there: `+'A'` is NaN.
+- The editor marks a function that returns a value but can end without a `return`. It still compiles, and
+  returns 0 as before.
 
 ### Fixed
 

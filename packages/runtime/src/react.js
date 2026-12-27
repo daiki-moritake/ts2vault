@@ -35,7 +35,7 @@ import { normalize, noStats, VaultController } from "./binding-shared.js";
 /**
  * @param {object} logic  the plugin's logic object (module/seed/globalIndex/
  *   wasm), OR a legacy options object with those plus initial.
- * @param {{ initial?: Record<string,number>,
+ * @param {{ initial?: Record<string,number|boolean>,
  *           onTrap?: (info: object) => void,
  *           onError?: (err: Error) => void }} [extra]
  *   `onTrap` (M23) is called once when a tick traps, with the structured
@@ -48,8 +48,8 @@ import { normalize, noStats, VaultController } from "./binding-shared.js";
  *   trap: string|null,
  *   state: Record<string, number> | number[],
  *   tick: () => string,
- *   set: (name: string, v: number) => void,
- *   recover: (initial?: Record<string,number>) => string,
+ *   set: (name: string, v: number | boolean) => void,
+ *   recover: (initial?: Record<string,number|boolean>) => string,
  *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  *   `trap` is null while the VM is healthy and the trap name (e.g.
@@ -198,7 +198,7 @@ const NO_VIEW = { ready: false, error: null, trap: null, backendName: null };
  *
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
  * @param {{ width?: number, height?: number,
- *           initial?: Record<string,number>, loop?: boolean,
+ *           initial?: Record<string,number|boolean>, loop?: boolean,
  *           backend?: "auto"|"webgpu"|"webgl"|"2d",
  *           onTrap?: (info: object) => void,
  *           onError?: (err: Error) => void,

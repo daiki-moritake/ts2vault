@@ -37,14 +37,14 @@ export interface UseVaultResult<S extends VaultState = Record<string, number>> {
   /** Advance the VM one tick and re-render. Returns `"ok"` or a trap name. */
   tick: () => string;
   /** Write a state slot by name and re-render. */
-  set: (name: string, v: number) => void;
+  set: (name: string, v: number | boolean) => void;
   /**
    * Rebuild a fresh VM from the same module, reseed slots (the given `initial`,
    * else the hook's current one), clear the trap and any error, and return `"ok"`
    * or a trap name. Takes effect at once: `recover(); tick();` in one event
    * handler works.
    */
-  recover: (initial?: Record<string, number>) => string;
+  recover: (initial?: Record<string, number | boolean>) => string;
   /** Pull cumulative observability counters without triggering a re-render. */
   getStats: () => VaultStats;
 }
@@ -96,12 +96,12 @@ export interface UseVaultCanvasResult {
   /** Advance and paint one step by hand (for `loop: false`). */
   tick: () => string;
   /** Write a state slot by name. */
-  set: (name: string, v: number) => void;
+  set: (name: string, v: number | boolean) => void;
   /**
    * Rebuild a fresh VM, reseed, clear the trap and any error, and restart the
    * loop (unless `loop` is `false`).
    */
-  recover: (initial?: Record<string, number>) => string;
+  recover: (initial?: Record<string, number | boolean>) => string;
   /** A ref to the underlying {@link VaultModule} (or `null` before ready). */
   module: RefObject<import("./index.js").VaultModule | null>;
   /** Pull cumulative observability counters without triggering a re-render. */

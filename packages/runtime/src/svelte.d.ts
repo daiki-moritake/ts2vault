@@ -45,8 +45,8 @@ export interface VaultStore<S extends VaultState = Record<string, number>> {
   /** Svelte store contract: calls `run` with the current view, then on change. */
   subscribe: (run: (value: VaultView<S>) => void) => () => void;
   tick: () => string;
-  set: (name: string, v: number) => void;
-  recover: (initial?: Record<string, number>) => string;
+  set: (name: string, v: number | boolean) => void;
+  recover: (initial?: Record<string, number | boolean>) => string;
   getStats: () => VaultStats;
 }
 
@@ -70,8 +70,8 @@ export interface VaultCanvasHandle {
   backendName: string;
   /** Advance and paint one step by hand (for `loop: false`). */
   tick: () => string;
-  set: (name: string, v: number) => void;
-  recover: (initial?: Record<string, number>) => string;
+  set: (name: string, v: number | boolean) => void;
+  recover: (initial?: Record<string, number | boolean>) => string;
   /** Change the logical size in place, until `width` or `height` changes. */
   resize: (width?: number, height?: number) => void;
   getStats: () => VaultStats;

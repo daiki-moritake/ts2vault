@@ -251,7 +251,7 @@ production, but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 <details>
-<summary>Implemented milestones (M1–M84)</summary>
+<summary>Implemented milestones (M1–M85)</summary>
 
 VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
 CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a
@@ -273,7 +273,7 @@ releases (M68–M71, M82), a more robust runtime and compiler (M72, M73), protec
 that match what a default build really ships (M74), a quickstart that CI runs and
 checks (M75), denser obfuscation by default (M76), and fixes for problems found in real
 apps (M77, M78). Since the release: presets for the strength of the protection (M83), and
-more of TypeScript's own notation, such as `Math.*` (M84, bytecode v10).
+more of TypeScript's own notation, such as `Math.*` (M84, bytecode v10) and `boolean` (M85).
 
 </details>
 

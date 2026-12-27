@@ -22,9 +22,9 @@ let today: i32; // days since an epoch your app defines
 let wantFeature: i32; // which capability the caller is asking about
 
 // --- outputs (host reads these) -----------------------------------
-let ok: i32; // 1 = license valid & unexpired, else 0
+let ok: boolean; // license valid & unexpired (the host reads 1 or 0)
 let tier: i32; // 0 = none, 1 = basic, 2 = pro (only when ok)
-let allowed: i32; // 1 = `wantFeature` is included in this tier
+let allowed: boolean; // `wantFeature` is included in this tier
 
 // --- secret constants (never shipped as plaintext) ----------------
 // `const` values are folded into the bytecode and masked; they do not appear
@@ -74,16 +74,16 @@ function featuresFor(t: i32): i32 {
 export function tick(): void {
   // 1) integrity: the key's 4th word must equal the checksum of the first three
   const expected: i32 = mix(key0, key1, key2);
-  const integrity: i32 = (key3 & EXPIRY_WORD_MASK) === expected ? 1 : 0;
+  const integrity: boolean = (key3 & EXPIRY_WORD_MASK) === expected;
 
   // 2) not expired
-  const notExpired: i32 = today <= expiryDay(key1, key2) ? 1 : 0;
+  const notExpired: boolean = today <= expiryDay(key1, key2);
 
   // 3) decode tier and the features it grants
   const t: i32 = tierOf(key0);
   const feats: i32 = featuresFor(t);
 
-  ok = integrity === 1 && notExpired === 1 && t > 0 ? 1 : 0;
-  tier = ok === 1 ? t : 0;
-  allowed = ok === 1 && (feats & wantFeature) === wantFeature && wantFeature !== 0 ? 1 : 0;
+  ok = integrity && notExpired && t > 0;
+  tier = ok ? t : 0;
+  allowed = ok && (feats & wantFeature) === wantFeature && wantFeature !== 0;
 }

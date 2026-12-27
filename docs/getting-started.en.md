@@ -31,10 +31,10 @@ export function tick(): void {
 
 - **Put a value you want to hide in a `const`.** A state slot is not a secret, because the app's JS
   can read and write it.
-- **Every value is a 32-bit integer (`i32`).** There are no decimals, strings or objects. Count money
-  in its smallest unit, such as yen or cents, and write a percentage as `Math.floor(x * 8 / 100)`, or
-  with `Math.round()` to round to the nearest. The product may exceed 32 bits before it is divided
-  ([details](language.en.md#math)).
+- **Every value is a 32-bit integer (`i32`) or a `boolean`.** There are no decimals, strings or objects.
+  Count money in its smallest unit, such as yen or cents, and write a percentage as
+  `Math.floor(x * 8 / 100)`, or with `Math.round()` to round to the nearest. The product may exceed 32
+  bits before it is divided ([details](language.en.md#math)).
 - **You can hide the formula and its constants, not the result.** Somebody who tries many amounts and
   compares the results can work out where the discount starts. Decide what a customer really pays on
   a server.

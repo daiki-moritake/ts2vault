@@ -4,8 +4,8 @@
 // The generator only makes programs the compiler accepts, so on its own the
 // fuzzer cannot see an invalid program that compiles as if the bad part were not
 // there. Each fragment below is wrong wherever it lands: it uses only names the
-// generator never shadows (KH, LUT, Dir, arr, grid, f, noop) and one it never
-// declares (zz).
+// generator never shadows (KH, LUT, Dir, arr, grid, flags, f, noop, either) and one it
+// never declares (zz).
 
 import ts from "typescript";
 import { tsParseRejects } from "./generate.js";
@@ -15,7 +15,6 @@ const EXPRESSIONS = [
   // values outside i32
   "1.5",
   '"ab"',
-  "true",
   "null",
   "undefined",
   "[1]",
@@ -51,6 +50,7 @@ const EXPRESSIONS = [
   // arguments and subscripts
   "f(1, 2)",
   "f()",
+  "either(1, 2)",
   "max(1)",
   "abs(1, 2)",
   "isqrt()",
@@ -95,6 +95,7 @@ const EXPRESSIONS = [
   "((@) as any)",
   "((@) as i32<any>)",
   "((@) as const)",
+  "(KH as boolean)",
   "((@) satisfies number)",
 ];
 
@@ -117,6 +118,10 @@ const STATEMENTS = [
   "f<i32>(1);",
   "rect(1, 2);",
   "arr[0] ??= 1;",
+  "flags[0] = 1;",
+  "flags[0] ||= arr[0];",
+  "flags[0] &= true;",
+  "flags[0]++;",
   "arr[0] **= arr[0];",
   "arr.length = 2;",
   "arr[0] >>>= 32;",
@@ -124,6 +129,8 @@ const STATEMENTS = [
   "var zz: i32 = 1;",
   "let zz: i32;",
   "let zz: number = 1;",
+  "let zz: boolean = 1;",
+  "let zz = KH > 1; zz = 2;",
   "let zz: i32<number> = 1;",
   "let [zz] = arr;",
   "const zz: i32 = 1; zz = 2;",
@@ -135,6 +142,7 @@ const STATEMENTS = [
   "{ let arr: i32 = 1; arr[0] = 1; }",
   "for (const zz in arr) { f(1); }",
   "for (const zz of KH) { f(1); }",
+  "for (const zz: boolean of arr) { f(1); }",
   "for (var zz: i32 = 0; zz < 1; zz++) { f(1); }",
   "for (let zz: number = 0; zz < 1; zz++) { f(1); }",
   "break Nowhere;",

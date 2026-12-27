@@ -2,7 +2,7 @@
   "defaultBuilds": {
     "metric": "VM instructions, relative to the same build without FUSE and weaving",
     "buildsPerProgram": 100,
-    "meanGrowth": 2.26,
+    "meanGrowth": 2.28,
     "programs": {
       "game": {
         "growth": 2,
@@ -12,11 +12,11 @@
         "bytesWithout": 4509
       },
       "breakout": {
-        "growth": 1.85,
-        "p5": 1.66,
-        "p95": 2.07,
-        "bytes": 24848,
-        "bytesWithout": 13641
+        "growth": 1.86,
+        "p5": 1.67,
+        "p95": 2.08,
+        "bytes": 24852,
+        "bytesWithout": 13637
       },
       "ab-bucketing": {
         "growth": 2.52,
@@ -33,11 +33,11 @@
         "bytesWithout": 4326
       },
       "license-check": {
-        "growth": 2.57,
+        "growth": 2.58,
         "p5": 2.18,
-        "p95": 3.09,
-        "bytes": 10730,
-        "bytesWithout": 4166
+        "p95": 3.04,
+        "bytes": 10636,
+        "bytesWithout": 4110
       },
       "pricing-rules": {
         "growth": 2.33,
@@ -61,11 +61,11 @@
         "bytesWithout": 2553
       },
       "secret-code": {
-        "growth": 2.71,
-        "p5": 2.23,
-        "p95": 3.27,
-        "bytes": 7032,
-        "bytesWithout": 2518
+        "growth": 2.87,
+        "p5": 2.3,
+        "p95": 3.42,
+        "bytes": 6380,
+        "bytesWithout": 2148
       }
     }
   },

@@ -113,7 +113,14 @@ test("Math: max, min, abs, sign, imul, pow and sqrt give the number TypeScript g
     ...["Math.max(a)", "Math.max(a, b)", "Math.max(a, b, d)", "Math.max(b, 3, d, a, -7)"],
     ...["Math.min(a)", "Math.min(a, b)", "Math.min(a, b, d)", "Math.min(b, 3, d, a, -7)"],
     ...["Math.abs(a)", "Math.abs(a >> 3)", "Math.sign(a)", "Math.sign(b & 7)", "Math.sign(-9)"],
-    ...["Math.imul(a, b)", "Math.imul(a, 0x9e3779b1)", "Math.pow(a & 255, 3)", "(b & 63) ** 5"],
+    ...[
+      "Math.imul(a, b)",
+      "Math.imul(a, 0x9e3779b1)",
+      "Math.imul(a || 0xffffffff, 3)",
+      "Math.max(a || 10, b && 3)",
+      "Math.pow(a & 255, 3)",
+      "(b & 63) ** 5",
+    ],
     ...["Math.floor(Math.sqrt(a & 0x7fffffff))", "Math.trunc(Math.sqrt(b & 0xffff))"],
     ...["Math.floor((Math.sqrt(a & 0x7fffffff)))", "Math.max(-2147483648, a)"],
     ...["Math.max(Math.round(a / 7), Math.ceil(b / 3))", "Math.abs(Math.floor(a / 7))"],
@@ -179,7 +186,7 @@ test("Math: an operand that `?:`, && or || skips does not run", () => {
     ["x > 100 ? Math.ceil(f(6) / 4) : 7", 7, { x: 9 }],
     ["x > 100 ? Math.ceil(x * f(6) / 4) : 7", 7, { x: 9 }],
     ["x > 100 ? Math.ceil(f(6) * x / 4) : 7", 7, { x: 9 }],
-    ["x > 100 && Math.floor(f(6) / 4)", 0, { x: 9 }],
+    ["+(x > 100 && Math.floor(f(6) / 4))", 0, { x: 9 }],
   ])
     for (const { trap, state } of runTick(
       `${PRELUDE}export function tick(): void { x = ${e}; }`,
@@ -403,6 +410,12 @@ test("Math: the errors point at the mistake", () => {
     ["x = Math.max(x, (@0xffffffff));", /Math\.max\(\) would see -1 instead/],
     ["x = Math.min(@0xffffffff, x);", /Math\.min\(\) would see -1 instead/],
     ["x = Math.abs(@0xffffffff);", /Math\.abs\(\) would see -1 instead/],
+    // Also where it is only one of the values that the argument can have.
+    ["x = Math.floor((x || @0xffffffff) / 2);", /Math\.floor\(\) would see -1 instead/],
+    ["x = Math.max(@0xffffffff || x, 1);", /Math\.max\(\) would see -1 instead/],
+    ["x = Math.sign(x && @0xff8800ff);", /Math\.sign\(\) would see -7864065 instead/],
+    ["x = Math.abs(x > 1 ? @0xffffffff : 2);", /Math\.abs\(\) would see -1 instead/],
+    ["x = Math.abs(x > 1 ? 2 : (y || @0xffffffff));", /Math\.abs\(\) would see -1 instead/],
     ["x = Math.sign(@0xffffffff);", /Math\.sign\(\) would see -1 instead/],
     ["x = Math.floor(Math.sqrt(@0xffffffff));", /Math\.sqrt\(\) would see -1/],
     ["x = Math.pow(@0xffffffff, 2);", /Math\.pow\(\) would see -1/],
@@ -608,7 +621,7 @@ test("length: what has none, and what would be left out, is refused", () => {
     // The mistake is in the declaration.
     ["let a: i32[];\nconst N: i32 = a.length;", /array 'a' must have a fixed size/],
     ["let a: number[];\nenum E { N = a.length }", /array 'a' must have a fixed size/],
-    ["let a: string;\nconst N: i32 = a.length;", /'a' must be typed as i32 or i32\[N\]/],
+    ["let a: string;\nconst N: i32 = a.length;", /'a' must be typed as i32 or boolean/],
     // A member of the enum hides an array and an enum of its name, wherever it stands.
     [
       "let a: i32[3];\nenum E { a = 1, B = a.length }",

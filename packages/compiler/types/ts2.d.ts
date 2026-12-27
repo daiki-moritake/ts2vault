@@ -12,14 +12,15 @@
 //
 // They are a convenience, not the specification: the compiler's CompileError is
 // the real gate, and docs/language.md says what the language is. TypeScript also
-// has no way to accept a few things that `.ts2` does: the result of a comparison
-// or of `!` used as a number (`x = a > b`, `x = !a`), a character literal
-// (`'A'`), and a size in the type of a `const` table (`const K: i32[3] = [...]`).
+// has no way to accept a few things that `.ts2` does: a boolean used as a number
+// (`x = a > b`, `x = !a`), a character literal (`'A'`), and a size in the type of
+// a `const` table (`const K: i32[3] = [...]`). It also marks `on === true` after
+// `on = false;` where a function called in between changed `on`; `if (on)` it does not.
 
 /**
- * A 32-bit signed integer, the only value type in ts2vault. There are no floats,
- * strings, booleans or objects in the subset; comparisons and `!`/`&&`/`||`
- * yield `0`/`1`, which are i32 too.
+ * A 32-bit signed integer. This and `boolean`, which the VM holds as `0` or `1`,
+ * are the only types of a value in ts2vault: there are no floats, strings or
+ * objects in the subset.
  */
 declare type i32 = number;
 
@@ -34,6 +35,14 @@ interface Number {
   /** The declared size of a state array, a constant. */
   readonly length: i32;
   [Symbol.iterator](): Iterator<i32>;
+}
+
+/** The same for `let open: boolean[9];`. */
+interface Boolean {
+  [index: number]: boolean;
+  /** The declared size of a state array, a constant. */
+  readonly length: i32;
+  [Symbol.iterator](): Iterator<boolean>;
 }
 
 /**
@@ -133,7 +142,7 @@ declare function hash(text: string): i32;
  * must be a constant. Equals `hash("...")` when each element holds one
  * `charCodeAt()` of the same text.
  */
-declare function hash(buffer: i32 | i32[], count: i32): i32;
+declare function hash(buffer: i32 | i32[] | boolean, count: i32): i32;
 
 /**
  * Draw intrinsic: clear the canvas to `color` (0xRRGGBBAA). Statement only —

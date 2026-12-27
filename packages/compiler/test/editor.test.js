@@ -27,13 +27,18 @@ const read = (path) => readFileSync(join(REPO, path), "utf8");
 const PAGES = ["docs/language.md", "docs/language.en.md"];
 
 // Every feature that an editor could stumble over: state arrays in one and two dimensions,
-// their length, for-of over them, enums, tables, unsigned colors, assertions, and each
+// of numbers and of booleans, their length, for-of over them, enums, tables, unsigned colors, assertions, and each
 // built-in and Math function.
 const FEATURES = `
 enum Phase { Idle, Run = 4 }
 const TABLE: i32[] = [3, 5, 8];
 const COLOR: i32 = 0xff8800ff;
+const DEBUG = false;
+const SOLID: boolean[] = [true, false, !DEBUG];
 let hp: i32;
+let alive: boolean;
+let seen: boolean[9];
+let walls: boolean[4][3];
 let start: i32;
 let board: i32[9];
 let grid: i32[4][3];
@@ -50,8 +55,22 @@ function sum(n: i32): i32 {
   }
   return total;
 }
+function near(a: i32, b: i32, wide: boolean): boolean {
+  return abs(a - b) < (wide ? 8 : 4);
+}
 export function tick(): void {
   let speed = 2;
+  let hit = near(hp, start, alive) && !seen[2];
+  hit ||= SOLID[hp & 1] !== walls[1][2];
+  for (const s of seen) if (s) hit = true;
+  alive = hp > 0 || hit;
+  seen[hash(seen, 2) & 7] &&= alive === true;
+  walls[0][seen.length % 3] = (hp > 3) as boolean;
+  switch (alive) {
+    case true:
+      speed ||= hp && start;
+      break;
+  }
   hp = clamp(hp - speed, 0, 100);
   board[0] = min(hp, start) + max(1, 2) + abs(-hp) + sign(hp);
   grid[1][2] = min3(1, 2, hp) + max3(1, 2, hp) + (hp & 0xff) as i32;
@@ -178,7 +197,7 @@ for (const path of PAGES) {
     assert.ok(json(config).files.every((name) => sources.has(name)));
     sources.set(
       "wrong.ts2",
-      'let a: i32;\nexport function tick(): void {\n  a = mni(1, 2);\n  a = min(1);\n  a = "x";\n}\n',
+      'let a: i32;\nexport function tick(): void {\n  a = mni(1, 2);\n  a = min(1);\n  a = "x";\n}\nfunction f(): i32 {\n  if (a > 1) return 1;\n}\n',
     );
     for (const [i, codes] of FALSE_MARKS.entries())
       for (const [j, code] of codes.slice(0, 2).entries())
@@ -235,6 +254,8 @@ for (const path of PAGES) {
     assert.match(mistakes, /^3:7 Cannot find name 'mni'/m);
     assert.match(mistakes, /^4:7 Expected 2 arguments, but got 1/m);
     assert.match(mistakes, /^5:3 Type 'string' is not assignable to type 'number'/m);
+    // It gives 0 here and undefined in JavaScript.
+    assert.match(mistakes, /^7:15 Not all code paths return a value/m);
 
     const at = { file: join(logic, "wrong.ts2"), line: 3, offset: 3 };
     const { entries } = await server.ask("completionInfo", at);

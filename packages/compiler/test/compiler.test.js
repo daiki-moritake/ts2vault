@@ -3106,17 +3106,13 @@ test("M42: a const array is read-only; a sized type must match the literal lengt
   );
 });
 
-test("M42: porting diagnostics teach the fix (float/string/boolean)", () => {
+test("M42: porting diagnostics teach the fix (float/string)", () => {
   // Each error should point at the i32-world replacement, not just reject.
   assert.throws(
     () => compile(`let x: number;\nexport function tick(): void {}`),
     /no float; use i32 and fixed-point/,
   );
   assert.throws(() => compile(`let s: string;\nexport function tick(): void {}`), /no string type/);
-  assert.throws(
-    () => compile(`let b: boolean;\nexport function tick(): void {}`),
-    /no boolean; use i32/,
-  );
 });
 
 // --- M43: hash reduction (FNV-1a + triple32) -------------------------------

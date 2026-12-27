@@ -11,8 +11,8 @@
 // still observe the VM at runtime. Charge from a price your SERVER computes;
 // use this to keep the client's displayed price honest and the rules private.
 //
-// Money is integer CENTS throughout (the subset is i32-only — never hold money
-// in a float). A percentage is a whole number of BASIS POINTS: 1 bp is 0.01%, so
+// Money is integer CENTS throughout (never hold money in a float, which the
+// subset does not have). A percentage is a whole number of BASIS POINTS: 1 bp is 0.01%, so
 // 15% is 1500 and 8.8% is 880, both exactly. A binary fraction such as Q16 cannot
 // hold 15%, and the error shows up as a price that is one cent off.
 

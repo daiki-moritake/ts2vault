@@ -1,5 +1,5 @@
 // Starter programs for the playground. Each is valid `.ts2` (the strict
-// TypeScript subset: i32 only, no floats/strings/objects, fixed-size arrays).
+// TypeScript subset: i32 and boolean, no floats/strings/objects, fixed-size arrays).
 // `screen` (when present) sizes the canvas for draw-based programs; `initial`
 // seeds state slots before the first tick.
 //
@@ -36,7 +36,7 @@ export function tick(): void {
     nameKey: "exPriceName",
     blurbKey: "exPriceBlurb",
     initial: { "qty[0]": 3, "qty[1]": 2, "qty[2]": 1 },
-    source: `// Written as in ordinary TypeScript. Every value is an i32, so money is in cents.
+    source: `// Written as in ordinary TypeScript. There are no decimals, so money is in cents.
 const PRICE: i32[] = [1250, 899, 19999];
 const TAX_BPS: i32 = 880;   // 8.8% (1 is 0.01%)
 

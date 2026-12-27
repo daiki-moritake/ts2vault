@@ -10,8 +10,9 @@
 // Subset:
 //   let hp: i32;                       // module-level state slots (declaration
 //   let atk: i32;                      //   order = global index order)
-//   function dmg(a: i32, d: i32): i32 {// user-defined function (M6): typed i32
-//     let x: i32 = a - d;              //   params + i32 locals; returns i32
+//   let alive: boolean;                // an i32 too: 0 or 1 (M85, boolean.js)
+//   function dmg(a: i32, d: i32): i32 {// user-defined function (M6): typed
+//     let x: i32 = a - d;              //   params + locals; returns a value or void
 //     return max(x, 1);
 //   }
 //   export function tick(): void {     // exactly one entry function named tick
@@ -23,8 +24,8 @@
 // Expressions: + - * / % and ** by a constant, unary - and !, comparisons (== ===
 //   != !== < <= > >=), logical && || (see note), min(a,b), max(a,b) and the other
 //   built-ins, Math.* (math.js), array.length, user function calls, integer
-//   literals, state/local identifiers, parentheses.
-// Statements: assignment (incl. compound += -= *= /= %=), local `let` decls,
+//   literals, true and false, state/local identifiers, parentheses.
+// Statements: assignment (incl. compound += -= *= /= %= &&= ||=), local `let` decls,
 //   draw calls, if/else, while, for, return, blocks.
 // Not supported (clear error): other types, any/unions, floats, strings, objects,
 //   methods. docs/language.md has the whole subset.
@@ -32,13 +33,14 @@
 // Functions (M6): compile to a real VM call frame (CALL/RET). Params and locals
 // live frame-relative on the operand stack (LOADL/STOREL); a call pushes a
 // return frame. `tick()` is the entry (no params, returns void); other
-// functions take i32 params and must return i32. Each function is flattened
+// functions take i32 or boolean params and return one of them or void. Each is flattened
 // independently, so the per-build control-flow obfuscation applies to all of
 // them. Locals shadow same-named globals inside a function.
 //
 // Note on && / || and ?: (M16): they keep TypeScript's semantics — the right
-// operand of &&/|| runs only when the left one does not decide the result, and
-// only the selected arm of ?: runs. codegen picks the lowering per node: when
+// operand of &&/|| runs only when the left one does not decide the result, the
+// result is the value of the operand that decided it (M85), and only the
+// selected arm of ?: runs. codegen picks the lowering per node: when
 // the skipped part is pure and cannot trap, a branch-free integer form (no
 // jumps); when it could trap (division, a bounds-checked subscript) or has a
 // side effect (a user call), a real short-circuit whose jumps stay inside the
@@ -63,6 +65,20 @@ import {
 } from "./i32.js";
 import { hashString, hashBytes, finalizerKey } from "./hash.js";
 import { readMathCall, mathValueError, roundingAround } from "./math.js";
+import {
+  NUMBER,
+  TEXT,
+  TYPES,
+  asBoolean,
+  asNumber,
+  canBeConfused,
+  hasCall,
+  holding,
+  isBoolean,
+  isMixed,
+  valuesOf,
+  widened,
+} from "./boolean.js";
 
 // Draw intrinsics usable as statements: name -> { tag, argc }. No prototype:
 // it is indexed by names from the source, and `toString` is not a draw call.
@@ -303,6 +319,9 @@ class Builder {
     // bounds-checked selection over the values (no runtime slot, no new VM op),
     // so a const array is free. M42: lets a TS `const [...]` table port as-is.
     this.constArrays = new Map();
+    // What the top-level variables, the elements of the arrays, and the consts can be: a
+    // boolean, a number or either (valuesOf() in boolean.js).
+    this.values = new Map();
     // Top-level enums: name -> Map(member -> i32). Members fold like consts; an
     // `E.Member` access resolves to its value (no runtime slot, no object).
     this.enums = new Map();
@@ -472,7 +491,7 @@ class Builder {
     if (fn.typeParameters) {
       throw this.err(
         fn.typeParameters[0],
-        "type parameters (generics) are not supported; every value is i32",
+        "type parameters (generics) are not supported; every value is an i32 or a boolean",
       );
     }
   }
@@ -492,7 +511,6 @@ class Builder {
         `function '${name}' takes ${fn.parameters.length} parameters; the VM allows at most ${MAX_FN_PARAMS} — pass them through a state array`,
       );
     }
-    // All params must be typed i32; return type must be i32 (non-void).
     for (const p of fn.parameters) {
       if (!ts.isIdentifier(p.name)) {
         throw this.err(p, "parameters must be plain identifiers");
@@ -506,8 +524,8 @@ class Builder {
       if (p.questionToken) {
         throw this.err(p, "optional parameters are not supported; every argument is required");
       }
-      if (!p.type || !this.isI32Type(p.type)) {
-        throw this.err(p, `parameter '${p.name.getText(this.sf)}' must be typed i32`);
+      if (!p.type || !this.scalarType(p.type)) {
+        throw this.err(p, `parameter '${p.name.getText(this.sf)}' must be typed i32 or boolean`);
       }
       if (p.initializer) {
         throw this.err(p, "default parameter values are not supported");
@@ -516,17 +534,23 @@ class Builder {
         throw this.err(p, "rest parameters are not supported");
       }
     }
-    // Return type must be either `i32` (a value function) or `void` (a
+    // Return type must be either `i32` or `boolean` (a value function) or `void` (a
     // side-effect function, callable only as a statement). An absent type is
     // ambiguous and rejected so the intent is always explicit in the source.
     if (!fn.type) {
-      throw this.err(fn, `function '${name}' must declare a return type: ): i32 or ): void`);
+      throw this.err(
+        fn,
+        `function '${name}' must declare a return type: ): i32, ): boolean or ): void`,
+      );
     }
     const isVoid = fn.type.kind === ts.SyntaxKind.VoidKeyword;
-    if (!isVoid && !this.isI32Type(fn.type)) {
-      throw this.err(fn.type, `function '${name}' must return i32 or void`);
-    }
-    this.sigs.set(name, { nparams: fn.parameters.length, node: fn, isVoid });
+    const returns = isVoid ? "void" : this.scalarType(fn.type);
+    if (!returns) throw this.err(fn.type, `function '${name}' must return i32, boolean or void`);
+    const params = fn.parameters.map((p) => ({
+      name: p.name.text,
+      type: this.scalarType(p.type),
+    }));
+    this.sigs.set(name, { nparams: params.length, params, node: fn, isVoid, returns });
   }
 
   collectFunction(fn) {
@@ -539,10 +563,10 @@ class Builder {
     // top-level declarations share one block (as in TS, `function f(x) { let x }`
     // redeclares x).
     const prev = this.scope;
-    this.scope = newFunctionScope(sig.isVoid ? "void" : "i32");
-    for (const p of fn.parameters) {
-      this.declareLocal(p, p.name.text);
-    }
+    this.scope = newFunctionScope(sig.returns, name);
+    fn.parameters.forEach((p, i) => {
+      this.declareLocal(p, p.name.text, { values: TYPES[sig.params[i].type] });
+    });
     this.prescan(fn.body.statements);
     // TS (even with strictNullChecks off, as the shipped tsconfig has it):
     // "A function whose declared type is neither 'void' nor 'any' must return
@@ -551,7 +575,7 @@ class Builder {
     if (!sig.isVoid && !containsReturn(fn.body)) {
       throw this.err(
         fn.name,
-        `function '${name}' is declared to return i32 but never returns a value — add \`return expr;\` (or declare it \`: void\`)`,
+        `function '${name}' is declared to return ${sig.returns} but never returns a value — add \`return expr;\` (or declare it \`: void\`)`,
       );
     }
     const stmts = fn.body.statements.map((s) => this.stmt(s));
@@ -622,8 +646,9 @@ class Builder {
     return this.scope.blocks[this.scope.blocks.length - 1];
   }
 
-  // Declare a local/param in the innermost block; returns its frame slot.
-  declareLocal(node, name, isConst = false) {
+  // Declare a local/param in the innermost block; returns its frame slot. `values` is what
+  // it can be, as in valuesOf(), and `inferredFrom` its declaration if that names no type.
+  declareLocal(node, name, { isConst = false, values = NUMBER, inferredFrom } = {}) {
     if (!this.scope) throw this.err(node, "local declared outside a function");
     const b = this.innermostBlock();
     if (b.names.has(name) || b.dead.has(name)) {
@@ -634,7 +659,7 @@ class Builder {
     }
     b.pending.delete(name);
     const slot = this.scope.count++;
-    b.names.set(name, { slot, isConst });
+    b.names.set(name, { slot, isConst, values, inferredFrom });
     return slot;
   }
 
@@ -680,8 +705,9 @@ class Builder {
   // local hides every top-level name, so it is asked first: `b[1]` with a
   // parameter `b` must not reach a state array of that name.
   misused(node, name, used) {
-    const what = this.lookupLocal(name, node)
-      ? "a local i32"
+    const local = this.lookupLocal(name, node);
+    const what = local
+      ? `a local ${local.values & NUMBER ? "i32" : "boolean"}`
       : this.isEnumMember(name)
         ? "a member of this enum"
         : this.arrays.has(name)
@@ -709,9 +735,9 @@ class Builder {
     return members.some((m) => ts.isIdentifier(m.name) && m.name.text === name);
   }
 
-  // Is this an assertion the i32-only subset erases: `e!`, `e as i32`,
-  // `e satisfies i32`, `<i32>e`? An assertion to any other type is an error,
-  // since the value stays an i32 whatever the source claims.
+  // Is this an assertion the subset erases: `e!`, `e as i32`, `e satisfies boolean`,
+  // `<i32>e`? An assertion to any other type is an error, since the value stays what
+  // it is whatever the source claims.
   isErasedAssertion(node) {
     if (ts.isNonNullExpression(node)) return true;
     if (
@@ -721,13 +747,234 @@ class Builder {
     ) {
       return false;
     }
-    if (!this.isI32Type(node.type)) {
+    if (!this.scalarType(node.type)) {
       throw this.err(
         node.type,
-        `a type assertion may only name i32 (every value is i32)${typeHint(node.type)}`,
+        `a type assertion may only name i32 or boolean (every value is one of them)${typeHint(node.type)}`,
       );
     }
     return true;
+  }
+
+  // The value of `e as i32` and the like, which is that of `e`. `lower` evaluates it.
+  asserted(node, lower) {
+    const value = lower(node.expression);
+    const to = node.type && this.scalarType(node.type);
+    if (to === "boolean" && !isBoolean(node.expression, this)) {
+      throw this.err(
+        node,
+        `an assertion does not turn a number into a boolean; instead of it, write ${this.booleanFor(node.expression)}`,
+      );
+    }
+    // TypeScript lets this pass, and has false where `=== 0` then sees 0 here. It does
+    // report a plain boolean `as i32`.
+    if (to === "i32" && isMixed(valuesOf(node.expression, this))) {
+      throw this.err(
+        node,
+        `an assertion does not turn a boolean into a number, and this value can be one; instead of it, write ${this.numberFor(node.expression)}`,
+      );
+    }
+    return value;
+  }
+
+  // --- booleans (M85, boolean.js) ---
+
+  // Refuse a number where a boolean is wanted. `what` names the place, which is
+  // reached only once `node` is lowered: its own errors come first.
+  requireBoolean(node, what, hint = "") {
+    const values = valuesOf(node, this);
+    if (!(values & NUMBER)) return;
+    throw this.err(
+      node,
+      `${what} is a boolean, and this value ${isMixed(values) ? "can be" : "is"} a number; write ${this.booleanFor(node)}${hint}`,
+    );
+  }
+
+  // Refuse a value that may be a boolean or a number where a number is wanted. TypeScript
+  // often does not report it: without strictNullChecks `a > b && n` is a number to it,
+  // and after `k == 0` so is k. A plain boolean it does report, so that is let through.
+  requireNumber(node, what) {
+    if (!isMixed(valuesOf(node, this))) return;
+    throw this.err(
+      node,
+      `${what} is a number, and this value can be a boolean; write ${this.numberFor(node)}`,
+    );
+  }
+
+  requireType(type, node, what, hint) {
+    if (type === "boolean") this.requireBoolean(node, what, hint);
+    if (type === "i32") this.requireNumber(node, what);
+  }
+
+  booleanFor(node) {
+    const text = asBoolean(node, this);
+    if (text) return `\`${text}\``;
+    return isMixed(valuesOf(node, this)) ? "`!!(...)` around it" : "a comparison, such as `x != 0`";
+  }
+
+  numberFor(node) {
+    if (valuesOf(node, this) & TEXT)
+      return "the code of the character as a number, such as 65 for 'A', and `+(...)` around it all";
+    const text = asNumber(node, this);
+    return text ? `\`${text}\`` : "`+(...)` around it";
+  }
+
+  // The value of a constant expression, unless TypeScript takes it for any number: of a
+  // const with a type, or a length. It rejects a comparison of the others with 0.
+  knownValue(node) {
+    if (ts.isIdentifier(node) && this.topLevel.get(node.text)?.node.type) return undefined;
+    if (ts.isPropertyAccessExpression(node) && node.name.text === "length") return undefined;
+    return this.tryEvalConst(node);
+  }
+
+  // What the variable that `id` names can be, or an element of that array.
+  valuesOfName(id) {
+    if (this.isEnumMember(id.text)) return NUMBER;
+    return this.lookupLocal(id.text, id)?.values ?? this.values.get(id.text) ?? NUMBER;
+  }
+
+  // How the declaration of a variable or a table could go on after its name.
+  exampleOf({ type }) {
+    const array = type && (ts.isArrayTypeNode(type) || this.arrayType(type));
+    if (array) {
+      const element = array.element ?? this.scalarType(type.elementType);
+      return element === "boolean" ? ": boolean[] = [true, false]" : ": i32[] = [1, 2, 3]";
+    }
+    return type && this.scalarType(type) === "boolean" ? ": boolean = false" : ": i32 = 0";
+  }
+
+  returnsBoolean(fn) {
+    return this.sigs.get(fn)?.returns === "boolean";
+  }
+
+  // Check a new value for `target`, a variable or an array element. `node` is the whole
+  // assignment (or `target++`), `op` its operator unless that is `=`, and `value` its right
+  // side once lowered.
+  checkStored(target, op, node, value) {
+    let root = target;
+    while (ts.isElementAccessExpression(root)) root = root.expression;
+    const values = this.valuesOfName(root);
+    if (isMixed(values)) return;
+    const name = target.getText(this.sf);
+    const stores = op === undefined || op === "AND" || op === "OR";
+    if (values & NUMBER) {
+      if (stores) this.requireNumber(node.right, `'${name}'`);
+      return;
+    }
+    const hint = this.numbersInstead(root);
+    if (stores) {
+      this.requireBoolean(node.right, `'${name}'`, hint);
+      return;
+    }
+    throw this.err(
+      node,
+      `'${name}' is a boolean, and \`${operatorText(node, this.sf)}\` makes a number of it; ${this.booleanUpdate(op, target, node.right, value) ?? `assign true, false or a comparison${hint}`}`,
+    );
+  }
+
+  // What to write for `target op= right` on a boolean, where `op` has a logical twin.
+  booleanUpdate(op, target, right, value) {
+    const name = target.getText(this.sf);
+    if (op === "BXOR") {
+      if (hasCall(target)) {
+        return "compare with `!=` instead, with the index in a const first so that it is computed once";
+      }
+      if (this.tryEvalConst(right) === 1) return `write \`${name} = !${name}\``;
+      const other = isBoolean(right, this) ? "..." : (asBoolean(right, this) ?? "... != 0");
+      return `write \`${name} = ${name} != (${other})\``;
+    }
+    const logical = { BAND: "&&=", BOR: "||=" }[op];
+    if (!logical) return undefined;
+    const skips = mayTrapOrEffect(value)
+      ? `. It skips the right side if '${name}' is already ${op === "BOR"}; where that side must always run, put it in a const first`
+      : "";
+    return `write \`${name} ${logical} ...\`${skips}`;
+  }
+
+  // For a local that is a boolean only because it starts as one: how to have numbers in it.
+  numbersInstead(id) {
+    const decl = this.lookupLocal(id.text, id)?.inferredFrom;
+    if (!decl) return "";
+    const has = `. '${id.text}' has the type of `;
+    if (!decl.initializer) return `${has}the elements; put numbers in a variable of their own`;
+    const start = asNumber(decl.initializer, this) ?? "+(...)";
+    return `${has}its first value; to put numbers in it, declare it as \`let ${id.text}: i32 = ${start}\``;
+  }
+
+  // What the variable that `decl` declares can be: by the type it names or, without one, by
+  // its initializer, as in TS. The initializer has been lowered.
+  declaredValues({ name, type, initializer }) {
+    if (!type) return valuesOf(initializer, this);
+    const declared = this.scalarType(type);
+    this.requireType(declared, initializer, `'${name.text}'`);
+    return TYPES[declared];
+  }
+
+  // Declare a local by `decl`, whose initializer has been lowered; returns its slot.
+  declareVariable(decl, isConst) {
+    const values = this.declaredValues(decl);
+    return this.declareLocal(decl, decl.name.text, {
+      isConst,
+      values: isConst ? values : widened(values),
+      inferredFrom: decl.type ? undefined : decl,
+    });
+  }
+
+  // Refuse `===` where it finds false and 0, or true and 1, equal, as it does in the VM and
+  // not in TypeScript. TypeScript itself reports a plain boolean next to a plain number.
+  checkStrictEquality({ left, right, operatorToken }) {
+    const loose = LOOSE_EQUALITY[operatorToken.kind];
+    if (!loose) return;
+    const [a, b] = [valuesOf(left, this), valuesOf(right, this)];
+    if (!isMixed(a) && !isMixed(b)) return;
+    if (!canBeConfused(this.held(left, a), this.held(right, b))) return;
+    throw this.err(
+      isMixed(a) ? left : right,
+      `${CONFUSED}; write \`${loose}\`, which takes false for 0 and true for 1`,
+    );
+  }
+
+  // The same for a `switch`, which compares with `===`, and the constant `k` of a label.
+  // `values` is what the value of the switch can be.
+  checkLabel(on, values, label, k) {
+    const labels = valuesOf(label, this);
+    if (!canBeConfused(values, holding(labels, k))) return;
+    if (isMixed(values)) {
+      throw this.err(
+        on,
+        `${CONFUSED}; make it a number, as in \`switch (+(...))\`, where false is 0 and true is 1`,
+      );
+    }
+    if (isMixed(labels)) {
+      const instead =
+        values & NUMBER
+          ? `a number: write ${this.numberFor(label)}`
+          : `a boolean: write ${this.booleanFor(label)}`;
+      throw this.err(label, `${CONFUSED}; make it ${instead}`);
+    }
+  }
+
+  // In TypeScript `+`, `-` and `~` do not use the code of a character: `+'A'` is NaN and
+  // `+'1'` is 1. It does not report them.
+  checkSign({ operator, operand }) {
+    if (operator === ts.SyntaxKind.ExclamationToken || !(valuesOf(operand, this) & TEXT)) return;
+    throw this.err(
+      operand,
+      `\`${ts.tokenToString(operator)}\` does not give the code of a character in TypeScript; write the code as a number, such as 65 for 'A'`,
+    );
+  }
+
+  // The operand of `+`, `-` or `~`.
+  signed(node) {
+    const operand = this.expr(node.operand);
+    this.checkSign(node);
+    return operand;
+  }
+
+  // What `node` can be, given its value if that is a constant.
+  held(node, values) {
+    const v = this.tryEvalConst(node);
+    return v === undefined ? values : holding(values, v);
   }
 
   // `?.` tests for null/undefined, which no value here can be.
@@ -755,9 +1002,15 @@ class Builder {
     if (node.typeArguments) {
       throw this.err(
         node.typeArguments[0],
-        "type arguments (generics) are not supported; every value is i32",
+        "type arguments (generics) are not supported; every value is an i32 or a boolean",
       );
     }
+  }
+
+  // The type of a single value that `typeNode` names, or undefined for any other type.
+  scalarType(typeNode) {
+    if (typeNode.kind === ts.SyntaxKind.BooleanKeyword) return "boolean";
+    return this.isI32Type(typeNode) ? "i32" : undefined;
   }
 
   isI32Type(typeNode) {
@@ -772,15 +1025,15 @@ class Builder {
     return true;
   }
 
-  // Detect a fixed-size i32 array type `i32[N]`, or a multi-dimensional one
+  // Detect a fixed-size array type `i32[N]` or `boolean[N]`, or a multi-dimensional one
   // `i32[R][C]` (and deeper). TypeScript parses `i32[9]` as an IndexedAccessType
   // (objectType `i32`, indexType the literal 9), and `i32[R][C]` as nested
   // IndexedAccessTypes (the OUTER node carries the LAST dimension `C`, its
   // objectType carries `i32[R]`). The unsized `i32[]` is an ArrayType, rejected
-  // elsewhere. Returns { dims: number[] } in declaration order [R, C, ...] on a
-  // match, else null. A bad literal size yields NaN in `dims` so the caller can
-  // report a precise error.
-  arrayI32(typeNode) {
+  // elsewhere. Returns { dims, element } on a match, the dimensions in declaration
+  // order [R, C, ...] and the type of an element, else null. A bad literal size
+  // yields NaN in `dims` so the caller can report a precise error.
+  arrayType(typeNode) {
     if (typeNode.kind !== ts.SyntaxKind.IndexedAccessType) return null;
     // Read the size literal on this level.
     const idx = typeNode.indexType;
@@ -790,15 +1043,14 @@ class Builder {
       size = Number.isInteger(n) ? n : NaN;
     }
     const obj = typeNode.objectType;
-    if (this.isI32Type(obj)) {
-      // Innermost: `i32[size]`.
-      return { dims: [size] };
-    }
-    // Deeper: the object type must itself be an i32 array; prepend our (outer,
+    const element = this.scalarType(obj);
+    // Innermost: `i32[size]`.
+    if (element) return { dims: [size], element };
+    // Deeper: the object type must itself be such an array; prepend our (outer,
     // i.e. later-declared) dimension after the inner dims.
-    const inner = this.arrayI32(obj);
+    const inner = this.arrayType(obj);
     if (!inner) return null;
-    return { dims: [...inner.dims, size] };
+    return { ...inner, dims: [...inner.dims, size] };
   }
 
   // `const NAME: i32 = <constexpr>;` — a module-level compile-time constant.
@@ -814,7 +1066,7 @@ class Builder {
       if (!decl.initializer) {
         throw this.err(
           decl,
-          `const '${name}' needs a constant initializer, e.g. const ${name}: i32 = 0;`,
+          `const '${name}' needs a constant initializer, e.g. const ${name}${this.exampleOf(decl)};`,
         );
       }
 
@@ -824,23 +1076,24 @@ class Builder {
         this.collectConstArray(decl, name);
         continue;
       }
-      // A non-array const must be typed i32 (or untyped). (An i32[] type with a
-      // non-array initializer is caught here as a normal type/eval mismatch.)
-      if (decl.type && !this.isI32Type(decl.type)) {
+      // A non-array const must be typed i32 or boolean (or untyped). (An i32[] type with
+      // a non-array initializer is caught here as a normal type/eval mismatch.)
+      if (decl.type && !this.scalarType(decl.type)) {
         // A declared array type with a non-array-literal initializer: guide the
         // user to the literal form rather than the generic "must be typed i32".
-        if (ts.isArrayTypeNode(decl.type) || this.arrayI32(decl.type)) {
+        if (ts.isArrayTypeNode(decl.type) || this.arrayType(decl.type)) {
           throw this.err(
             decl,
-            `const array '${name}' must be initialized with an array literal, e.g. const ${name}: i32[] = [1, 2, 3];`,
+            `const array '${name}' must be initialized with an array literal, e.g. const ${name}${this.exampleOf(decl)};`,
           );
         }
         throw this.err(
           decl,
-          `const '${name}' must be typed i32 (or untyped)${typeHint(decl.type)}`,
+          `const '${name}' must be typed i32 or boolean (or untyped)${typeHint(decl.type)}`,
         );
       }
       const v = this.evalConst(decl.initializer);
+      this.values.set(name, this.declaredValues(decl));
       this.consts.set(name, v | 0);
       this.pendingConsts.delete(name);
     }
@@ -859,33 +1112,42 @@ class Builder {
       }
       return this.evalConst(e) | 0;
     });
+    // Without a type an element is any boolean, any number or either, as in TS.
+    let found = widened(elems.reduce((all, e) => all | valuesOf(e, this), 0));
     // If the type is written as `i32[N]`, N must match the literal's length.
     if (decl.type) {
-      const arr = this.arrayI32(decl.type);
+      const arr = this.arrayType(decl.type);
+      const element = arr ? arr.element : this.scalarType(decl.type.elementType ?? decl.type);
       if (arr) {
         if (arr.dims.length !== 1) {
-          throw this.err(decl, `const array '${name}' must be 1-D (e.g. i32[${values.length}])`);
+          throw this.err(
+            decl,
+            `const array '${name}' must be 1-D (e.g. ${element}[${values.length}])`,
+          );
         }
         const n = arr.dims[0];
         if (Number.isInteger(n) && n >= 0 && n !== values.length) {
           throw this.err(
             decl,
-            `const array '${name}' is typed i32[${n}] but has ${values.length} element(s)`,
+            `const array '${name}' is typed ${element}[${n}] but has ${values.length} element(s)`,
           );
         }
-      } else if (!ts.isArrayTypeNode(decl.type) || !this.isI32Type(decl.type.elementType)) {
+      } else if (!ts.isArrayTypeNode(decl.type) || !element) {
         // e.g. `const K: i32 = [1,2,3]` — scalar type, array initializer — or an
         // array of something else (`number[]`).
         const elem = ts.isArrayTypeNode(decl.type) ? decl.type.elementType : undefined;
         throw this.err(
           decl,
-          `const array '${name}' must be typed i32[] or i32[N] (or untyped)${typeHint(elem)}`,
+          `const array '${name}' must be typed i32[], boolean[] or with a size, as in i32[N] (or untyped)${typeHint(elem)}`,
         );
       }
+      for (const e of elems) this.requireType(element, e, `an element of '${name}'`);
+      found = TYPES[element];
     }
     if (values.length === 0) {
       throw this.err(decl, `const array '${name}' must have at least one element`);
     }
+    this.values.set(name, found);
     this.constArrays.set(name, { values, len: values.length });
     this.pendingConsts.delete(name);
   }
@@ -915,6 +1177,7 @@ class Builder {
         throw this.err(m, `duplicate enum member '${name}.${mName}'`);
       }
       const value = m.initializer ? this.evalConst(m.initializer) | 0 : nextAuto;
+      if (m.initializer) this.requireNumber(m.initializer, `'${name}.${mName}'`);
       members.set(mName, value);
       nextAuto = (value + 1) | 0;
     }
@@ -929,10 +1192,12 @@ class Builder {
   evalConst(node) {
     if (ts.isParenthesizedExpression(node)) return this.evalConst(node.expression);
     // Type assertions are erased in a constant expression too.
-    if (this.isErasedAssertion(node)) return this.evalConst(node.expression);
+    if (this.isErasedAssertion(node)) return this.asserted(node, (e) => this.evalConst(e));
     if (ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.NumericLiteral) {
       return this.intLiteral(node);
     }
+    const bool = booleanLiteral(node);
+    if (bool !== undefined) return bool;
     // A char literal `'A'` folds to its code point.
     if (ts.isStringLiteral(node)) return this.charLiteral(node);
     // An operand of something that is lowered the same way as at run time.
@@ -947,11 +1212,18 @@ class Builder {
     }
     if (ts.isPrefixUnaryExpression(node)) {
       const v = this.evalConst(node.operand);
+      this.checkSign(node);
       if (node.operator === ts.SyntaxKind.MinusToken) return -v | 0;
       if (node.operator === ts.SyntaxKind.TildeToken) return ~v | 0;
       if (node.operator === ts.SyntaxKind.ExclamationToken) return v === 0 ? 1 : 0;
       if (node.operator === ts.SyntaxKind.PlusToken) return v;
       throw this.err(node, "unsupported unary operator in a constant expression");
+    }
+    if (ts.isConditionalExpression(node)) {
+      const [c, a, b] = [node.condition, node.whenTrue, node.whenFalse].map((n) =>
+        this.evalConst(n),
+      );
+      return c ? a : b;
     }
     if (ts.isIdentifier(node)) {
       // Inside an enum every member of it is in scope and hides an outer name.
@@ -1053,11 +1325,12 @@ class Builder {
       const a = this.evalConst(node.left);
       const b = this.evalConst(node.right);
       this.checkUnsignedShift(node, b);
+      this.checkStrictEquality(node);
       return foldBinary(node.operatorToken.kind, a, b, (m) => this.err(node, m));
     }
     throw this.err(
       node,
-      "constant initializer must be a constant expression (literals, char literals, enum members, consts, array.length, ~ + - * / % ** & | ^ << >> >>>, comparisons, min/max and Math.*)",
+      "constant initializer must be a constant expression (literals, char literals, enum members, consts, array.length, ~ + - * / % ** & | ^ << >> >>>, comparisons, ! && || ?:, min/max and Math.*)",
     );
   }
 
@@ -1123,6 +1396,8 @@ class Builder {
       }
       // Fixed-size array: `let board: i32[N];` or multi-dim `let g: i32[R][C];`
       const arr = this.stateArrayType(decl);
+      const type = arr ? arr.element : this.scalarType(decl.type);
+      this.values.set(name, TYPES[type]);
       if (arr) {
         const dims = this.arrayDims(decl, arr);
         const len = dims.reduce((a, b) => a * b, 1);
@@ -1153,14 +1428,18 @@ class Builder {
   stateArrayType(decl) {
     const { type } = decl;
     const name = decl.name.text;
-    const arr = type && this.arrayI32(type);
+    const arr = type && this.arrayType(type);
     if (arr) return arr;
     // Unsized array `i32[]` is not allowed — the layout is static.
     if (type && ts.isArrayTypeNode(type)) {
-      throw this.err(decl, `array '${name}' must have a fixed size, e.g. i32[9] (not i32[])`);
+      const of = this.scalarType(type.elementType) ?? "i32";
+      throw this.err(decl, `array '${name}' must have a fixed size, e.g. ${of}[9] (not ${of}[])`);
     }
-    if (!type || !this.isI32Type(type)) {
-      throw this.err(decl, `state '${name}' must be typed as i32 or i32[N]${typeHint(type)}`);
+    if (!type || !this.scalarType(type)) {
+      throw this.err(
+        decl,
+        `state '${name}' must be typed as i32 or boolean, or as an array such as i32[9]${typeHint(type)}`,
+      );
     }
     return undefined;
   }
@@ -1287,10 +1566,11 @@ class Builder {
     // the outer x).
     const discSlot = this.allocSlot();
     const pre = { kind: "local-store", slot: discSlot, expr: this.expr(node.expression) };
+    const values = valuesOf(node.expression, this);
 
     // The case block is one scope (M18), pre-scanned across all clauses.
     const allStmts = node.caseBlock.clauses.flatMap((cl) => [...cl.statements]);
-    return this.withBlock(allStmts, () => this.switchClauses(node, discSlot, pre));
+    return this.withBlock(allStmts, () => this.switchClauses(node, discSlot, pre, values));
   }
 
   // Lower the statements of one clause. Returns the IR, whether control can run
@@ -1339,7 +1619,7 @@ class Builder {
     b.names.clear();
   }
 
-  switchClauses(node, discSlot, pre) {
+  switchClauses(node, discSlot, pre, values) {
     const cases = []; // { keys, stmts }: an arm each, in source order
     let fallback = null; // the arm for every value no label matches
     // Labels of empty `case`s seen since the last non-empty clause; they fall
@@ -1352,6 +1632,7 @@ class Builder {
     const seen = new Set();
     const label = (cl) => {
       const k = this.evalConst(cl.expression);
+      this.checkLabel(node.expression, values, cl.expression, k);
       if (seen.has(k)) return;
       seen.add(k);
       pendingKeys.push(k);
@@ -1508,15 +1789,16 @@ class Builder {
       if (!ts.isIdentifier(decl.name)) {
         throw this.err(decl, "local name must be a plain identifier");
       }
-      if (decl.type && !this.isI32Type(decl.type)) {
-        throw this.err(decl, `locals must be typed i32 (or untyped)${typeHint(decl.type)}`);
+      if (decl.type && !this.scalarType(decl.type)) {
+        throw this.err(
+          decl,
+          `locals must be typed i32 or boolean (or untyped)${typeHint(decl.type)}`,
+        );
       }
       if (!decl.initializer) {
         const kw = isConst ? "const" : "let";
-        throw this.err(
-          decl,
-          `local '${decl.name.text}' needs an initializer, e.g. ${kw} ${decl.name.text}: i32 = 0;`,
-        );
+        const example = `${kw} ${decl.name.text}${this.exampleOf(decl)};`;
+        throw this.err(decl, `local '${decl.name.text}' needs an initializer, e.g. ${example}`);
       }
       // Evaluate the initializer while the name is still pending, so
       // `let x = x;` is TS's temporal-dead-zone error rather than a silent
@@ -1524,7 +1806,7 @@ class Builder {
       const expr = this.expr(decl.initializer);
       // A `const` local is a real frame slot (stored once) but may not be
       // reassigned; the binding records that so assignment/`++`/`--` reject it.
-      const slot = this.declareLocal(decl, decl.name.text, isConst);
+      const slot = this.declareVariable(decl, isConst);
       stores.push({ kind: "local-store", slot, expr });
     }
     return stores.length === 1 ? stores[0] : { kind: "block", stmts: stores };
@@ -1547,12 +1829,13 @@ class Builder {
         "a `void` function cannot return a value (TS: type 'number' is not assignable to type 'void')",
       );
     }
-    if (ret === "i32" && !node.expression) {
-      throw this.err(node, "a function returning `i32` must return a value: `return expr;`");
+    if (ret !== "void" && !node.expression) {
+      throw this.err(node, `a function returning \`${ret}\` must return a value: \`return expr;\``);
     }
     // void return (`return;`) -> return 0 by convention (RET always carries a
     // value; the caller drops it). Value return -> that value.
     const expr = node.expression ? this.expr(node.expression) : { kind: "num", v: 0 };
+    this.requireType(ret, node.expression, `the result of ${this.scope.fn}()`);
     return { kind: "return", expr };
   }
 
@@ -1587,17 +1870,17 @@ class Builder {
             if (!ts.isIdentifier(decl.name)) {
               throw this.err(decl, "for-init variable must be a plain identifier");
             }
-            if (decl.type && !this.isI32Type(decl.type)) {
+            if (decl.type && !this.scalarType(decl.type)) {
               throw this.err(
                 decl,
-                `for-init variable must be typed i32 (or untyped)${typeHint(decl.type)}`,
+                `for-init variable must be typed i32 or boolean (or untyped)${typeHint(decl.type)}`,
               );
             }
             if (!decl.initializer) {
               throw this.err(decl, "for-init variable needs an initializer");
             }
             const expr = this.expr(decl.initializer);
-            const slot = this.declareLocal(decl, decl.name.text, isConst);
+            const slot = this.declareVariable(decl, isConst);
             pre.push({ kind: "local-store", slot, expr });
           }
         } else {
@@ -1675,18 +1958,28 @@ class Builder {
         "`for..of` loop variable must be a plain identifier (no destructuring)",
       );
     }
-    if (decl.type && !this.isI32Type(decl.type)) {
-      throw this.err(decl, "`for..of` loop variable must be typed i32 (or untyped)");
-    }
     const elemName = decl.name.text;
+    const declared = decl.type && this.scalarType(decl.type);
+    if (decl.type && !declared) {
+      throw this.err(decl, "`for..of` loop variable must be typed i32 or boolean (or untyped)");
+    }
+    const values = this.values.get(arrName);
+    if (declared === "boolean" && values & NUMBER) {
+      throw this.err(decl, `'${elemName}' is a boolean, and '${arrName}' holds numbers`);
+    }
 
     // The loop is its own scope (M18): the element variable is gone after it.
     return this.withBlock(null, () =>
-      this.forOfLoop(node, label, arr, decl, elemName, elemIsConst),
+      this.forOfLoop(node, label, arr, {
+        isConst: elemIsConst,
+        values: declared ? TYPES[declared] : values,
+        inferredFrom: declared ? undefined : decl,
+      }),
     );
   }
 
-  forOfLoop(node, label, arr, decl, elemName, elemIsConst) {
+  // `element` says how the loop variable is declared, as in declareLocal().
+  forOfLoop(node, label, arr, element) {
     // The index lives in a nameless slot, invisible to user code.
     const idxSlot = this.allocSlot();
     const pre = { kind: "local-store", slot: idxSlot, expr: { kind: "num", v: 0 } };
@@ -1709,7 +2002,8 @@ class Builder {
     };
 
     // Bind the element value at the top of the body: `let/const x = arr[#foN];`.
-    const elemSlot = this.declareLocal(decl, elemName, elemIsConst);
+    const [decl] = node.initializer.declarations;
+    const elemSlot = this.declareLocal(decl, decl.name.text, element);
     const index = { kind: "local-load", slot: idxSlot };
     const bindElem = {
       kind: "local-store",
@@ -1784,7 +2078,9 @@ class Builder {
     target = stripParens(target); // `(a)++`, `(arr[i])--`
     const one = { kind: "num", v: 1 };
     if (ts.isElementAccessExpression(target)) {
-      return this.elementStore(target, this.indexAccess(target), one, op);
+      const access = this.indexAccess(target);
+      this.checkStored(target, op, errNode);
+      return this.elementStore(target, access, one, op);
     }
     if (!ts.isIdentifier(target)) {
       throw this.err(errNode, "`++`/`--` target must be a variable or array element");
@@ -1795,6 +2091,7 @@ class Builder {
       if (this.isConstLocal(name, target)) {
         throw this.err(target, `cannot modify const local '${name}'`);
       }
+      this.checkStored(target, op, errNode);
       return {
         kind: "local-store",
         slot,
@@ -1815,6 +2112,7 @@ class Builder {
         this.misused(target, name, "a variable") || this.err(target, `unknown variable '${name}'`)
       );
     }
+    this.checkStored(target, op, errNode);
     return {
       kind: "assign",
       g,
@@ -1838,11 +2136,15 @@ class Builder {
   // element; locals shadow same-named globals.
   assignFromExpr(e, errNode) {
     if (!ts.isBinaryExpression(e)) {
-      throw this.err(errNode, "expected an assignment `name = expr;` or a draw call");
+      throw this.err(errNode, "expected an assignment `name = expr;` or a call");
     }
     const compound = COMPOUND_ASSIGN[e.operatorToken.kind];
     if (e.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !compound) {
-      throw this.err(errNode, "expected an assignment `name = expr;` or a draw call");
+      const branch = {
+        [ts.SyntaxKind.AmpersandAmpersandToken]: "; for `a && f();` write `if (a) f();`",
+        [ts.SyntaxKind.BarBarToken]: "; for `a || f();` write `if (!a) f();`",
+      }[e.operatorToken.kind];
+      throw this.err(errNode, `expected an assignment \`name = expr;\` or a call${branch ?? ""}`);
     }
 
     const left = stripParens(e.left); // `(a) = 1` is a plain assignment in TS
@@ -1850,7 +2152,9 @@ class Builder {
     // Array element target: `board[i] = e` (and compound forms).
     if (ts.isElementAccessExpression(left)) {
       const acc = this.indexAccess(left);
-      return this.elementStore(left, acc, this.rightSide(e), compound);
+      const value = this.rightSide(e);
+      this.checkStored(left, compound, e, value);
+      return this.elementStore(left, acc, value, compound);
     }
 
     if (!ts.isIdentifier(left)) {
@@ -1865,6 +2169,7 @@ class Builder {
         throw this.err(left, `cannot assign to const local '${name}'`);
       }
       let expr = this.rightSide(e);
+      this.checkStored(left, compound, e, expr);
       if (compound) expr = applyCompound(compound, { kind: "local-load", slot }, expr);
       return { kind: "local-store", slot, expr };
     }
@@ -1889,6 +2194,7 @@ class Builder {
       );
     }
     let expr = this.rightSide(e);
+    this.checkStored(left, compound, e, expr);
     // Desugar `x op= e` to `x = x op e`.
     if (compound) expr = applyCompound(compound, { kind: "load", g }, expr);
     return { kind: "assign", g, expr };
@@ -1994,7 +2300,7 @@ class Builder {
         // a const array is immutable.
         throw this.err(
           node,
-          `const array '${name}' is read-only; declare a mutable array with 'let ${name}: i32[${this.constArrays.get(name).len}];' to assign to it`,
+          `const array '${name}' is read-only; declare a mutable array with 'let ${name}: ${this.values.get(name) & NUMBER ? "i32" : "boolean"}[${this.constArrays.get(name).len}];' to assign to it`,
         );
       }
       throw this.misused(cur, name, "an array") || this.err(node, `unknown array '${name}'`);
@@ -2019,6 +2325,7 @@ class Builder {
     let index = null;
     for (let d = 0; d < idxNodes.length; d++) {
       const sub = this.expr(idxNodes[d]);
+      this.requireNumber(idxNodes[d], "an index");
       const k = foldIr(sub);
       let term0;
       if (k !== undefined) {
@@ -2059,6 +2366,7 @@ class Builder {
     if (!node.argumentExpression) throw this.err(node, "missing array index");
     this.checkNoOptionalChain(node);
     const idx = this.expr(node.argumentExpression);
+    this.requireNumber(node.argumentExpression, "an index");
 
     // Constant index: fold to the literal (compile-time bounds check).
     const k = foldIr(idx);
@@ -2178,16 +2486,18 @@ class Builder {
   exprInner(node) {
     if (ts.isParenthesizedExpression(node)) return this.expr(node.expression);
 
-    // Type assertions `e as i32`, `e satisfies i32`, and the legacy `<i32>e`
-    // are erased: the subset is i32-only, so an assertion carries no runtime
-    // meaning. Accepting (and ignoring) them lets `.ts2` be written the way real
-    // TypeScript often is — e.g. `(a & 0xFF) as i32` — without a compile error.
-    // `e!` is likewise erased (no null/undefined in i32).
-    if (this.isErasedAssertion(node)) return this.expr(node.expression);
+    // Type assertions `e as i32`, `e satisfies boolean`, and the legacy `<i32>e` are
+    // erased, as in TS: they carry no runtime meaning. Accepting them lets `.ts2` be
+    // written the way real TypeScript often is, e.g. `(a & 0xFF) as i32`. One that
+    // claims another type than the value has is an error (asserted()). `e!` is likewise
+    // erased (there is no null/undefined).
+    if (this.isErasedAssertion(node)) return this.asserted(node, (e) => this.expr(e));
 
     if (ts.isNumericLiteral(node)) {
       return { kind: "num", v: this.intLiteral(node) };
     }
+    const bool = booleanLiteral(node);
+    if (bool !== undefined) return { kind: "num", v: bool };
 
     // A single-character string literal is a char literal: its i32 is the
     // character's code point (e.g. 'A' -> 65). Handy for tile ids / glyphs.
@@ -2236,10 +2546,10 @@ class Builder {
 
     if (ts.isPrefixUnaryExpression(node)) {
       if (node.operator === ts.SyntaxKind.MinusToken) {
-        return { kind: "neg", expr: this.expr(node.operand) };
+        return { kind: "neg", expr: this.signed(node) };
       }
       if (node.operator === ts.SyntaxKind.PlusToken) {
-        return this.expr(node.operand); // unary + is identity
+        return this.signed(node); // unary + is identity
       }
       if (node.operator === ts.SyntaxKind.ExclamationToken) {
         return { kind: "not", expr: this.expr(node.operand) };
@@ -2250,7 +2560,7 @@ class Builder {
         return {
           kind: "binop",
           op: "SUB",
-          left: { kind: "neg", expr: this.expr(node.operand) },
+          left: { kind: "neg", expr: this.signed(node) },
           right: { kind: "num", v: 1 },
         };
       }
@@ -2293,20 +2603,10 @@ class Builder {
       const k = node.operatorToken.kind;
       // Logical &&/|| with TS short-circuit semantics (see file note).
       if (k === ts.SyntaxKind.AmpersandAmpersandToken) {
-        return {
-          kind: "logic",
-          op: "AND",
-          left: this.expr(node.left),
-          right: this.expr(node.right),
-        };
+        return logic("AND", this.expr(node.left), this.expr(node.right));
       }
       if (k === ts.SyntaxKind.BarBarToken) {
-        return {
-          kind: "logic",
-          op: "OR",
-          left: this.expr(node.left),
-          right: this.expr(node.right),
-        };
+        return logic("OR", this.expr(node.left), this.expr(node.right));
       }
       if (k === ts.SyntaxKind.AsteriskAsteriskToken) {
         const base = this.tryEvalConst(node.left);
@@ -2317,12 +2617,9 @@ class Builder {
       if (!op) {
         throw this.err(node, `unsupported operator '${node.operatorToken.getText(this.sf)}'`);
       }
-      return {
-        kind: "binop",
-        op,
-        left: this.expr(node.left),
-        right: this.rightSide(node),
-      };
+      const ir = { kind: "binop", op, left: this.expr(node.left), right: this.rightSide(node) };
+      this.checkStrictEquality(node);
+      return ir;
     }
 
     throw this.err(node, "unsupported expression");
@@ -2517,7 +2814,7 @@ class Builder {
           `'${fn}()' is a draw command and may only be used as a statement, not in an expression`,
         );
       }
-      throw this.err(node, `unknown function '${fn}'`);
+      throw this.err(node, `unknown function '${fn}'${CONVERSIONS[fn] ?? ""}`);
     }
     if (fn === "tick") {
       throw this.err(node, "`tick()` is the entry point and cannot be called");
@@ -2532,11 +2829,11 @@ class Builder {
         `'${fn}()' returns void and can only be called as a statement, not used in an expression`,
       );
     }
-    return {
-      kind: "call",
-      name: fn,
-      args: node.arguments.map((a) => this.expr(a)),
-    };
+    const args = node.arguments.map((a) => this.expr(a));
+    sig.params.forEach((p, i) => {
+      this.requireType(p.type, node.arguments[i], `parameter '${p.name}' of ${fn}()`);
+    });
+    return { kind: "call", name: fn, args };
   }
 
   // Is `node` a member of the built-in `Math`? A program that declares something of
@@ -2845,9 +3142,8 @@ class Builder {
   }
 }
 
-// M42: a short, actionable hint for a non-i32 type a user wrote while porting
-// TS. `.ts2` is i32-only; the goal is to say WHAT to write instead, not just
-// "no". Returns "" when nothing specific applies (the caller appends it, so an
+// M42: a short, actionable hint for a type that `.ts2` lacks, written while
+// porting TS. The goal is to say WHAT to write instead, not just "no". Returns "" when nothing specific applies (the caller appends it, so an
 // empty string is harmless). Keep each hint to one sentence.
 function typeHint(typeNode) {
   if (!typeNode) return "";
@@ -2864,9 +3160,6 @@ function typeHint(typeNode) {
   }
   if (k === ts.SyntaxKind.StringKeyword) {
     return " — .ts2 has no string type; represent text as i32 codes (char literals like 'A') or an enum.";
-  }
-  if (k === ts.SyntaxKind.BooleanKeyword) {
-    return " — .ts2 has no boolean; use i32 (0 = false, nonzero = true).";
   }
   if (k === ts.SyntaxKind.TypeLiteral || k === ts.SyntaxKind.ObjectKeyword) {
     return " — .ts2 has no objects; use separate i32 state slots, or a fixed-size array.";
@@ -2954,9 +3247,10 @@ function stripParens(e) {
 // A function's local scope (M18): a frame-slot counter and a stack of blocks.
 // The root block holds the params and the body's top-level declarations.
 // `ret` is what a `return` in this body must look like: "tick" (the entry:
-// `return;` ends the tick), "void" (`return;`), or "i32" (`return expr;`).
-function newFunctionScope(ret) {
-  return { count: 0, blocks: [newBlock()], ixSlot: undefined, tableSlot: undefined, ret };
+// `return;` ends the tick), "void" (`return;`), or the type of the value,
+// "i32" or "boolean" (`return expr;`). `fn` is the name of the function.
+function newFunctionScope(ret, fn) {
+  return { count: 0, blocks: [newBlock()], ixSlot: undefined, tableSlot: undefined, ret, fn };
 }
 
 // One lexical block: the names declared so far, the names it will declare
@@ -3125,14 +3419,55 @@ const COMPOUND_ASSIGN = {
   [ts.SyntaxKind.LessThanLessThanEqualsToken]: "SHL",
   [ts.SyntaxKind.GreaterThanGreaterThanEqualsToken]: "SHR",
   [ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken]: "USHR",
-  [ts.SyntaxKind.AsteriskAsteriskEqualsToken]: "POW", // not an opcode: see power()
+  // No opcodes: see applyCompound().
+  [ts.SyntaxKind.AsteriskAsteriskEqualsToken]: "POW",
+  [ts.SyntaxKind.AmpersandAmpersandEqualsToken]: "AND",
+  [ts.SyntaxKind.BarBarEqualsToken]: "OR",
 };
 
 // The new value of the target of `target op= right`.
 function applyCompound(op, target, right) {
   if (op === "POW") return power(target, right.v);
+  // TS does not assign at all where the target decides, but writing back what it holds
+  // cannot be told from that.
+  if (op === "AND" || op === "OR") return logic(op, target, right);
   return { kind: "binop", op, left: target, right };
 }
+
+// `left && right` or `left || right`. A constant on the left decides now, so that
+// `DEBUG && log()` costs nothing where DEBUG is false.
+function logic(op, left, right) {
+  if (left.kind === "num") return (left.v !== 0) === (op === "AND") ? right : left;
+  return { kind: "logic", op, left, right };
+}
+
+// 1 for `true`, 0 for `false`, undefined for any other node.
+function booleanLiteral(node) {
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return 1;
+  return node.kind === ts.SyntaxKind.FalseKeyword ? 0 : undefined;
+}
+
+// The operator of an assignment, or of `x++`.
+function operatorText(node, sf) {
+  return ts.isBinaryExpression(node)
+    ? node.operatorToken.getText(sf)
+    : ts.tokenToString(node.operator);
+}
+
+// What to write for TypeScript's functions that convert between numbers and booleans.
+const CONVERSIONS = {
+  __proto__: null,
+  Number: "; write `+x` for `Number(x)`",
+  Boolean: "; write `!!x` for `Boolean(x)`",
+};
+
+const CONFUSED =
+  "this value can be a boolean or a number, and `===` tells false from 0 and true from 1 in TypeScript but not here";
+
+const LOOSE_EQUALITY = {
+  [ts.SyntaxKind.EqualsEqualsEqualsToken]: "==",
+  [ts.SyntaxKind.ExclamationEqualsEqualsToken]: "!=",
+};
 
 const UNSIGNED_SHIFTS = new Set([
   ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
@@ -3191,9 +3526,9 @@ function foldBinary(opKind, a, b, mkErr) {
     case ts.SyntaxKind.GreaterThanEqualsToken:
       return a >= b ? 1 : 0;
     case ts.SyntaxKind.AmpersandAmpersandToken:
-      return a !== 0 && b !== 0 ? 1 : 0;
+      return a && b;
     case ts.SyntaxKind.BarBarToken:
-      return a !== 0 || b !== 0 ? 1 : 0;
+      return a || b;
     default:
       throw mkErr("unsupported operator in a constant expression");
   }

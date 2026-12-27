@@ -23,7 +23,7 @@ import { normalize, noStats, VaultController } from "./binding-shared.js";
  *
  * @param {object} logic  the @ts2vault/vite plugin's logic object, OR a legacy
  *   options object (module/seed/globalIndex/wasm + initial).
- * @param {{ initial?: Record<string,number>,
+ * @param {{ initial?: Record<string,number|boolean>,
  *           onTrap?: (info: object) => void,
  *           onError?: (err: Error) => void }} [extra]
  *   `onError` is called if the module fails to load or a tick throws a JS error;
@@ -34,8 +34,8 @@ import { normalize, noStats, VaultController } from "./binding-shared.js";
  *   trap: import('vue').Ref<string|null>,
  *   state: import('vue').Ref<Record<string, number> | number[]>,
  *   tick: () => string,
- *   set: (name: string, v: number) => void,
- *   recover: (initial?: Record<string,number>) => string,
+ *   set: (name: string, v: number | boolean) => void,
+ *   recover: (initial?: Record<string,number|boolean>) => string,
  *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  */
@@ -117,7 +117,7 @@ export function useVault(logic, extra) {
  *
  * @param {object} logic  the plugin's logic object, OR a legacy options object.
  * @param {{ width?: any, height?: any,
- *           initial?: Record<string,number>, loop?: any,
+ *           initial?: Record<string,number|boolean>, loop?: any,
  *           backend?: "auto"|"webgpu"|"webgl"|"2d",
  *           onTrap?: (info: object) => void, onError?: (err: Error) => void,
  *           onBackendFallback?: (info: { from: string, to: string, error: Error }) => void }} [extra]

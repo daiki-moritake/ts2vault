@@ -4,9 +4,8 @@
 // It runs a `.ts2` program straight off the TypeScript AST with TypeScript's
 // evaluation rules (left-to-right operands, short-circuit && / ||, a lazy ?:,
 // subscript-before-value in an element store, real `switch` fall-through) and
-// the subset's value rules from docs/LANGUAGE.md (every value an i32 that wraps;
-// comparisons and logic yield 0/1; an out-of-range subscript or a zero divisor
-// traps).
+// the subset's value rules from docs/language.md (every value an i32 that wraps;
+// false is 0 and true is 1; an out-of-range subscript or a zero divisor traps).
 //
 // It deliberately shares NOTHING with the compiler: no IR, no lowering, no
 // constant folder. The compiler turns a program into bytecode through several
@@ -176,7 +175,7 @@ const ROUND = {
   round: (n, d) => floorDiv(2n * n + d, 2n * d), // floor(x + 1/2)
 };
 
-// `i32` -> [], `i32[9]` -> [9], `i32[2][3]` -> [2, 3]. TypeScript parses
+// `i32` -> [], `i32[9]` -> [9], `boolean[2][3]` -> [2, 3]. TypeScript parses
 // `i32[R][C]` as nested IndexedAccessTypes with the LAST dimension outermost.
 function arrayDims(type) {
   const dims = [];
@@ -371,6 +370,8 @@ export class Reference {
     // `.text` is the literal's normalized decimal value (0xFF -> "255", `_`
     // separators removed); a u32 literal keeps its bit pattern as an i32.
     if (ts.isNumericLiteral(node)) return Number(node.text) | 0;
+    if (node.kind === K.TrueKeyword) return 1;
+    if (node.kind === K.FalseKeyword) return 0;
     if (ts.isStringLiteral(node)) return node.text.charCodeAt(0);
     if (ts.isIdentifier(node)) return this.readName(node.text, env);
     if (ts.isPropertyAccessExpression(node)) {
@@ -415,13 +416,9 @@ export class Reference {
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
       if (op === K.AmpersandAmpersandToken) {
-        if (this.ev(node.left, env) === 0) return 0;
-        return this.ev(node.right, env) !== 0 ? 1 : 0;
+        return this.ev(node.left, env) && this.ev(node.right, env);
       }
-      if (op === K.BarBarToken) {
-        if (this.ev(node.left, env) !== 0) return 1;
-        return this.ev(node.right, env) !== 0 ? 1 : 0;
-      }
+      if (op === K.BarBarToken) return this.ev(node.left, env) || this.ev(node.right, env);
       const a = this.ev(node.left, env);
       const b = this.ev(node.right, env);
       return binop(op, a, b);
@@ -764,6 +761,14 @@ export class Reference {
         } else {
           this.writeName(left.text, this.ev(e.right, env), env);
         }
+        return undefined;
+      }
+      if (op === K.AmpersandAmpersandEqualsToken) {
+        this.update(e.left, env, (cur) => cur && this.ev(e.right, env));
+        return undefined;
+      }
+      if (op === K.BarBarEqualsToken) {
+        this.update(e.left, env, (cur) => cur || this.ev(e.right, env));
         return undefined;
       }
       if (COMPOUND.has(op)) {

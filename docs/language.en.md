@@ -4,7 +4,7 @@
 
 `.ts2` is a **strict subset of real TypeScript**. It is not run through `tsc`; instead
 `@ts2vault/compiler` parses the AST with the TypeScript Compiler API, compiles it to a custom
-bytecode, and runs it on the wasm VM. The only value type is `i32` (32-bit signed integer).
+bytecode, and runs it on the wasm VM. A value is an `i32` (32-bit signed integer) or a `boolean`.
 Anything outside the subset is rejected with a **`CompileError`** (with line, column, and caret).
 
 This document is the **source of truth for the allowed syntax** (the implementation lives in
@@ -45,30 +45,76 @@ would weaken the app's type checking. In a folder of its own, as above, it affec
 Completion is a convenience. What decides whether something is valid `.ts2` is the compiler's
 `CompileError`. This is what the editor can and cannot tell you:
 
-- **Marked**: undefined names, a wrong number of arguments, assigning something that is not a number.
+- **Marked**: undefined names, a wrong number of arguments, assigning a value of another type.
 - **Not marked**: decimal numbers, and much of the syntax outside the subset. The build finds those.
-- **Marked although it is valid `.ts2`**: the result of a comparison or of `!` used as a number
+- **Marked although it is valid `.ts2`**: a boolean used as a number
   (`x = a > b`, `x = !a`), a character literal (`x = 'A'`), and a constant table with a length
   (`const K: i32[3] = [1, 2, 3]`). TypeScript leaves no way around this. Write `x = a > b ? 1 : 0`,
-  `x = a ? 0 : 1`, `x = 65` and `const K: i32[] = [1, 2, 3]` and the marks are gone.
+  `x = a ? 0 : 1`, `x = 65` and `const K: i32[] = [1, 2, 3]` and the marks are gone. If `x` can be
+  a [`boolean`](#booleans), `x = a > b` is fine as it is. After `alive = false;`, `alive === true` is
+  marked too, even if a function called in between changed `alive`. Write `if (alive)`. TypeScript takes
+  the inside of that `if`, and what follows `if (!alive) return;`, for code that never runs, though, and
+  does not mark a boolean used as a number there. The same goes for `VERBOSE && DEBUG` where the constants
+  say that one is false if the other is true. Where you need a number, write `+(alive)`.
 - **Does not work**: the native TypeScript 7 (the VS Code setting `js/ts.experimental.useTsgo`)
   cannot load `.ts2` files. Use the TypeScript that comes with VS Code, which is the default. `tsc`
   does not accept `.ts2` either.
 
 ## Types
 
-- **`i32`**: the only value type. A 32-bit signed integer. Floats, strings, booleans, objects,
-  unions, and `any` are not allowed.
-- Comparisons (`== === != !== < <= > >=`) and the logical `! && ||` return **`0` / `1`** (also i32).
+- **`i32`**: a 32-bit signed integer.
+- **`boolean`**: `true` and `false` ([below](#booleans)). Comparisons
+  (`== === != !== < <= > >=`) and `!` give this type too.
+- These are the only two types of a value. Floats, strings, objects, unions, and `any` are not allowed.
 - Values that are bit patterns (such as a color `0xRRGGBBAA`) are passed as the 32-bit
   representation of an i32 (unsigned u32 literals are accepted too).
 - **Type assertions**: `e as i32`, `e satisfies i32`, `<i32>e`, and non-null `e!` are **erased**
-  (they have no runtime meaning in an i32-only world). They exist only to accept idiomatic TS
-  (e.g. `(x & 0xFF) as i32`) without error. An assertion to any other type (`as any`, `as const`,
-  `as number`) is an error.
+  (they do not change the value). They exist only to accept idiomatic TS (e.g. `(x & 0xFF) as i32`)
+  without error. `as boolean` can only be written on an expression that is a boolean. `as i32` on
+  [a value that can be a boolean or a number](#booleans) is an error too: write `+(a > b && n)`. An
+  assertion to any other type (`as any`, `as const`, `as number`) is an error.
 - **Char literals**: `'A'` is a string literal of **exactly one character** and denotes that
   character's code point (`'A'` → 65) as an i32. Escapes such as `'\n'`, `'\t'`, `'\0'` are
-  allowed. Two or more characters, or an empty string, is an error. Handy for IDs and glyphs.
+  allowed. Two or more characters, or an empty string, is an error, and so are `+'A'`, `-'A'` and `~'A'`,
+  where TypeScript does not use the code point (`+'A'` is NaN). Handy for IDs and glyphs.
+
+### Booleans
+
+```ts
+const DEBUG: boolean = false;
+let alive: boolean;              // state
+let seen: boolean[9];            // an array (of any number of dimensions)
+
+function near(d: i32, wide: boolean): boolean {
+  return abs(d) < (wide ? 8 : 4);
+}
+```
+
+- State, arrays, `const`, const arrays, locals, parameters and return values can be booleans. A `const`
+  or a local without a type has the type of its initializer, as in TS (`hit` is a `boolean` in
+  `let hit = hp < 3;`).
+- **A number cannot be put where a boolean belongs**, as in TS. `alive = hp;` is a build error that says
+  what to write instead (`hp != 0`). So are `alive++` and `alive &= x > 0`; for the latter write
+  `alive &&= x > 0`. `&&=` and `||=` do not evaluate the right side if the left one decides. To call a
+  function there every time, put its result in a `const` first
+  (`const hit = step(2) > 0; moved ||= hit;`).
+- In the VM a boolean is an i32: `false` is 0 and `true` is 1. So **a boolean can be written where a number
+  belongs** (`score += hit`, `x = a > b`, `alive === 1`). That is a type error in TypeScript, so the
+  editor marks it.
+- **Some values can be a boolean or a number**: `a > b && n` is `false` or a number. TypeScript's `===`
+  tells `false` from 0 and `true` from 1, which are the same in the VM. So two things are build errors. In
+  a condition, in arithmetic and with `==` you can use such a value as it is.
+  - **Putting it where a number belongs** (`x = a > b && n`, an `i32` parameter or return value, an index).
+    Make it a number with `+(a > b && n)`, or write `a > b ? n : 0`.
+  - **Comparing it by `===`, `!==` or `switch`**, but only where that could compare `false` with 0 or `true`
+    with 1: `(a > b && n) === 5` is fine. Use `==`, or make it a number with `+(...)`. To `==`, `false`
+    equals 0 and `true` equals 1. A `let` variable counts as one that can become `true` and `false` later.
+- After a **constant that is true**, `&&` always gives its right side. With `const FAST = true;`,
+  `x = FAST && n` is a number and fine as it is. Change `FAST` to `false` and it is a boolean, which is a
+  build error. For a flag that you switch, write `+(FAST && n)` from the start.
+- The host can write one with `m.set("alive", true)`. `m.get("alive")` returns 1 or 0. If the host writes
+  another number, the slot holds that number, and so does a variable you assign it to: `if (alive)` then
+  holds, and `alive === true` does not.
 
 ## Top level
 
@@ -88,7 +134,7 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 
 - `const NAME: i32 = <const-expr>;`. The initializer must be a **constant expression foldable at
   compile time** (integer literals, earlier-declared consts, `+ - * / % & | ^ << >> >>>`, `**`,
-  comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `avg`, `mulfp`/`divfp`,
+  comparisons, logical ops, `?:`, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `avg`, `mulfp`/`divfp`,
   `tofp`/`fromfp`/`lerp`, `isqrt`, [`Math.*`](#math), the `.length` of an array). Runtime values (state,
   locals, array elements, function calls) are not allowed.
 - **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
@@ -99,6 +145,8 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
   then evaluated where the `const` stands, so every constant it uses, directly or through another
   enum, must be declared above that `const`.
 - In constant expressions you may also use `~` (bitwise not) and char literals / enum members.
+- A switch such as `const HARD: boolean = false;` can choose another constant:
+  `const LIVES: i32 = HARD ? 1 : 3;`. The side that is not chosen must be a constant expression too.
 
 ### Enums
 
@@ -189,13 +237,13 @@ function reset(): void {      // void side-effect function
 }
 ```
 
-- Parameters are **always `i32`**, at most 255 of them. The return type is **required and explicit**
-  (`: i32` or `: void`).
-- **The form of `return` must match the return type**: an `i32` function uses `return expr;` (a
-  bare `return;` is a build error, and an `i32` function with no `return expr;` at all is a build
-  error); a `void` function uses `return;` (returning a value is a build error). If an `i32`
-  function reaches the end on some path, it returns 0 (TS also allows this with `strictNullChecks`
-  off).
+- Parameters are `i32` or `boolean`, **with the type written out**, at most 255 of them. The return
+  type is **required and explicit** too (`: i32`, `: boolean` or `: void`).
+- **The form of `return` must match the return type**: an `i32` or `boolean` function uses
+  `return expr;` (a bare `return;` is a build error, and so is a function with no `return expr;` at
+  all); a `void` function uses `return;` (returning a value is a build error). If a function that
+  returns a value reaches the end on some path, it returns 0 (`false`). In JavaScript that is
+  `undefined`, so `=== 0` and `=== false` would differ, and the editor marks it.
 - A **`void` function** returns no value and can be called **only as a statement** (not inside an
   expression): `reset();` is fine, `x = reset();` is an error. The VM drops the CALL result with
   `DROP`.
@@ -295,6 +343,7 @@ that points at the construct responsible.
 | --- | --- |
 | Assignment | `x = x - 1;` (the target may be parenthesized: `(x) = 0;`) |
 | Compound assignment | `x += 1;` `score *= 2;` (`+= -= *= /= %= **= &= \|= ^= <<= >>= >>>=`; the right side of `**=` is a constant) |
+| Logical assignment | `x \|\|= 10;` (assigns only if `x` is 0) `ok &&= f();` (assigns only if `ok` is not 0). As in TS, the right side is not evaluated when nothing is assigned |
 | Increment/decrement | `i++;` `++i;` `i--;` `a[k]--;` (**statement only**) |
 | Array-element assignment | `board[i] = 5;` `grid[r][c] += 1;` (as in TS, the **index is evaluated first and exactly once**; its bounds check runs first even when the value can trap) |
 | Local declaration | `let t: i32 = a + b;` (**initializer required**; block-scoped as in TS, below) |
@@ -307,7 +356,7 @@ that points at the construct responsible.
 | `for` / `of` | `for (const x of board) { ... }` (iterates array elements in flat order; `x` is a value copy) |
 | `break` / `continue` | exit a loop / go to next iteration (`break` targets the innermost loop or switch; `continue` the innermost loop) |
 | Labeled `break L` / `continue L` | `L: for (..) { for (..) { break L; } }` (exit/continue an outer loop at once) |
-| `return` | `return expr;` (`i32` function) / `return;` (`void` function and `tick()`; in `tick()` it **ends that tick normally**, keeping the state updates and output so far) |
+| `return` | `return expr;` (`i32` or `boolean` function) / `return;` (`void` function and `tick()`; in `tick()` it **ends that tick normally**, keeping the state updates and output so far) |
 | Empty statement | `;` (does nothing) |
 | Function-call statement | `reset();` `spawn(x, y);` (return value is dropped) |
 | Output call | `clear(c);` `rect(x,y,w,h,c);` `number(x,y,v,c);` (statement only; the optional output channel, below) |
@@ -399,13 +448,18 @@ switch (state) {
 - **Bitwise ops**: `& | ^ << >> >>>`. `>>` is arithmetic shift (sign-preserving), `>>>` is logical
   shift (zero fill). The shift amount is masked with `& 31` (same as JS). For bit packing, flags,
   fixed-point `>>8`, and so on. `x >>> 0` is a build error ([below](#unsigned-numbers)).
-- Unary: `-x`, `+x` (identity), `!x` (logical not → 0/1), **`~x` (bitwise not)** (in 32-bit,
+- Unary: `-x`, `+x` (identity), `!x` (logical not → `boolean`), **`~x` (bitwise not)** (in 32-bit,
   `~x === -x - 1`; desugars to `SUB(NEG(x), 1)` with no VM instruction added).
-- Comparisons: `== === != !== < <= > >=` (→ 0/1).
-- Logical: `&&` `||` (result is 0/1). **Short-circuits exactly as in TS**: if the left operand
+- Comparisons: `== === != !== < <= > >=` (→ `boolean`).
+- Logical: `&&` `||`. **Short-circuits exactly as in TS**: if the left operand
   decides the result, the right is not evaluated. `x != 0 && 100 / x > 2`, `i < N && board[i] == 0`,
   and `ok && f()` behave as in TS (no division by zero, no out-of-range trap, no side effect of
   `f()`).
+- **The value of `&&` and `||` is that of TS too**: the value of the operand that decided. `a || b` is `a`
+  if `a` is not 0, and `b` if it is, so `limit || 10` gives a default. `a && b` is 0 if `a` is 0, and `b`
+  if it is not. The result is a `boolean` if both operands are, and a number if both are numbers. If only
+  one is a `boolean`, as in `a > b && n`, it is [a value that can be either](#booleans).
+  `a > b && n || 10` is always a number.
 - **Ternary `?:`**: `a > b ? a : b`. **Only the chosen branch is evaluated**, so a branch may
   contain a function call or a runtime-valued division (`x > 0 ? left() : right()`).
 - `&&` / `||` / `?:` desugar to branch-free integer ops when the skipped side is pure and cannot
@@ -593,13 +647,13 @@ To leave a trail or to keep something on screen, draw it again in every tick.
 
 ## Unsupported (= build error)
 
-The **core value** of this subset is "everything i32, a custom-bytecode VM, obfuscation
-resilience." The following are not left out because you *can't accidentally write them* but are
+The **core value** of this subset is "every value an i32 in the VM, a custom-bytecode VM,
+obfuscation resilience." The following are not left out because you *can't accidentally write them* but are
 **intentionally unsupported because they are incompatible with that core** (ts2vault is not a
 general-purpose TS→Wasm compiler).
 
-**Values / types (unsupportable at the core)**: `string` (except 1-char char literals), `boolean`,
-floats, `object`, variable-length arrays, object literals, **runtime** array literals (a `const`
+**Values / types (unsupportable at the core)**: `string` (except 1-char char literals), floats,
+`object`, variable-length arrays, object literals, **runtime** array literals (a `const`
 lookup table is fine — see "Const arrays" above), `null`/`undefined`, `any`/unions/
 `interface`/`type`/generics. Adding these would require a heap, type tags, and GC in the VM, and
 would put the protected constants into the wasm in plaintext, breaking obfuscation.
@@ -616,7 +670,7 @@ a value (`x = (a, b)`; it is allowed in statement position and in `for` init/upd
 fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
 re-declaration in the same block, an initializer on state (top-level `let`), a function other than
 `tick()` with the return type omitted, calling an undefined function, default/optional/variadic
-parameters, type assertions to anything but `i32`, member access (`a.b`) other than enum members, the
+parameters, type assertions to anything but `i32` and `boolean`, member access (`a.b`) other than enum members, the
 `.length` of an array and `Math.*`, labeling anything other than a loop.
 
 ## Error diagnostics

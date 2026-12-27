@@ -44,6 +44,7 @@ function composables() {
   const load: number = Math.max(stats.lastSteps, stats.peakSteps) / stats.stepLimit;
   const t: string = v.tick();
   v.set("guess", 7);
+  v.set("hard", true);
   const r: string = v.recover({ answer: 1 });
 
   const cv: UseVaultCanvasResult = useVaultCanvas(logic, {
@@ -74,6 +75,7 @@ function store() {
     console.log(view.ready, view.trap, view.state);
   });
   vault.set("guess", 7);
+  vault.set("hard", true);
   const t: string = vault.tick();
   const r: string = vault.recover();
   unsub();

@@ -100,6 +100,7 @@ runtime-only).
 | M82 | Automatic releases: once a new version is merged into main and CI has passed, CI creates the tag and the GitHub Release with the three tarballs and the changelog. `npm run release:prepare` prepares it ([releasing.en.md](releasing.en.md)) |
 | M83 | Presets for the strength of the protection, `profile` (`none`, `light`, `balanced`, `max`), and `overrides` to change it per file. A build that names none gets `balanced`, which is as strong as before |
 | M84 | More of TypeScript's own notation: [`Math.*`](language.en.md#math) such as `Math.max` and `Math.round(a * b / c)`, `x ** 2` for a runtime value, and the `.length` of an array. Rounding that would not give TypeScript's number is a build error that says what to write. A dedicated opcode, `MULDIV`, rounds the divisions. → bytecode **v10** |
+| M85 | [`boolean`](language.en.md#booleans) with `true` and `false`, for state, arrays, parameters, return values and the rest. Putting a number in one is a build error that says what to write. `&&` and `||` have TypeScript's value, that of the operand that decided, and `&&=` and `||=` are added. No new instruction: the bytecode stays at v10 |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 
