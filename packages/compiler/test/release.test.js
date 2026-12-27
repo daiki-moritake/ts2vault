@@ -113,12 +113,34 @@ const git = (cwd, ...args) =>
     encoding: "utf8",
   });
 
-/** A repository with what the release scripts read, committed. `files` replaces some of it. */
+/** Give the packages of the repository in `dir` the version 0.1.0, whatever they have here. */
+async function setVersion(dir) {
+  const { version } = JSON.parse(await readFile(join(dir, PACKAGES[0]), "utf8"));
+  const edit = async (path, change) => {
+    const json = JSON.parse(await readFile(join(dir, path), "utf8"));
+    change(json);
+    await writeFile(join(dir, path), `${JSON.stringify(json, null, 2)}\n`);
+  };
+  const set = (entry) => {
+    assert.equal(entry.version, version);
+    entry.version = "0.1.0";
+    const compiler = "@ts2vault/compiler";
+    if (entry.dependencies?.[compiler]) entry.dependencies[compiler] = "0.1.0";
+  };
+  for (const path of PACKAGES) await edit(path, set);
+  await edit("package-lock.json", ({ packages }) => {
+    for (const path of PACKAGES) set(packages[path.replace("/package.json", "")]);
+  });
+}
+
+/** A repository with what the release scripts read, at version 0.1.0 and
+ * committed. `files` replaces some of it. */
 async function project(t, files = {}) {
   const dir = await mkdtemp(join(tmpdir(), "ts2vault-release-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const f of ["scripts", "package.json", "package-lock.json", ...PACKAGES])
     await cp(join(ROOT, f), join(dir, f), { recursive: true });
+  await setVersion(dir);
   const changelog = (nothing, text) =>
     `# Log\n\n## [Unreleased]\n\n${text ?? nothing}\n\n## [0.1.0] - 2026-01-02\n\nFirst.\n\n` +
     "[Unreleased]: https://example.com/r/compare/v0.1.0...HEAD\n" +

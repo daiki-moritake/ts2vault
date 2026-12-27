@@ -112,5 +112,8 @@ export function resolveProfile(name, overrides = {}) {
   for (const dial of ["flatten", "weave", "weaveRate", "fuse", "fuseRate", "splitDepth"]) {
     if (overrides[dial] !== undefined) out[dial] = overrides[dial];
   }
+  // Only `false` turns it off, as for weave and fuse. A null or "" that got into a plain
+  // JavaScript config must not weaken the protection without a word.
+  out.flatten = out.flatten !== false;
   return out;
 }
