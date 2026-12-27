@@ -31,8 +31,10 @@ Every job runs on a **GitHub-hosted runner** (free for public repositories).
   or of its dependencies.
 - A new push to a PR cancels that PR's older run. Runs for pushes to main and
   develop are never cancelled, so every push there keeps its own result.
-- **GitHub does not currently enforce a green CI before merging** (main has no
-  branch protection). Check that all six jobs passed before you merge.
+- **main only changes through pull requests.** GitHub blocks the merge until all six jobs
+  have passed (Rulesets, in the settings of the repository). The required checks are
+  registered by job name. When you add or rename a job, change them too: with an old name
+  left there, no PR can be merged.
 - **The install job follows [quickstart.en.md](quickstart.en.md), [cli.en.md](cli.en.md) and
   their Japanese originals word for word.** It takes the commands and the code out of the
   pages, so to change the instructions you edit only the page. The apps are created with
@@ -193,8 +195,8 @@ run keeps its run number, so it covers the same seeds again.
 ## 6. Contributing from a fork
 
 - **All six `ci.yml` jobs run on a fork PR**, exactly as they do for a push.
-- On a first contribution, CI may not start until a maintainer approves the run (a
-  GitHub setting). A waiting run is not a failure.
+- CI on a fork PR starts once a maintainer has approved the run (a GitHub setting), also
+  after a new push. A waiting run is not a failure.
 - Running `npm test` and `npm run lint` locally first saves a round trip.
 
 ---

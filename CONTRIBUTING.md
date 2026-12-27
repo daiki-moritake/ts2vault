@@ -78,12 +78,11 @@ Rust is formatted with `cargo fmt` and must pass `clippy` with no warnings.
    ([docs/releasing.en.md](docs/releasing.en.md)).
 6. Run `npm test` and `npm run lint` locally until green.
 7. Open a PR against `main`. CI (`ci.yml`) runs the lint / test / fuzz / browser /
-   install / package jobs on GitHub-hosted runners. All six should pass before the PR is merged.
-   GitHub does not enforce this yet, so whoever merges has to check.
+   install / package jobs on GitHub-hosted runners. All six should pass;
+   GitHub blocks the merge until they have.
 
-> **CI on fork PRs:** a PR from a fork gets the same six jobs as any other. On a
-> first contribution, GitHub may hold the run until a maintainer approves it; a
-> waiting run is not a failure.
+> **CI on fork PRs:** a PR from a fork gets the same six jobs as any other. They start
+> once a maintainer has approved the run; a waiting run is not a failure.
 >
 > Running the suite in CI / headless / a container: see [docs/ci.md](docs/ci.md).
 
