@@ -59,9 +59,22 @@ fn trap_code(t: &Trap) -> i32 {
     }
 }
 
-/// `c(len)` — reserve `len` bytes of input scratch, return a pointer into it.
+/// Upper bound on a module's byte length. A real module is far smaller: the
+/// assembler caps code at 0xFFFF bytes (u16 jump targets) and the constant pool
+/// at 0xFFFF entries (u16 count) × 4 bytes, so ~320 KB is the ceiling for a
+/// well-formed module. The cap is generous above that, and only there to turn an
+/// absurd `len` into a classifiable rejection instead of an allocation that, on
+/// `panic = "abort"`, would abort the whole wasm instance.
+const MAX_MODULE: usize = 16 * 1024 * 1024;
+
+/// `c(len)` — reserve `len` bytes of input scratch, return a pointer into it, or
+/// a null pointer if `len` is absurd (over `MAX_MODULE`) so the host does not
+/// drive an allocation that would abort the instance.
 #[no_mangle]
 pub extern "C" fn c(len: usize) -> *mut u8 {
+    if len > MAX_MODULE {
+        return core::ptr::null_mut();
+    }
     unsafe {
         let buf = &mut *core::ptr::addr_of_mut!(INBUF);
         buf.clear();
@@ -101,7 +114,9 @@ const KEY_B: u32 = {
 #[no_mangle]
 pub extern "C" fn d(ptr: *const u8, len: usize, seed: u32, nonce: u32) -> *mut i32 {
     unsafe {
-        let parsed = if ptr.is_null() || len == 0 {
+        let parsed = if ptr.is_null() || len == 0 || len > MAX_MODULE {
+            // Over-length is refused like a truncated/empty input: a classifiable
+            // load error (see `l()`), not an allocation that could abort.
             Err(Trap::Truncated)
         } else {
             let mut bytes = core::slice::from_raw_parts(ptr, len).to_vec();
@@ -220,8 +235,11 @@ pub extern "C" fn i() -> usize {
 /// (the diagnostic pc for `f()`'s last non-zero return), or -1 if no module is
 /// loaded or no trap has occurred. The host maps this pc to a `.ts2` source
 /// position via a build-time pc→source table (M36). Diagnostic only; reading it
-/// does not change VM state. The offset fits in i32 because the assembler caps
-/// code at 0xFFFF bytes (u16 jump targets).
+/// does not change VM state. The pc is a diagnostic offset; it is saturated to
+/// `i32::MAX` so a crafted module whose code somehow exceeds `i32::MAX` bytes
+/// cannot wrap it negative and collide with the `-1` "no trap" sentinel. (A
+/// well-formed module is far smaller — the assembler caps code at 0xFFFF bytes —
+/// but parse() does not enforce that against hostile bytes, so do not rely on it.)
 #[no_mangle]
 pub extern "C" fn j() -> i32 {
     unsafe {
@@ -231,7 +249,7 @@ pub extern "C" fn j() -> i32 {
                 if pc == usize::MAX {
                     -1
                 } else {
-                    pc as i32
+                    pc.min(i32::MAX as usize) as i32
                 }
             }
             None => -1,
