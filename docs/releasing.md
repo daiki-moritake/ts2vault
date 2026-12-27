@@ -5,128 +5,121 @@ ts2vault の 3 パッケージ（`@ts2vault/compiler` / `@ts2vault/runtime` / `@
 
 English: **[releasing.en.md](releasing.en.md)**
 
-> **これはオーナー専用の操作です。** 今のところ、パッケージは npm に公開しません
+> **`main` にマージできる人だけが行えます。** 今のところ、パッケージは npm に公開しません
 > （`private: true`）。リリースとは、`main` のコミットに**タグ**を付け、CI が作った 3 つの
-> tarball を **GitHub Release に添付する**ことです。npm への公開は、そう決めたときに行う
+> tarball を添付した **GitHub Release** を作ることです。npm への公開は、そう決めたときに行う
 > 追加の手順です（[5](#5-npm-に公開する場合)）。
 
-流れは次のとおりです。**タグは必ず、リリースの変更を `main` にマージした後に付けます。**
-順番を逆にすると、タグが指すコミットに、そのリリースの変更が入りません。
+タグと Release は、CI が作ります。**新しいバージョンを `main` にマージすることが、公開の操作です。**
 
 ```text
-リリース PR をマージ → main のそのコミットにタグ → CI が tarball を作る → GitHub Release に添付
+npm run release:prepare 0.2.0 → リリース PR → マージ → main の CI が成功 → タグと Release ができる
 ```
 
-例ではバージョンを `0.2.0` としています。初回は `0.1.0` で、パッケージはすでに `0.1.0` なので、
-手順 1 のバージョン変更は不要です。
+CI は、`main` に push があるたびに、パッケージのバージョンのタグ（`v0.2.0` など）があるかを
+調べます。なければ、そのバージョンを公開します。あれば何もしません。
 
 ---
 
-## 1. リリース PR を作ってマージする
+## 1. リリース PR を作る
 
-[セマンティックバージョニング](https://semver.org/lang/ja/)に従ってバージョンを決め、
-ブランチで 3 パッケージだけを更新します。
+[セマンティックバージョニング](https://semver.org/lang/ja/)に従ってバージョンを決め、次を
+実行します。
 
 ```bash
 git switch main && git pull
-git switch -c release/v0.2.0
-
-npm version 0.2.0 --no-git-tag-version --no-workspaces-update \
-  -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
-npm pkg set "dependencies[@ts2vault/compiler]=0.2.0" -w @ts2vault/vite
-npm install --package-lock-only
-
-node scripts/check-release.mjs    # 3 つのバージョンと、vite の依存が揃っているか
+npm run release:prepare 0.2.0
 ```
 
-- `@ts2vault/vite` は、`@ts2vault/compiler` の**同じバージョンだけ**に依存します。`^` は付けません。
+次の変更をまとめて行います。コミットはしません。
+
+- 3 パッケージのバージョンと lockfile を更新します。
+- `@ts2vault/vite` が依存する `@ts2vault/compiler` を、**同じバージョンだけ**にします（`^` なし）。
   プラグインに同梱した VM と、その VM 向けに暗号化するコンパイラは、同じリリースのものでなければ
-  ならないからです。`^` があると、npm が新しいコンパイラと組み合わせることがあり、モジュールの
-  形式が変わっていれば開けません。`check-release.mjs` が確かめます。
-- `--workspaces` は使いません。デモのバージョンまで変わるうえ、まだ公開していない
-  `@ts2vault/compiler` を npm に探しに行って失敗します。
-- `CHANGELOG.md` と `CHANGELOG.en.md` の `[Unreleased]` を、新しいバージョンの節にします。
-- npm に公開するリリースなら、ここで 3 パッケージの `private` も外します
-  （[5](#5-npm-に公開する場合)）。
+  ならないからです。
+- `CHANGELOG.md` と `CHANGELOG.en.md` の `[Unreleased]` を、新しいバージョンの節にします。空なら、
+  何も変更せずに止まります。
 
-手元で確認します。`TS2VAULT_KEY_B` は設定しないでください。配布する VM は公開の既定鍵で
-ビルドします。
+CHANGELOG を読み直して、必要なら直します。**この節が、そのまま Release の本文になります**
+（日本語、英語の順）。別の文章にしたいときは、`docs/releases/v0.2.0.md` に書いておくと、そちらが
+使われます。できあがりは `node scripts/release-notes.mjs` で確認できます。
 
-```bash
-npm ci
-npm test                  # VM のビルド、Rust と JS のテスト
-npm run lint
-npm run test:install      # クイックスタートどおりに導入し、ブラウザで動くか
-```
+npm に公開するリリースなら、ここで 3 パッケージの `private` も外します
+（[5](#5-npm-に公開する場合)）。
 
-変更をコミットして PR にし、CI が通ったらマージします。
+最後に、PR を作ります。
 
 ```bash
-git add package-lock.json packages/*/package.json CHANGELOG.md CHANGELOG.en.md
-git commit -m "chore(release): v0.2.0"
+git switch -c release/v0.2.0
+git add docs/releases      # 自分で書いた本文があれば、ここで入る
+git commit -am "chore(release): v0.2.0"
+git push -u origin release/v0.2.0
+gh pr create --fill
 ```
 
 ---
 
-## 2. マージされたコミットにタグを付ける
+## 2. 予行を確かめて、マージする
+
+PR の CI では、`package` ジョブが公開の予行をします。本番と同じ手順で tarball と本文を作り、中身を
+調べて、`ts2vault-release` という成果物にします。本文は、実行結果のページにも出ます。PR の段階では
+何も公開しません。
+
+問題がなければマージします。`main` の CI がすべて成功すると（15 分ほど）、`release` ジョブがタグと
+Release を作ります。
+
+> **Release ができるまで、次の PR はマージしないでください。** 公開するのは、`main` の最新の
+> コミットだけです。先に次の PR をマージすると、その変更も入った状態で公開されます。
+
+---
+
+## 3. できた Release を確かめる
 
 ```bash
+gh release view v0.2.0
+gh release download v0.2.0 -D ../ts2vault-v0.2.0
 git switch main && git pull
-node scripts/check-release.mjs --tag v0.2.0    # このコミットに v0.2.0 を付けてよいか
-git tag -a v0.2.0 -m "ts2vault v0.2.0"
-git push origin v0.2.0
-```
-
-`v*` タグの push で
-[`release-artifacts.yml`](../.github/workflows/release-artifacts.yml) が動きます。タグと
-パッケージのバージョンが違えば失敗します。合っていれば、テストを通し、tarball を作り、中身
-（ライセンス・README・プラグインの VM wasm）を確認して、ワークフローの成果物としてアップロード
-します。**npm への公開も、Release の作成もしません。**
-
----
-
-## 3. tarball をダウンロードして試す
-
-```bash
-gh run list --workflow release-artifacts.yml --limit 3     # 実行の番号を調べる
-gh run download <run-id> -n ts2vault-tarballs -D ../ts2vault-v0.2.0
 node scripts/check-release.mjs --tag v0.2.0 --tarballs ../ts2vault-v0.2.0
 ```
 
-ワークフローの成果物は 30 日で消え、ダウンロードには GitHub へのログインが必要です。
-利用者に渡すのは、次の Release に添付したほうです。
+Rust のない人は、この Release の「Assets」から導入します
+（[quickstart.md](quickstart.md#rust-なしで試す)）。
 
-tarball は手元でも作れます。npm は出力先のフォルダを作らないので、先に作ります。
+---
+
+## 4. うまくいかなかったとき
+
+| 起きたこと | すること |
+| --- | --- |
+| `main` の CI が失敗した | 何も公開されていません。ダウンロードの失敗など、コードと関係のない原因なら、実行のページで **Re-run failed jobs** を選びます。コードが原因なら、直す PR をマージすると、その CI が公開します |
+| `release` ジョブだけが失敗した | ふつうは、タグも Release も残りません。実行のページで **Re-run failed jobs** を選びます |
+| タグはあるのに、Release がない | 公開の途中で GitHub 側のエラーが起きると、こうなることがあります。まず上の行のとおりに再実行します。`main` が先に進んでいて公開されないときは、`git push origin :refs/tags/v0.2.0` でタグを消し、`main` の最新の CI で **Re-run all jobs** を選びます |
+| `release` ジョブが「main has moved on」と表示して終わった | 次のコミットの CI が公開します |
+| 公開した中身に間違いがあった | 直して、**次のバージョン**を出します |
+| 本文だけを直したい | GitHub の Release のページで編集します |
+
+- **Release のあるタグを消したり、付け替えたりしないでください。** 消すと「まだ公開していない
+  バージョン」に戻るので、次に `main` の CI が成功したときに、同じ番号で別の中身が公開されます。
+- 手でタグを付けないでください。CI はそのバージョンを公開済みとみなし、Release を作りません。
+
+tarball だけを試したいときは、次のどちらかを使います。どちらも、何も公開しません。
 
 ```bash
-npm run build:vm
+gh workflow run release-artifacts.yml     # GitHub で作る。成果物は 30 日で消える
+```
+
+```bash
+npm ci                                    # 手元で作る
+npm run build:vm                          # Rust が必要
 mkdir -p ../ts2vault-pkgs
 npm pack -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite \
   --pack-destination ../ts2vault-pkgs
 ```
 
-次のどれかに当てはまると、`@ts2vault/vite` の pack は失敗します。VM wasm がない、独自の
-`TS2VAULT_KEY_B` でビルドされていて既定鍵のモジュールを開けない、手元の Rust のソースから
-できるものと一致しない（古い）。最後の確認のために、`npm pack` は一時フォルダで VM をもう一度
-ビルドします。そのため、pack にも Rust が必要です。
-
----
-
-## 4. GitHub Release を作り、tarball を添付する
-
-自動化していません。3 つの tarball を**手で添付**します。`notes.md` には
-[CHANGELOG.md](../CHANGELOG.md) の該当する節を貼り付けておきます。
-
-```bash
-gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
-  --notes-file notes.md ../ts2vault-v0.2.0/*.tgz
-```
-
-ブラウザなら、Releases → Draft a new release でタグを選び、3 つの `.tgz` を添付欄に
-ドロップします。
-
-最後に、Release のページの「Assets」に 3 つとも並んでいることを確認します。Rust のない人は、
-ここから導入します（[quickstart.md](quickstart.md#rust-なしで試す)）。
+`TS2VAULT_KEY_B` は設定しないでください。配布する VM は、公開の既定鍵でビルドします。次のどれかに
+当てはまると、`@ts2vault/vite` の pack は失敗します。VM wasm がない、独自の `TS2VAULT_KEY_B` で
+ビルドされていて既定鍵のモジュールを開けない、手元の Rust のソースからできるものと一致しない（古い）。
+最後の確認のために、`npm pack` は一時フォルダで VM をもう一度ビルドします。
 
 ---
 
@@ -141,7 +134,8 @@ gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
    npm pkg delete private -w @ts2vault/compiler -w @ts2vault/runtime -w @ts2vault/vite
    ```
 
-2. 手順 2〜4 のとおりにタグを付け、Release を作ります。
+2. マージして、Release ができるのを待ちます（手順 2）。できたら、tarball を手順 3 のとおりに
+   ダウンロードします。
 3. **Release に添付したものと同じファイル**を公開します。順番は compiler → runtime → vite です
    （vite が compiler に依存するため）。
 
@@ -155,7 +149,7 @@ gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
    先に `--dry-run` を付けて実行すると、公開される内容だけを確認できます。ただし、npm が
    受け付けるかどうかまでは分かりません。たとえば `private: true` が残っていても、`--dry-run`
    では何も言われず、本番の `npm publish` が `EPRIVATE` で止まります（tarball を指定した場合も
-   同じです）。止まったときは、タグを付ける前に `private` を外し忘れています。tarball を直接
+   同じです）。止まったときは、リリース PR で `private` を外し忘れています。tarball を直接
    書き換えず、`private` を外して新しいリリースを作ってください。
 
 4. 空のフォルダで `npm i -D @ts2vault/vite && npm i @ts2vault/runtime` を実行し、
@@ -175,10 +169,8 @@ gh release create v0.2.0 --verify-tag --title "ts2vault v0.2.0" \
 
 ## チェックリスト
 
-- [ ] リリース PR：3 パッケージのバージョン、vite の依存（同じバージョン、`^` なし）、lockfile、CHANGELOG（日英）
-- [ ] `npm test`・`npm run lint`・`npm run test:install` が成功
-- [ ] PR をマージし、**マージ後の `main`** で `check-release.mjs --tag` が OK
-- [ ] タグを push し、`release-artifacts.yml` が成功
-- [ ] tarball をダウンロードし、`check-release.mjs --tag --tarballs` が OK
-- [ ] GitHub Release を作成し、3 つの `.tgz` を添付
+- [ ] `npm run release:prepare` を実行し、CHANGELOG（日英）を読み直した
+- [ ] リリース PR の CI が成功し、`package` ジョブの本文と tarball を確かめた
+- [ ] マージし、Release ができるまで次の PR をマージしなかった
+- [ ] Release に 3 つの `.tgz` があり、`check-release.mjs --tag --tarballs` が OK
 - [ ] （npm に公開する場合）同じ tarball を compiler → runtime → vite の順に公開し、文書を更新

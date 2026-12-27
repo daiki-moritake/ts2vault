@@ -117,7 +117,8 @@ The more obfuscation layers are stacked, the more the practical quality hinges o
 continuously verifying the invariant "preserve the meaning, change only the shape."
 
 For every push to main or develop and every pull request, forks included, GitHub-hosted runners run
-these five jobs in parallel. A separate workflow checks the obfuscated VM once a week. Details are in
+these six jobs in parallel. On main, once all have passed, the `release` job creates the tag and the
+GitHub Release of a version that has no tag yet ([releasing.en.md](releasing.en.md)). A separate workflow checks the obfuscated VM once a week. Details are in
 [ci.en.md](ci.en.md).
 
 | Job | What it runs |
@@ -127,6 +128,7 @@ these five jobs in parallel. A separate workflow checks the obfuscated VM once a
 | `fuzz` | differential fuzzing of the reference interpreter against the real VM (2,000 seeds) |
 | `browser` | the three demos and the playground, driven in headless Chromium; loading, workers, CSP and drawing of the packages, in Chromium, Firefox and WebKit |
 | `install` | the commands and the code of [quickstart.en.md](quickstart.en.md) and [cli.en.md](cli.en.md), run as written |
+| `package` | for a version that has no tag yet: packs the three tarballs, writes the text of the Release, and checks them |
 
 - **Differential fuzzing as a permanent CI job.** It generates random in-subset programs and, per
   tick, compares a reference interpreter (`fuzz/reference.js`, which shares no code with the compiler)
@@ -246,7 +248,7 @@ packages/compiler/      TS subset → custom bytecode compiler
 packages/runtime/       JS runtime (wasm load, linear-memory boundary, React hooks, drawing backends)
 packages/vite-plugin/   @ts2vault/vite (.ts2 → encrypted bytecode, also serves the VM wasm)
 examples/               demos (React / Vue / Svelte), the playground, and non-game recipes
-scripts/                running the quickstart and the CLI page (test:install), and the release check
+scripts/                running the quickstart and the CLI page (test:install), preparing and checking a release
 tools/                  in-house LLVM pass plugin + Docker (opt-in obfuscation of the VM itself)
 docs/                   documentation
 ```

@@ -108,8 +108,9 @@ GPU ドライバーのクラッシュなどで、ブラウザが描画コンテ�
 難読化を層ごとに積み上げるほど、「意味は保ったまま形だけ変える」不変条件を機械的に検証し続ける
 ことが実用品質の肝になる。
 
-main / develop への push と、fork を含むすべての PR で、GitHub ホストの runner が次の 5 ジョブを並列に
-回す。難読化した VM は、週 1 回の別のワークフローで検査する。詳細は [ci.md](ci.md)。
+main / develop への push と、fork を含むすべての PR で、GitHub ホストの runner が次の 6 ジョブを並列に
+回す。main では、すべて成功したあとに `release` ジョブが、まだタグのないバージョンのタグと GitHub Release を
+作る（[releasing.md](releasing.md)）。難読化した VM は、週 1 回の別のワークフローで検査する。詳細は [ci.md](ci.md)。
 
 | ジョブ | 内容 |
 | --- | --- |
@@ -118,6 +119,7 @@ main / develop への push と、fork を含むすべての PR で、GitHub ホ�
 | `fuzz` | 参照解釈器と実 VM の差分ファジング（2,000 シード） |
 | `browser` | 3 つのデモとプレイグラウンドを、ヘッドレスの Chromium で操作。パッケージの読み込み・Worker・CSP・描画は、Chromium・Firefox・WebKit で検査 |
 | `install` | [quickstart.md](quickstart.md) と [cli.md](cli.md) のコマンドとコードを、書いてあるとおりに実行 |
+| `package` | まだタグのないバージョンがあれば、3 つの tarball と Release の本文を作って検査 |
 
 - **差分ファジングの CI 常設化。** ランダムな in-subset プログラムを生成し、コンパイラと一切コード
   を共有しない参照解釈器（`fuzz/reference.js`）と実 wasm VM を tick ごとに state/trap/draw で照合
@@ -231,7 +233,7 @@ packages/compiler/      TS サブセット → 独自バイトコード コン�
 packages/runtime/       JS ランタイム（wasm ロード・線形メモリ境界・React フック・描画バックエンド）
 packages/vite-plugin/   @ts2vault/vite（.ts2 を暗号化バイトコードへ、VM wasm 配信も自動）
 examples/               動作デモ（React / Vue / Svelte）・プレイグラウンド・非ゲームのレシピ
-scripts/                クイックスタートと CLI の手順の実行（test:install）・リリースの検査
+scripts/                クイックスタートと CLI の手順の実行（test:install）・リリースの準備と検査
 tools/                  自前 LLVM パスプラグイン + Docker（VM 自体の難読化。任意）
 docs/                   ドキュメント
 ```

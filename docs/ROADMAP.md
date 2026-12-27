@@ -96,6 +96,7 @@ ts2vault の実装マイルストーン一覧。すべて実装済みです。�
 | M79 | CI が変更と無関係に失敗する原因を除去: TypeScript 自体が読み違える位置にファザーが断片を入れないようにし、`memory.test.js` の判定を修正 |
 | M80 | 難読化した VM の週次検証に、復号済みコードがメモリに残らないかのテストを追加 |
 | M81 | パッケージのブラウザテスト（読み込み・Worker・CSP・描画）を、Chromium に加えて Firefox と WebKit でも実行 |
+| M82 | リリースの自動化: 新しいバージョンを main にマージすると、CI の成功後にタグと GitHub Release（tarball 3 つと変更履歴）を作る。準備は `npm run release:prepare`（[releasing.md](releasing.md)） |
 
 ## 公開準備・エコシステム（M40 以降と並行）
 

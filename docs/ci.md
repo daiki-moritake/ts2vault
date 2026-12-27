@@ -13,18 +13,25 @@ English: **[ci.en.md](ci.en.md)** ／ 開発フローの入口は [../CONTRIBUTI
 
 | ワークフロー | ランナー | トリガ | 回すもの |
 | --- | --- | --- | --- |
-| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e（パッケージは Chromium・Firefox・WebKit）/ install（クイックスタートと CLI の手順の実行） |
+| **`ci.yml`** | ubuntu | main / develop への push、**全 PR（fork 含む）** | lint / test / fuzz（2000 シード）/ browser e2e（パッケージは Chromium・Firefox・WebKit）/ install（クイックスタートと CLI の手順の実行）/ package（下の `release-artifacts.yml`）。main では、すべて成功したあとに release（新しいバージョンのタグと GitHub Release の作成） |
 | **`obfuscated.yml`** | ubuntu **arm64** + Docker | **週次 + 手動のみ** | LLVM パスで難読化した VM のビルド、ランタイムスイート、復号済みコードがメモリに残らないかのテスト |
 | **`pages.yml`** | ubuntu | main への push、手動 | プレイグラウンドの公開 |
-| **`release-artifacts.yml`** | ubuntu | `v*` タグ、手動 | npm パッケージ（tarball）の作成。publish はしない |
+| **`release-artifacts.yml`** | ubuntu | `ci.yml` から毎回、手動 | 公開の準備: まだタグのないバージョンの tarball と Release の本文を作る。タグがあれば数秒で終わる。公開はしない |
 
-- **`ci.yml` は push でも fork の PR でも同じ 5 ジョブを回します。** fork 用の縮小版はありません。
-- `ci.yml` は**シークレットを読みません**。権限は `contents: read` のみ、トリガは
-  `pull_request` です（ベース側の権限で動く `pull_request_target` は使いません）。
+- **`ci.yml` は push でも fork の PR でも同じ 6 ジョブを回します。** fork 用の縮小版はありません。
+  `release` だけは main への push 専用で、PR では skipped と表示されます。
+- **新しいバージョンを main にマージすると、CI の成功後に公開されます。** 手順は
+  [releasing.md](releasing.md) を参照してください。
+- `ci.yml` は**シークレットを読みません**。トリガは `pull_request` です（ベース側の権限で動く
+  `pull_request_target` は使いません）。権限は `contents: read` だけです。例外は、タグと Release を
+  作る `release` ジョブの `contents: write` で、このジョブではリポジトリのコードも依存パッケージも
+  実行しません。
 - PR に新しい push をすると、その PR の古い実行は中断されます。main / develop への push の
   実行は中断されないので、どの push にも結果が残ります。
-- **マージ前の CI 成功は、今のところ GitHub 側では強制されていません**（main にブランチ保護が
-  ない）。5 ジョブの成功を確認してからマージしてください。
+- **main には、PR からしか変更を入れられません。** 6 ジョブがすべて成功するまで、GitHub がマージを
+  止めます（リポジトリの設定の Rulesets）。必須のチェックはジョブの名前で登録してあります。ジョブを
+  増やしたり名前を変えたりするときは、登録も直してください。古い名前が残ると、どの PR もマージ
+  できなくなります。
 - **install ジョブは、[quickstart.md](quickstart.md) と [cli.md](cli.md)、その英語版の手順を
   そのまま実行します。** コマンドとコードはページから取り出すので、手順を変えるときは
   ページだけを直せば済みます。アプリは npm にある最新の `create-vite` 9 系で作るため、上流の
@@ -175,9 +182,9 @@ re-run した場合も run 番号は変わらないので、同じシードが�
 
 ## 6. fork からの貢献
 
-- fork の PR でも `ci.yml` の **5 ジョブがすべて走ります**。中身は push のときと同じです。
-- 初めての投稿では、メンテナが実行を承認するまで CI が始まらないことがあります
-  （GitHub の設定）。待っている間は失敗ではありません。
+- fork の PR でも `ci.yml` の **6 ジョブがすべて走ります**。中身は push のときと同じです。
+- fork の PR の CI は、メンテナが実行を承認してから始まります（GitHub の設定）。新しい push の
+  あとも同じです。待っている間は失敗ではありません。
 - 手元で `npm test` と `npm run lint` を回しておくと、往復が減ります。
 
 ---

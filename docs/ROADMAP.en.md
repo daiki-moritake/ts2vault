@@ -97,6 +97,7 @@ runtime-only).
 | M79 | Causes of CI failures unrelated to the change removed: the fuzzer no longer puts a fragment where TypeScript itself misreads it, and the check in `memory.test.js` is corrected |
 | M80 | The weekly check of the obfuscated VM also searches its memory for decrypted code |
 | M81 | The browser tests of the packages (loading, workers, CSP, drawing) also run in Firefox and WebKit |
+| M82 | Automatic releases: once a new version is merged into main and CI has passed, CI creates the tag and the GitHub Release with the three tarballs and the changelog. `npm run release:prepare` prepares it ([releasing.en.md](releasing.en.md)) |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 

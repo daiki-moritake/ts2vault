@@ -43,7 +43,10 @@ function jobProblems(text) {
     else if (/^ {4}\S/.test(line)) jobs.at(-1)?.keys.push(line.trim());
   }
   if (jobs.length === 0) return ["no job found"];
-  return jobs.flatMap(({ name, keys }) => [
+  // A job that is another workflow of this repository: that file is checked by itself.
+  const calls = workflows.map((w) => `uses: ./.github/${w.path}`);
+  const own = jobs.filter(({ keys }) => !keys.some((k) => calls.includes(k)));
+  return own.flatMap(({ name, keys }) => [
     ...(keys.some((k) => /^runs-on: ubuntu-(latest|\d\d\.\d\d)(-arm)?$/.test(k))
       ? []
       : [`job ${name}: not on a GitHub-hosted runner`]),
@@ -53,18 +56,35 @@ function jobProblems(text) {
   ]);
 }
 
+// The one job that may write to the repository: `release` in ci.yml creates the tag and the
+// GitHub Release. This returns the text without that job, or with it if the job could run
+// for a pull request, may write anything else, or runs code of the repository or of its
+// dependencies.
+function withoutReleaseJob(text) {
+  const job = text.match(/^ {2}release:\n(?: {4}.*\n|\n)+/m)?.[0] ?? "";
+  const lines = code(job).map(([, line]) => line);
+  const has = (pattern) => lines.some((line) => pattern.test(line));
+  const guarded =
+    has(/^ {6}github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' &&$/) &&
+    !has(/\|\|/) &&
+    /^ {4}permissions:\n {6}contents: write\n {4}\S/m.test(lines.join("\n")) &&
+    !has(/checkout|uses: \.\/|\b(npm|npx|node)\b/);
+  return guarded ? text.replace(job, "") : text;
+}
+
 // What a workflow gives away to pull requests. pull_request_target and workflow_run are
 // refused everywhere, because both can hand a fork's code the base repository's token.
-// Any other workflow that names pull_request gets a read-only token and no secret.
+// Any other workflow that names pull_request, or that another workflow can call, gets a
+// read-only token and no secret.
 function trustProblems(text) {
   const lines = code(text).map(([, line]) => line);
   const problems = lines
     .filter((line) => /\b(pull_request_target|workflow_run)\b/.test(line))
     .map((line) => `elevated trigger: ${line.trim()}`);
-  if (!lines.some((line) => /\bpull_request/.test(line))) return problems;
+  if (!lines.some((line) => /\b(pull_request|workflow_call)/.test(line))) return problems;
 
   // One permissions key in the whole file: a second one would be a job widening its token.
-  const keys = lines.filter((line) => /\bpermissions\b/.test(line));
+  const keys = code(withoutReleaseJob(text)).filter(([, line]) => /\bpermissions\b/.test(line));
   if (keys.length !== 1 || section(text, "permissions").join() !== "  contents: read")
     problems.push("the token must be limited to contents: read, once, for the whole workflow");
 
@@ -127,7 +147,25 @@ test("the runner, timeout, token and secret checks catch a planted violation", (
   ])
     assert.match(jobProblems(text).join("\n"), expected);
 
+  const called = "    uses: ./.github/workflows/release-artifacts.yml\n";
+  assert.match(
+    jobProblems(plant(called, "    uses: somebody/else/.github/workflows/x.yml@main\n")).join("\n"),
+    /job package: not on a GitHub-hosted runner/,
+  );
+
+  const WRITE = "      contents: write\n";
+  const DOWNLOAD = "      - name: Download the tarballs and the notes\n";
   for (const [text, expected] of [
+    // The release job loses its exception as soon as it is not what it was.
+    [plant("github.event_name == 'push' && github.ref", "github.ref"), /contents: read/],
+    [plant("needs.package.outputs.release == 'true'\n", "true || true\n"), /contents: read/],
+    [plant(WRITE, `${WRITE}      packages: write\n`), /contents: read/],
+    [plant(DOWNLOAD, `      - uses: ./.github/actions/setup\n${DOWNLOAD}`), /contents: read/],
+    [plant(DOWNLOAD, `      - run: npm ci\n${DOWNLOAD}`), /contents: read/],
+    [plant("  release:\n", "  publish:\n"), /contents: read/],
+    [plant("GH_TOKEN: ${{ github.token }}", "GH_TOKEN: ${{ secrets.PAT }}"), /reads a secret/],
+    ["on:\n  workflow_call:\npermissions: write-all\njobs:\n", /contents: read/],
+
     [plant("  pull_request:\n", "  pull_request_target:\n"), /elevated trigger/],
     [plant("  pull_request:\n", "  pull_request:\n  workflow_run:\n"), /elevated trigger/],
     [plant(LINT, `${LINT}    permissions:\n      contents: write\n`), /contents: read/],
@@ -143,19 +181,20 @@ test("the runner, timeout, token and secret checks catch a planted violation", (
     assert.match(trustProblems(text).join("\n"), expected);
 });
 
-// "All five jobs should pass" is an instruction to whoever merges, so a job that the docs
-// do not count is a job nobody waits for.
+// "All six should pass" is an instruction to whoever merges, so a job that the docs do not
+// count is a job nobody waits for. `release` is not counted: it does not run before a merge.
 test("the docs name every job of ci.yml and give the right number", () => {
   const jobs = section(ciYml, "jobs")
     .filter((line) => /^ {2}\S/.test(line))
     .map((line) => line.trim().replace(/:$/, ""));
-  const word = ["zero", "one", "two", "three", "four", "five", "six", "seven"][jobs.length];
+  const before = jobs.filter((job) => job !== "release").length;
+  const word = ["zero", "one", "two", "three", "four", "five", "six", "seven"][before];
   const doc = (path) => readFileSync(join(GITHUB, "..", path), "utf8");
   const counts = (path, pattern) => [...doc(path).matchAll(pattern)].map((m) => m[1]);
   const inWords = /\b(one|two|three|four|five|six|seven)(?: `ci\.yml`)? (?:jobs|should pass)\b/g;
 
   for (const [path, found, expected] of [
-    ["docs/ci.md", counts("docs/ci.md", /(\d+) ジョブ/g), String(jobs.length)],
+    ["docs/ci.md", counts("docs/ci.md", /(\d+) ジョブ/g), String(before)],
     ["docs/ci.en.md", counts("docs/ci.en.md", inWords), word],
     ["CONTRIBUTING.md", counts("CONTRIBUTING.md", inWords), word],
   ]) {

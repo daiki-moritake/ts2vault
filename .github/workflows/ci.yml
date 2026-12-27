@@ -10,6 +10,11 @@ name: CI
 #            the packages' own browser tests, in Chromium, Firefox and WebKit
 #   install  docs/quickstart and docs/cli, both languages, followed word for word in an
 #            empty folder
+#   package  while the version of the packages has no tag yet: the tarballs and the text of
+#            its GitHub Release (release-artifacts.yml)
+#   release  only on main, once all of the above have passed: publishes that version, by
+#            creating the tag and the GitHub Release. So merging a new version is what
+#            releases it (docs/releasing.md)
 #
 # SECURITY: a pull request can change this file, so nothing written here can keep a fork
 # from running its own code. What limits the damage is where that code runs: a throwaway
@@ -19,7 +24,9 @@ name: CI
 #   - never switch the trigger to pull_request_target, which runs with the base
 #     repository's token and secrets;
 #   - never read a secret here. TS2VAULT_KEY_B stays unset on purpose: the tests expect
-#     the default key, and only a production build refuses it (M39).
+#     the default key, and only a production build refuses it (M39);
+#   - `release` is the one job that may write to the repository. It runs on main only, and
+#     no code of the repository or its dependencies runs in it: no checkout, no npm.
 # See docs/ci.md for the maintainer's part of this.
 
 on:
@@ -166,3 +173,46 @@ jobs:
 
       - name: Follow the quickstart and the CLI page (Japanese and English)
         run: npm run test:install
+
+  package:
+    uses: ./.github/workflows/release-artifacts.yml
+
+  release:
+    needs: [lint, test, fuzz, browser, install, package]
+    if: >-
+      github.repository == 'daiki-moritake/ts2vault' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.package.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # By id: `pack` made and checked these files. An artifact that another job uploads
+      # under the same name has another id, and then this step fails.
+      - name: Download the tarballs and the notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: dist-release
+          merge-multiple: true # without it, an artifact given by id gets a folder of its own
+
+      # Only the newest commit of main is released. GitHub does not let this token tag an
+      # older one if a workflow file has changed since, and the run of the newer commit has
+      # the same version to release anyway.
+      # gh uploads the files to a draft and publishes it last, which also creates the tag.
+      # If something fails before that, it deletes the draft, and the job can be run again.
+      - name: Create the tag and the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          newest=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [ "$newest" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on to $newest. Its own CI run releases v$VERSION."
+            exit 0
+          fi
+          gh release create "v$VERSION" dist-release/*.tgz \
+            --target "$GITHUB_SHA" --title "ts2vault v$VERSION" --notes-file dist-release/notes.md
+          echo "Released: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"
