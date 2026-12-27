@@ -1,8 +1,8 @@
 # @ts2vault/compiler
 
 The compiler of [ts2vault](https://github.com/daiki-moritake/ts2vault). It turns a `.ts2` module
-(a strict, integer-only subset of TypeScript) into encrypted, obfuscated bytecode for a
-WebAssembly VM, so that the logic does not ship as readable JavaScript.
+(a strict subset of TypeScript, with 32-bit integers and booleans) into encrypted, obfuscated
+bytecode for a WebAssembly VM, so that the logic does not ship as readable JavaScript.
 
 With Vite, use
 [`@ts2vault/vite`](https://github.com/daiki-moritake/ts2vault/tree/main/packages/vite-plugin),

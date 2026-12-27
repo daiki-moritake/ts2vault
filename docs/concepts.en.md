@@ -60,7 +60,7 @@ adopt and fits "obfuscate my JS as-is."
 **The axis only ts2vault has** is virtualizing the logic into **custom-VM data**
 rather than leaving it as JS (a known stall point for LLM-driven reversing) *and*
 **measuring, proving and CI-regressing its own obfuscation** (security.en.md §8/§9).
-The trade-off is real: **i32-only** and browser-client-only (see below), so for
+The trade-off is real: **integers and booleans only**, in the browser client only (see below), so for
 obfuscating a whole JS app as-is, the alternatives fit better.
 
 ## Not just for games — general use cases
@@ -84,7 +84,7 @@ values in through state slots, run one step with `tick()`, and read the results 
 
 ## Limits (honestly)
 
-- **i32 integers only.** No floats, strings, objects, or dynamic memory. Represent
+- **32-bit integers (`i32`) and `boolean` only.** No floats, strings, objects, or dynamic memory. Represent
   money and the like in a smallest unit (e.g. cents) or fixed point.
 - **No string processing, crypto libraries, or network I/O.** The protectable scope
   is "logic that reduces to integer arithmetic."

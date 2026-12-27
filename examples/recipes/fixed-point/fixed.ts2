@@ -1,6 +1,6 @@
 // Recipe: fixed-point (fractional) arithmetic with the mulfp/divfp VM ops
 // ----------------------------------------------------------------------
-// The .ts2 subset is integer-only (i32) — there is no float. For physics,
+// The .ts2 subset has no float. For physics,
 // easing, interest, ratios and anything else that needs fractions, the standard
 // technique is *fixed-point*: store `value * 2^FP`, so the low FP bits are the
 // fraction. This recipe shows the full convention (Q(FP) format) built on the

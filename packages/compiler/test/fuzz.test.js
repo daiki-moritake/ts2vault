@@ -46,6 +46,10 @@ const roundsQuotient = (n, product) => {
   return product === (ts.isBinaryExpression(left) && left.operatorToken.getText() === "*");
 };
 
+const isLogical = (n) => ts.isBinaryExpression(n) && /^(&&|\|\|)$/.test(n.operatorToken.getText());
+const isSum = (n) => ts.isBinaryExpression(n) && /^[-+*]$/.test(n.operatorToken.getText());
+const isBooleanType = (n) => n.type?.kind === ts.SyntaxKind.BooleanKeyword;
+
 const leaves = (s) =>
   ts.isBreakStatement(s) ||
   ts.isContinueStatement(s) ||
@@ -119,6 +123,25 @@ const SHAPES = {
   "a compound power": (n) => ts.isBinaryExpression(n) && n.operatorToken.getText() === "**=",
   "the length of an array": (n) =>
     ts.isPropertyAccessExpression(n) && n.name.getText() === "length",
+  "the value of && or || used as a number": (n) =>
+    isLogical(n) && ts.isBinaryExpression(n.parent.parent) && isSum(n.parent.parent),
+  "&& or || with a call on the left and a plain right side": (n) =>
+    isLogical(n) && contains(n.left, isUserCall) && ts.isIdentifier(n.right),
+  "a compound && or ||": (n) =>
+    ts.isBinaryExpression(n) && /^(&&|\|\|)=$/.test(n.operatorToken.getText()),
+  "a compound && or || of an element": (n) =>
+    ts.isBinaryExpression(n) &&
+    /^(&&|\|\|)=$/.test(n.operatorToken.getText()) &&
+    ts.isElementAccessExpression(n.left),
+  "a parameter that is a boolean": (n) =>
+    ts.isParameter(n) && isBooleanType(n) && /^h\d/.test(n.parent.name.getText()),
+  "a function that returns a boolean": (n) =>
+    ts.isFunctionDeclaration(n) && isBooleanType(n) && /^h\d/.test(n.name.getText()),
+  "a boolean without a type": (n) =>
+    ts.isVariableDeclaration(n) && !n.type && !!n.initializer && /^!/.test(n.initializer.getText()),
+  "a loop over an array of booleans": (n) =>
+    ts.isForOfStatement(n) && /^(flags|walls|BITS)$/.test(n.expression.getText()),
+  "a boolean used as a number": (n) => ts.isIdentifier(n) && n.text === "on" && isSum(n.parent),
 };
 
 test("fuzz: the generator produces every shape the compiler rewrites", () => {
@@ -161,7 +184,9 @@ enum Dir { Up, Down }
 let a: i32; let b: i32; let c: i32;
 let arr: i32[6];
 let grid: i32[3][4];
+let flags: boolean[5];
 function f(x: i32): i32 { return x; }
+function either(p: boolean, x: i32): i32 { return p ? x : -x; }
 function noop(x: i32): void { a = x; }
 export function tick(): void { a = (a < (b > c)) ? b : c; }
 `;

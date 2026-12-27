@@ -118,7 +118,7 @@ there. How many actions are allowed can still be counted by trying.
 
 ### 4. fixed-point — fraction-needing math (fixed-point)
 
-`.ts2` is i32-only — there is no float. The standard way to do fractions
+`.ts2` has no float. The standard way to do fractions
 (compound interest, easing, ratios) is *fixed-point*: store `value * 2^FP` and
 treat the low FP bits as the fraction. Multiply and divide use the dedicated VM
 ops `mulfp(a, b, s)` / `divfp(a, b, s)`.
@@ -144,8 +144,8 @@ time (the string never reaches the bytecode); at runtime the input buffer is has
 the same way and compared.
 
 ```ts2
-if (len === 11) {
-  good = hash(buf, 11) === hash("OPEN-SESAME") ? 1 : 0;   // reads like ordinary TS
+if (len === 11 && hash(buf, 11) === hash("OPEN-SESAME")) {
+  ok = true;   // reads like ordinary TS
 }
 ```
 
@@ -171,7 +171,7 @@ function pctOf(cents: i32, bps: i32): i32 {
 }
 ```
 
-> **Never hold money in a float** (the subset is i32-only). A percentage in whole basis
+> **Never hold money in a float** (the subset has none). A percentage in whole basis
 > points is exact too. Binary fixed-point, as in [fixed-point](fixed-point/), cannot
 > represent 15%: the same calculation in Q16, rounded down, gave a total that was one or two
 > cents off for about half of all carts up to $1,000. On its own, `cents * bps` would

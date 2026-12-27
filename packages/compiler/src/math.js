@@ -112,8 +112,7 @@ export function readMathCall(node, b) {
 // number, which is how these functions read it, it is negative here and not in TypeScript.
 // With a minus in front it is the other way round.
 function checkLiterals(args, name, b) {
-  for (const arg of args) {
-    const operand = bare(arg, b);
+  for (const operand of args.flatMap((arg) => results(arg, b))) {
     const n = literalValue(operand, b);
     // The literal itself is refused where it is lowered if it has more than 32 bits.
     if (n !== undefined && n !== (n | 0) && Math.abs(n) <= UINT_MAX) {
@@ -123,6 +122,18 @@ function checkLiterals(args, name, b) {
       );
     }
   }
+}
+
+// The parts of `node` that it can have the value of: `a || b` is one of the two, and
+// `a && b` is b, or a where that is 0.
+function results(node, b) {
+  node = bare(node, b);
+  if (ts.isConditionalExpression(node)) {
+    return [...results(node.whenTrue, b), ...results(node.whenFalse, b)];
+  }
+  if (isBinary(node, K.BarBarToken)) return [...results(node.left, b), ...results(node.right, b)];
+  if (isBinary(node, K.AmpersandAmpersandToken)) return results(node.right, b);
+  return [node];
 }
 
 // The value in TypeScript of a number with any signs in front, or undefined for anything else.
@@ -174,10 +185,15 @@ function isMathSqrt(node, b) {
 }
 
 // `node` without the parentheses and assertions around it, which do nothing at run time.
+// `as boolean` stays: whether its operand is one is checked where the whole is lowered.
 function bare(node, b) {
-  while (ts.isParenthesizedExpression(node) || b.isErasedAssertion(node)) node = node.expression;
+  while (ts.isParenthesizedExpression(node) || (b.isErasedAssertion(node) && !toBoolean(node))) {
+    node = node.expression;
+  }
   return node;
 }
+
+const toBoolean = (assertion) => assertion.type?.kind === K.BooleanKeyword;
 
 // Operators that hand on the fraction of an operand. The others (bitwise, comparisons)
 // give a whole number in TypeScript too.

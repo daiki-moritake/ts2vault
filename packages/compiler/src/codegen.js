@@ -244,36 +244,53 @@ export function emitExpr(instrs, node) {
       instrs.push({ op: "NOT" });
       break;
     case "logic":
+      // The value is that of the operand which decides, as in TS (M85): `a || 10` is
+      // a, or 10 where a is 0.
       if (mayTrapOrEffect(node.right)) {
         // Real short-circuit (M16): the right operand could trap or has a side
         // effect (`x != 0 && 100 / x > 2`, `i < n && a[i] == 0`, `ok && f()`),
         // so it must not run when the left operand already decides the result.
-        //   bool(a); DUP; JZ end (&&) / JNZ end (||); DROP; bool(b); end:
-        // Both paths leave exactly one 0/1 value.
+        //   a; DUP; JZ end (&&) / JNZ end (||); DROP; b; end:
+        // Both paths leave exactly one value.
         const end = exprLabel(node.op === "AND" ? "and" : "or");
-        emitBool(instrs, node.left);
+        emitExpr(instrs, node.left);
         instrs.push({ op: "DUP" });
         instrs.push({ op: node.op === "AND" ? "JZ" : "JNZ", label: end });
         instrs.push({ op: "DROP" });
-        emitBool(instrs, node.right);
+        emitExpr(instrs, node.right);
         instrs.push({ label: end });
         break;
       }
       // Branch-free &&/|| when the right operand is pure and cannot trap, so
-      // evaluating it eagerly is observably identical to short-circuiting.
-      // Both operands are normalized to 0/1 via NOT;NOT, then combined with a
-      // pure op — no jumps at all.
-      //   a && b  ->  bool(a) * bool(b)              (1 iff both nonzero)
-      //   a || b  ->  bool(bool(a) + bool(b))        (1 iff either nonzero)
-      emitBool(instrs, node.left);
-      emitBool(instrs, node.right);
+      // evaluating it eagerly is observably identical to short-circuiting. The
+      // left operand runs first: a call in it may write what the right one reads.
       if (node.op === "AND") {
+        // a && b  ->  bool(a) * b
+        emitBool(instrs, node.left);
+        emitExpr(instrs, node.right);
         instrs.push({ op: "MUL" });
+      } else if (node.right.kind === "logic" && node.right.op === "OR") {
+        // a || (b || c)  ->  (a || b) || c, the same value, so that a long chain needs
+        // no more of the operand stack than a short one.
+        let { left, right } = node;
+        while (right.kind === "logic" && right.op === "OR") {
+          left = { kind: "logic", op: "OR", left, right: right.left };
+          right = right.right;
+        }
+        emitExpr(instrs, { kind: "logic", op: "OR", left, right });
+      } else if (isZeroOrOne(node)) {
+        // a || b  ->  a | b, where both are 0 or 1
+        emitExpr(instrs, node.left);
+        emitExpr(instrs, node.right);
+        instrs.push({ op: "BOR" });
       } else {
-        // OR: sum (0,1,2) then normalize to 0/1 with NOT;NOT.
+        // a || b  ->  a + !a * b
+        emitExpr(instrs, node.left); // a
+        instrs.push({ op: "DUP" });
+        instrs.push({ op: "NOT" }); // a !a
+        emitExpr(instrs, node.right); // a !a b
+        instrs.push({ op: "MUL" });
         instrs.push({ op: "ADD" });
-        instrs.push({ op: "NOT" });
-        instrs.push({ op: "NOT" });
       }
       break;
     case "binop":
@@ -456,13 +473,22 @@ function emitPower(instrs, n) {
 }
 
 // Emit an expression and normalize its value to 0/1 (NOT;NOT: nonzero->1,
-// 0->0). Used to build branch-free &&/||. If the subexpression is already a
-// comparison/logic/not (which yield 0/1), the normalization is redundant but
-// harmless; we keep it unconditional for simplicity and correctness.
+// 0->0). Used to build the branch-free && and ?:.
 function emitBool(instrs, node) {
   emitExpr(instrs, node);
+  if (isZeroOrOne(node)) return;
   instrs.push({ op: "NOT" });
   instrs.push({ op: "NOT" });
+}
+
+const COMPARISONS = new Set(["EQ", "NE", "LT", "LE", "GT", "GE"]);
+
+// Is the value of this IR expression 0 or 1 whatever the state is? Not known of a
+// slot, also of one declared boolean: the host may write any i32 there.
+function isZeroOrOne(node) {
+  if (node.kind === "logic") return isZeroOrOne(node.left) && isZeroOrOne(node.right);
+  if (node.kind === "num") return node.v === 0 || node.v === 1;
+  return node.kind === "not" || (node.kind === "binop" && COMPARISONS.has(node.op));
 }
 
 // Emit a single straight-line (non-control-flow) statement's instructions.
@@ -683,7 +709,7 @@ function stateRuns(instrs, program) {
 //
 // A label-safe cleanup over an emitted instruction list ({op,...} / {label}
 // markers). It removes redundancy that the lowering admits for simplicity —
-// `emitBool` always appends NOT;NOT even to a value that is already 0/1; `~x`
+// `emitBool` appends NOT;NOT to a table read or a `?:` that is already 0/1; `~x`
 // becomes NEG then SUB 1; `abs`/branch-free `?:`/bounds checks fold constants —
 // and so trims the per-tick instruction count (the STEP_LIMIT headroom that
 // M20/M21 kept bumping into) without any new opcode (v5) and without changing

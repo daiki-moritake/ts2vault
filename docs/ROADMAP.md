@@ -99,6 +99,7 @@ ts2vault の実装マイルストーン一覧。すべて実装済みです。�
 | M82 | リリースの自動化: 新しいバージョンを main にマージすると、CI の成功後にタグと GitHub Release（tarball 3 つと変更履歴）を作る。準備は `npm run release:prepare`（[releasing.md](releasing.md)） |
 | M83 | 保護の強さのプリセット `profile`（`none`・`light`・`balanced`・`max`）と、ファイルごとに変える `overrides`。指定しなければ、これまでと同じ強さの `balanced` になる |
 | M84 | TypeScript の書き方を増やす: `Math.max` や `Math.round(a * b / c)` などの [`Math.*`](language.md#math)、実行時の値の `x ** 2`、配列の `.length`。丸めた値が TypeScript と変わる書き方は、直し方を示すビルドエラーにする。割り算の丸めのために専用オペコード `MULDIV` を追加。→ バイトコード **v10** |
+| M85 | [`boolean`](language.md#真偽値) と `true`/`false`。状態・配列・引数・戻り値などに使え、数を入れようとすると直し方を示すビルドエラーになる。`&&` と `||` の値を TypeScript と同じ（結果を決めた側の値）にし、`&&=`・`||=` を追加。新しい命令はなく、バイトコードは v10 のまま |
 
 ## 公開準備・エコシステム（M40 以降と並行）
 

@@ -38,9 +38,9 @@ export interface UseVaultResult<S extends VaultState = Record<string, number>> {
   /** Advance the VM one tick. Returns `"ok"` or a trap name. */
   tick: () => string;
   /** Write a state slot by name. */
-  set: (name: string, v: number) => void;
+  set: (name: string, v: number | boolean) => void;
   /** Rebuild a fresh VM, reseed, clear the trap and any error. Returns `"ok"`. */
-  recover: (initial?: Record<string, number>) => string;
+  recover: (initial?: Record<string, number | boolean>) => string;
   /** Pull cumulative observability counters. */
   getStats: () => VaultStats;
 }
@@ -91,8 +91,8 @@ export interface UseVaultCanvasResult {
   canvasRef: Ref<HTMLCanvasElement | null>;
   /** Advance and paint one step by hand (for `loop: false`). */
   tick: () => string;
-  set: (name: string, v: number) => void;
-  recover: (initial?: Record<string, number>) => string;
+  set: (name: string, v: number | boolean) => void;
+  recover: (initial?: Record<string, number | boolean>) => string;
   /** Change the logical size in place, until `width` or `height` changes. */
   resize: (width?: number, height?: number) => void;
   getStats: () => VaultStats;

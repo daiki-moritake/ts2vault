@@ -26,9 +26,9 @@ splitting and MBA are in both builds.
 
 | | Growth |
 | --- | --- |
-| All nine programs | **2.3× on average** (2.26) |
-| Lowest and highest program | 1.79× (`quiz-grading`) and 2.71× (`secret-code`) |
-| Single builds, 5th to 95th percentile | 1.39× to 3.27×, over all programs |
+| All nine programs | **2.3× on average** (2.28) |
+| Lowest and highest program | 1.79× (`quiz-grading`) and 2.87× (`secret-code`) |
+| Single builds, 5th to 95th percentile | 1.39× to 3.42×, over all programs |
 
 The four lowest figures belong to the only four programs with a loop (§2): `quiz-grading`, which is
 mostly one loop, then `breakout`, `game` and `fixed-point`.
@@ -84,7 +84,7 @@ Raising the rates everywhere would have made hot loops more than twice as slow, 
 instructions around it higher ones. The growth comes from `npm run deobf-cost`, the steps from
 `node packages/compiler/bench/steps.mjs --seeds 3000`, which takes about a minute.
 
-**What it costs.** A module takes 1.8 to 2.8 times the bytes it would without the two layers. The
+**What it costs.** A module takes 1.8 to 3.0 times the bytes it would without the two layers. The
 largest of the nine, `breakout`, has 24.8 KB instead of 13.6 KB. A tick of `pricing-rules` executes
 2,709 instructions instead of 1,353, which is 0.3% of the step limit. In the three loop programs of
 `steps.mjs` it is 15 to 20% more.

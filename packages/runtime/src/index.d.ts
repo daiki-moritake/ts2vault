@@ -196,12 +196,15 @@ export class VaultModule {
 
   /** Read a state slot by index. */
   getSlot(i: number): number;
-  /** Write a state slot by index (coerced to i32). */
-  setSlot(i: number, v: number): void;
-  /** Read a state slot by declared name (requires a `globalIndex` map). */
+  /** Write a state slot by index, coerced to i32: `true` is 1, `false` is 0. */
+  setSlot(i: number, v: number | boolean): void;
+  /**
+   * Read a state slot by declared name (requires a `globalIndex` map). A slot declared
+   * `boolean` reads as 1 or 0.
+   */
   get(name: string): number;
   /** Write a state slot by declared name. Returns `this` for chaining. */
-  set(name: string, v: number): this;
+  set(name: string, v: number | boolean): this;
   /** Snapshot all slots as a plain array (for rendering). */
   snapshot(): number[];
 

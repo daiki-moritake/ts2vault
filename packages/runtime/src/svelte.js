@@ -58,7 +58,7 @@ function makeStore(initial) {
  *
  * @param {object} logic  the @ts2vault/vite plugin's logic object, OR a legacy
  *   options object (module/seed/globalIndex/wasm + initial).
- * @param {{ initial?: Record<string,number>,
+ * @param {{ initial?: Record<string,number|boolean>,
  *           onTrap?: (info: object) => void,
  *           onError?: (err: Error) => void }} [extra]
  *   `onError` is called if the module fails to load or a tick throws a JS error;
@@ -66,8 +66,8 @@ function makeStore(initial) {
  * @returns {{
  *   subscribe: (run: (v: object) => void) => (() => void),
  *   tick: () => string,
- *   set: (name: string, v: number) => void,
- *   recover: (initial?: Record<string,number>) => string,
+ *   set: (name: string, v: number | boolean) => void,
+ *   recover: (initial?: Record<string,number|boolean>) => string,
  *   getStats: () => import("./binding-shared.js").VaultStats,
  * }}
  */

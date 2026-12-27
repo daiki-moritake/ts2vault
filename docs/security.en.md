@@ -281,8 +281,8 @@ ops, add to a **default build**. It compiles nine programs from this repository 
 times each and compares the number of VM instructions with the same builds without the
 two layers.
 
-- A module becomes **2.3× on average** as long: 1.8× to 2.7× depending on the program,
-  and 1.4× to 3.3× for nine in ten single builds. In bytes it is 1.8 to 2.8 times the
+- A module becomes **2.3× on average** as long: 1.8× to 2.9× depending on the program,
+  and 1.4× to 3.4× for nine in ten single builds. In bytes it is 1.8 to 3.0 times the
   size.
 - For a single arithmetic operation the tool counts something else: the values that have to
   be computed to get its result (loads, constants and operators, dead filler included).

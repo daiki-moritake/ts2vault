@@ -19,18 +19,18 @@ const START_TRIES: i32 = 3; // attempts allowed before lockout
 // --- inputs (host writes these) -----------------------------------
 let buf: i32[16]; // typed characters as i32 char codes
 let len: i32; // how many chars were typed (0..MAX)
-let submit: i32; // 1 = evaluate this tick, 0 = idle
+let submit: boolean; // true = evaluate this tick, false = idle
 
 // --- outputs (host reads these) -----------------------------------
-let ok: i32; // 1 once the correct code has been entered
+let ok: boolean; // the correct code has been entered (the host reads 1 or 0)
 let tries: i32; // attempts remaining (host seeds this to START_TRIES)
-let locked: i32; // 1 when tries hit 0 without success
+let locked: boolean; // tries hit 0 without success
 
 export function tick(): void {
-  if (ok === 1 || locked === 1) {
+  if (ok || locked) {
     return; // already resolved; ignore further input
   }
-  if (submit !== 1) {
+  if (!submit) {
     return; // nothing submitted this tick
   }
 
@@ -38,19 +38,14 @@ export function tick(): void {
   // The right side folds to a compile-time hash constant; "OPEN-SESAME" is not
   // in the bytecode. A wrong length can never match (length is part of the input
   // to the hash via how many chars we feed), so we hash `len` chars and compare.
-  let good: i32 = 0;
-  if (len === 11) {
-    // the code is 11 chars; only then can it match
-    good = hash(buf, 11) === hash("OPEN-SESAME") ? 1 : 0;
-  }
-
-  if (good === 1) {
-    ok = 1;
+  // The code is 11 chars; only then can it match.
+  if (len === 11 && hash(buf, 11) === hash("OPEN-SESAME")) {
+    ok = true;
   } else {
     tries = tries - 1;
     if (tries <= 0) {
       tries = 0;
-      locked = 1;
+      locked = true;
     }
   }
 }

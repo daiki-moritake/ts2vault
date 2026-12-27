@@ -1,7 +1,7 @@
 # @ts2vault/vite
 
 The Vite plugin of [ts2vault](https://github.com/daiki-moritake/ts2vault). It compiles a
-`.ts2` module (a strict, integer-only subset of TypeScript) to encrypted, obfuscated bytecode
+`.ts2` module (a strict subset of TypeScript, with 32-bit integers and booleans) to encrypted, obfuscated bytecode
 at build time, and ships the WebAssembly VM that runs it. The source never reaches the browser.
 
 Obfuscation raises the cost of analysis; it does not make analysis impossible. Read the

@@ -29,7 +29,7 @@ import { ref } from "vue";
 declare const logic: VaultLogic;
 
 export function Grader() {
-  const { state, tick, recover } = useVault(logic, { initial: { answer: 42 } });
+  const { state, tick, recover } = useVault(logic, { initial: { answer: 42, hard: true } });
   const score: number = state.score ?? 0;
   recover();
   tick();
@@ -81,7 +81,10 @@ export async function plain() {
   await loadVm({} as Uint8Array); // whatever buffer it views, as readFile() returns it
   // @ts-expect-error the logic object is not the wasm
   await loadVm(logic);
-  return ctl.set("a", 6).snapshot().sum;
+  // @ts-expect-error a slot holds a number or a boolean
+  ctl.set("open", "yes");
+  ctl.recover({ a: 1, open: false });
+  return ctl.set("a", 6).set("open", true).snapshot().sum;
 }
 `;
 

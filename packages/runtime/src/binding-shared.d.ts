@@ -88,7 +88,7 @@ export interface VaultStats {
 
 /** Per-call extras shared by the scalar bindings. */
 export interface VaultOptions {
-  initial?: Record<string, number>;
+  initial?: Record<string, number | boolean>;
   nonce?: number;
   /** Called once when a tick traps, with the structured classification. */
   onTrap?: (info: TrapEvent) => void;
@@ -137,7 +137,7 @@ export interface VaultControllerCallbacks {
 export class VaultController {
   constructor(
     vm: import("./index.js").Vm,
-    logic: VaultLogic & { initial?: Record<string, number> },
+    logic: VaultLogic & { initial?: Record<string, number | boolean> },
     cbs?: VaultControllerCallbacks
   );
   readonly module: VaultModule | null;
@@ -145,10 +145,10 @@ export class VaultController {
   stats: VaultStats;
   trap: string | null;
   snapshot(): Record<string, number>;
-  set(name: string, v: number): this;
+  set(name: string, v: number | boolean): this;
   get(name: string): number | undefined;
   drawCommands(): ArrayLike<number>;
   tick(): string;
-  recover(initial?: Record<string, number>): string;
+  recover(initial?: Record<string, number | boolean>): string;
   getStats(): VaultStats;
 }
