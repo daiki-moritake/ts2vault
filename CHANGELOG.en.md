@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 >   and compiler ship and update together, so this is never a compatibility
 >   problem, but when the format changes this number bumps and an old module is
 >   rejected by a new VM with `bad-version` (a module is a per-build artifact, so
->   there is no operational impact). Currently **9**.
+>   there is no operational impact). Currently **10**.
 >
 > The packages are not on npm yet (`private: true`). Install them from the
 > tarballs of a [Release](https://github.com/daiki-moritake/ts2vault/releases), from tarballs
@@ -23,6 +23,31 @@ adheres to [Semantic Versioning](https://semver.org/).
 > [docs/quickstart.en.md](docs/quickstart.en.md)).
 
 ## [Unreleased]
+
+Bytecode VERSION: **10** (M84's `MULDIV`). A module that was built with 0.1.0 is rejected by the new VM
+with `bad-version`. After updating the packages, build your `.ts2` files again. (Files made with
+`ts2vault compile` too, together with the VM wasm.)
+
+### Added
+
+- **More of TypeScript's own notation** (M84).
+  - [`Math.*`](docs/language.en.md#math): `Math.max` and `Math.min` with any number of arguments,
+    `Math.abs`, `Math.sign`, `Math.imul`, `Math.pow`, and `Math.floor`, `Math.ceil`, `Math.round` and
+    `Math.trunc` to round a division. In a form such as `Math.round(cents * bps / 10000)` the product is
+    computed in 64 bits, so large amounts do not overflow.
+  - Powers of runtime values, `x ** 2` and `x **= 2` (the exponent is a constant of 0 or more).
+  - The `.length` of an array and of a `const` array.
+  - Rounding that would not give TypeScript's number, such as `Math.round(x)` without a division inside or
+    `Math.floor(a / b / c)` with one too many, is a compile error that shows what to write instead. The
+    error for multiplying by a decimal shows it in integers too: `* 5 / 10` for `* 0.5`.
+- **Presets for the strength of the protection, `profile`** (M83). `compile()` and the Vite plugin take
+  `none`, `light`, `balanced` (the default, as strong as before) or `max`. The plugin's `overrides` change
+  it per file.
+
+### Fixed
+
+- In `enum E { F = 1, B = F.X }`, TypeScript reads `F` as the member `E.F` and not as another `enum F`, so
+  `F.X` is a compile error now. The compiler used to read the other enum.
 
 ### Security
 

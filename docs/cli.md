@@ -157,7 +157,7 @@ React・Vue・Svelte のバインディングにも、`logic` をそのまま渡
   "globalIndex": [["a", 0], ["b", 1], ["sum", 2]],
   "srcMap": [],
   "wasm": "ts2vault_vm.wasm",
-  "bytecodeVersion": 9
+  "bytecodeVersion": 10
 }
 ```
 

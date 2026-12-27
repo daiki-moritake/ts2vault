@@ -1,4 +1,4 @@
-# Custom Bytecode / VM Specification (v9)
+# Custom Bytecode / VM Specification (v10)
 
 日本語: **[bytecode.md](bytecode.md)**
 
@@ -14,7 +14,7 @@ A linear byte string. The VM expects this layout after decryption.
 ```
 offset  size   field
 0       4      magic = 0x42 0x32 0x56 0x00  ("B2V\0")
-4       2      version (u16, LE) = 9
+4       2      version (u16, LE) = 10
 6       2      num_globals (u16, LE)   ; number of state slots (= state region in linear memory)
 8       2      num_consts (u16, LE)
 10      4      layout_seed (u32, LE)   ; seed for opcode polymorphism
@@ -112,10 +112,13 @@ Each instruction is a 1-byte (physical) opcode plus variable-length operands. Op
 | `MULFP`   | 40 | —        | a b s → ((a*b)>>(s&31)) | fixed-point multiply. Computed with a **64-bit intermediate**, then narrowed to i32 (a plain `MUL`+`SHR` overflows the 32-bit product and corrupts the result) |
 | `DIVFP`   | 41 | —        | a b s → ((a<<(s&31))/b) | fixed-point divide. The numerator is pre-scaled in 64 bits. Traps `div-by-zero` when `b==0` (like `DIV`) |
 | `ISQRT`   | 43 | —        | x → floor(sqrt(x)) | integer square root. `x<0` yields `0` (a branch-free sign mask). **Never traps** for any input. The result is at most `isqrt(INT_MAX)=46340` |
+| `MULDIV`  | 44 | —        | a b d m → a*b/d | quotient of a product, rounded once. The product has a **64-bit intermediate**. `m & 3` is the rounding: 0 = toward zero, 1 = down, 2 = up, 3 = to nearest (a half goes up). Traps `div-by-zero` when `d==0` (like `DIV`) |
 
 `MULFP`/`DIVFP` (added in v7) are emitted by the compiler's `mulfp(a, b, s)` / `divfp(a, b, s)` built-ins. `s` (the fractional-bit count) is taken from the stack, so it can be a runtime value, and is masked to `& 31`. See `examples/recipes/fixed-point/` for the fixed-point convention and idioms.
 
-`ISQRT` (added in v9, slot 43) is emitted by the compiler's `isqrt(x)` built-in. The bit-by-bit method (16 rounds carrying two interdependent state words) has no finite expression-tree form — it blows up exponentially — so unlike the M46 helpers (expression macros) it has a dedicated opcode. It is branch-free, total over the whole domain (negatives give 0), and constant-folds.
+`ISQRT` (added in v9, slot 43) is emitted by the compiler's `isqrt(x)` built-in and by `Math.floor(Math.sqrt(x))`. The bit-by-bit method (16 rounds carrying two interdependent state words) has no finite expression-tree form — it blows up exponentially — so unlike the M46 helpers (expression macros) it has a dedicated opcode. It is branch-free, total over the whole domain (negatives give 0), and constant-folds.
+
+`MULDIV` (added in v10, slot 44) is emitted for a division inside a rounding function of `Math`, such as `Math.floor(a / b)` or `Math.round(a * b / c)`. The rounding needs the remainder, and the product can exceed 32 bits, so `MUL` and `DIV` cannot express it. Like `s` of `MULFP`, `m` is taken from the stack, so the way of rounding ends up in the masked constant pool and not in the code. Where a cheaper instruction does the same, that one is used: `DIV` for `Math.trunc(a / b)`, and `SHR` for a `Math.floor` by a power of two, such as `Math.floor(a / 8)`.
 
 > Slot 42 (`FUSE`) is a non-user-facing internal obfuscation superoperator and is deliberately left out of this table. See `docs/design/handler-semantic-merging.md`.
 

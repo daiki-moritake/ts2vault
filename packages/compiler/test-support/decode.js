@@ -82,7 +82,8 @@ export function decodeModule(plaintext, layoutSeed) {
  * Evaluate a decoded `stream` on a tiny i32 stack, enough to reconstruct the
  * value a simple test program stores to g0. Covers every op the obfuscation
  * passes can emit (PUSHC/PUSHI/ADD/SUB/MUL/BXOR/BAND/BOR/SHL/SHR/USHR/NEG/DUP/
- * DROP/OVER/SWAP/FUSE) plus STOREG (returns the stored value) and HALT.
+ * DROP/OVER/SWAP/FUSE), the built-ins' own ops, plus STOREG (returns the stored
+ * value) and HALT.
  * i32-wrapping, MUL via imul, shifts mask the count to 5 bits (b & 31).
  * @returns the value stored by the first STOREG, else top-of-stack, else undefined.
  */
@@ -225,6 +226,18 @@ export function evalStream(stream, pool) {
           bit = bit >>> 2;
         }
         st.push(res | 0);
+        break;
+      }
+      case "MULDIV": {
+        // round_m(a * b / d) with an exact product (M84, vm.rs h_muldiv), written as one
+        // floor division for every mode. A zero divisor traps, which this cannot show.
+        const m = st.pop() & 3;
+        let d = BigInt(st.pop());
+        let p = BigInt(st.pop()) * BigInt(st.pop());
+        if (d < 0n) [p, d] = [-p, -d];
+        const floor = (n, q) => (n - (((n % q) + q) % q)) / q;
+        const q = [p < 0n ? -floor(-p, d) : floor(p, d), floor(p, d), -floor(-p, d)][m];
+        st.push(Number(BigInt.asIntN(32, q ?? floor(2n * p + d, 2n * d))));
         break;
       }
       case "STOREG":

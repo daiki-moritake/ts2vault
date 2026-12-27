@@ -14,8 +14,6 @@
 // rest, yet the source reads like ordinary TS. (M42; earlier this had to be a
 // hand-written `keyAt()` switch.)
 
-const N: i32 = 8;
-
 // --- the secret answer key (a const table, folded into the bytecode) ---
 // Each question's correct option index.
 const KEY: i32[] = [2, 0, 3, 1, 1, 2, 0, 3];
@@ -40,7 +38,7 @@ export function tick(): void {
   let streak: i32 = 0;
   let streakBonus: i32 = 0;
 
-  for (let i: i32 = 0; i < N; i++) {
+  for (let i: i32 = 0; i < KEY.length; i++) {
     if (answers[i] === KEY[i]) {
       right++;
       streak++;
@@ -52,7 +50,7 @@ export function tick(): void {
 
   let s: i32 = right * BASE + streakBonus;
 
-  const isPerfect: i32 = right === N ? 1 : 0;
+  const isPerfect: i32 = right === KEY.length ? 1 : 0;
   if (isPerfect === 1 && elapsed < FAST_LIMIT) {
     s += FAST_BONUS; // only a flawless, fast run earns it
   }

@@ -293,6 +293,7 @@ impl Vm {
             h_mulfp, h_divfp,
             h_fuse,
             h_isqrt,
+            h_muldiv,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -901,6 +902,42 @@ fn h_isqrt(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
         bit >>= 2;
     }
     vm.push(res as i32)?;
+    Ok(Cont::Go)
+}
+
+// Rounded quotient of a product (M84): `[.. a b d m] -> [.. round_m(a * b / d)]`, the
+// meaning of `Math.floor(a * b / d)` and its siblings in TypeScript. The product is kept
+// in 64 bits, so it may leave the i32 range as long as the quotient does not. `m` picks
+// the rounding (masked to 2 bits, so every value is valid):
+//   0 toward zero (trunc)   1 down (floor)   2 up (ceil)   3 to nearest, half up (round)
+// Traps on d == 0 like Div. Nothing here can overflow i64 and panic: |a * b| <= 2^62,
+// so no quotient is i64::MIN / -1, and |r| < 2^31, so its double fits. The result is
+// narrowed to i32 (wrapping), like every other value.
+fn h_muldiv(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let mode = vm.pop()? & 3;
+    let d = vm.pop()? as i64;
+    let b = vm.pop()? as i64;
+    let a = vm.pop()? as i64;
+    if d == 0 {
+        return Err(Trap::DivByZero);
+    }
+    let p = a.wrapping_mul(b);
+    let q = p.wrapping_div(d); // toward zero
+    let r = p.wrapping_rem(d);
+    // The part of the exact quotient that `q` lacks is r / d: between 0 and 1 when r and
+    // d have the same sign, between -1 and 0 when they do not.
+    let above = r != 0 && (r < 0) == (d < 0);
+    let below = r != 0 && !above;
+    let twice = r.wrapping_abs().wrapping_mul(2);
+    let step = match mode {
+        1 => -(below as i64),
+        2 => above as i64,
+        // A half goes up: 2.5 -> 3, but -2.5 -> -2.
+        3 if above => (twice >= d.wrapping_abs()) as i64,
+        3 => -((below && twice > d.wrapping_abs()) as i64),
+        _ => 0,
+    };
+    vm.push(q.wrapping_add(step) as i32)?;
     Ok(Cont::Go)
 }
 
@@ -1952,6 +1989,144 @@ mod tests {
         let m = Module::parse(&module_bytes(0, code)).unwrap();
         let mut vm = Vm::new(m);
         assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
+    }
+
+    // M84: run a single MULDIV through the real VM.
+    fn try_muldiv(a: i32, b_: i32, d: i32, mode: i32) -> Result<i32, Trap> {
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        for v in [a, b_, d, mode] {
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, v);
+        }
+        code.push(b(&l, Op::MulDiv));
+        code.push(b(&l, Op::StoreG));
+        code.extend_from_slice(&0u16.to_le_bytes());
+        code.push(b(&l, Op::Halt));
+        let m = Module::parse(&module_bytes(1, code)).unwrap();
+        let mut vm = Vm::new(m);
+        vm.tick()?;
+        Ok(vm.get_global(0))
+    }
+
+    // The exact answer, from the definition of each rounding over 128-bit integers. All of
+    // them go through one floor division, so this shares no step with the handler, which
+    // corrects a truncated quotient.
+    fn muldiv_oracle(a: i32, b: i32, d: i32, mode: i32) -> i32 {
+        let sign = if d < 0 { -1 } else { 1 };
+        let p = a as i128 * b as i128 * sign;
+        let d = d as i128 * sign; // now positive, so div_euclid rounds down
+        let v = match mode {
+            0 if p < 0 => -((-p).div_euclid(d)),
+            0 | 1 => p.div_euclid(d),
+            2 => -((-p).div_euclid(d)),
+            _ => (2 * p + d).div_euclid(2 * d), // floor(x + 1/2)
+        };
+        v as i32
+    }
+
+    #[test]
+    fn muldiv_matches_the_oracle_in_every_rounding_mode() {
+        let edges = [
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            -3,
+            7,
+            -10,
+            99,
+            10_000,
+            -46_341,
+            65_536,
+            1_500_000,
+            1 << 30,
+            -(1 << 30) - 1,
+            i32::MAX,
+            i32::MAX - 1,
+            -i32::MAX,
+            i32::MIN,
+        ];
+        for a in edges {
+            for b in edges {
+                for d in edges {
+                    for mode in 0..4 {
+                        let want = if d == 0 {
+                            Err(Trap::DivByZero)
+                        } else {
+                            Ok(muldiv_oracle(a, b, d, mode))
+                        };
+                        assert_eq!(try_muldiv(a, b, d, mode), want, "{a} * {b} / {d}, {mode}");
+                    }
+                }
+            }
+        }
+        // Every quotient of small numbers, where halves are common.
+        for a in -40..=40 {
+            for d in -12..=12 {
+                for mode in 0..4 {
+                    if d != 0 {
+                        let want = Ok(muldiv_oracle(a, 1, d, mode));
+                        assert_eq!(try_muldiv(a, 1, d, mode), want, "{a} / {d}, {mode}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn muldiv_rounds_like_javascript() {
+        // Spelled out, so that the handler and the oracle cannot share a wrong idea of
+        // what the modes mean: [trunc, floor, ceil, round] of a / d.
+        for (a, d, want) in [
+            (7, 2, [3, 3, 4, 4]),
+            (-7, 2, [-3, -4, -3, -3]),
+            (7, -2, [-3, -4, -3, -3]),
+            (-7, -2, [3, 3, 4, 4]),
+            (1, 3, [0, 0, 1, 0]),
+            (-1, 3, [0, -1, 0, 0]),
+            (-2, 3, [0, -1, 0, -1]),
+            (6, 3, [2, 2, 2, 2]),
+            (-6, 3, [-2, -2, -2, -2]),
+        ] {
+            for (mode, want) in want.into_iter().enumerate() {
+                assert_eq!(
+                    try_muldiv(a, 1, d, mode as i32),
+                    Ok(want),
+                    "{a} / {d}, {mode}"
+                );
+            }
+        }
+        // A product far outside i32 whose quotient is not: 15% of 10,000,000.00.
+        assert_eq!(try_muldiv(1_000_000_000, 1500, 10_000, 3), Ok(150_000_000));
+    }
+
+    #[test]
+    fn muldiv_accepts_any_mode_and_traps_on_missing_operands() {
+        // Only the low two bits of the mode count, so a corrupt module cannot panic here.
+        for mode in [4, 5, -1, i32::MIN, i32::MAX] {
+            let want = Ok(muldiv_oracle(-7, 1, 2, mode & 3));
+            assert_eq!(try_muldiv(-7, 1, 2, mode), want, "mode {mode}");
+        }
+        for pushed in 0..4 {
+            let l = OpLayout::derive(TEST_SEED);
+            let mut code = Vec::new();
+            for _ in 0..pushed {
+                code.push(b(&l, Op::PushI));
+                emit_i32(&mut code, 1);
+            }
+            code.push(b(&l, Op::MulDiv));
+            code.push(b(&l, Op::Halt));
+            let m = Module::parse(&module_bytes(0, code)).unwrap();
+            let mut vm = Vm::new(m);
+            assert_eq!(
+                vm.tick().unwrap_err(),
+                Trap::StackUnderflow,
+                "{pushed} pushed"
+            );
+        }
     }
 
     #[test]

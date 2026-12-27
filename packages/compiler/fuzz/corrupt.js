@@ -38,8 +38,14 @@ const EXPRESSIONS = [
   "f[0]",
   "Dir.Nope",
   "KH.x",
-  "arr.length",
-  "Math.abs(1)",
+  "KH.length",
+  "grid[3].length",
+  "grid[f(1)].length",
+  "grid[0][0].length",
+  "Math",
+  "Math.PI",
+  "Math.sin(1)",
+  "Math.sqrt(KH)",
   "noop(1)",
   "clear(1)",
   // arguments and subscripts
@@ -51,6 +57,9 @@ const EXPRESSIONS = [
   "mulfp(1, 2)",
   "tofp(1, 40)",
   "f(...arr)",
+  "Math.max()",
+  "Math.max(...arr)",
+  "Math.floor(1, 2)",
   "arr[6]",
   "arr[-1]",
   "LUT[6]",
@@ -62,7 +71,14 @@ const EXPRESSIONS = [
   "hash(arr, arr[0])",
   // operators
   "(KH ** arr[0])",
+  "(arr[0] ** -1)",
   "(2 ** -1)",
+  "Math.pow(2, arr[0])",
+  "Math.floor(@)",
+  "Math.floor((@) / 2 * 3)",
+  "Math.floor((@) / 2 / 3)",
+  "Math.max(KH, 0xffffffff)",
+  "Math.round(Math.max(KH / 2, 1))",
   "((@) ?? 1)",
   "((@), 1)",
   "(KH = 1)",
@@ -101,7 +117,8 @@ const STATEMENTS = [
   "f<i32>(1);",
   "rect(1, 2);",
   "arr[0] ??= 1;",
-  "arr[0] **= 2;",
+  "arr[0] **= arr[0];",
+  "arr.length = 2;",
   "arr[0] >>>= 32;",
   "KH + 1;",
   "var zz: i32 = 1;",
@@ -143,7 +160,7 @@ function isValue(node) {
   if (!ts.isNumericLiteral(node) && !ts.isIdentifier(node)) return false;
   if (ts.isBinaryExpression(p)) {
     const op = p.operatorToken.kind;
-    if (op === ts.SyntaxKind.AsteriskAsteriskToken) return false;
+    if (op === ts.SyntaxKind.AsteriskAsteriskToken) return p.left === node;
     const assigns =
       op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment && p.left === node;
     return !assigns;

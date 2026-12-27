@@ -85,9 +85,25 @@ export const OP = {
   // traps). Appended at the end so every existing opcode keeps its canonical slot
   // index (the layout permutation depends on slot order).
   ISQRT: 43, // [x] -> floor(sqrt(x))   (x < 0 -> 0; total, no trap)
+  // Rounded quotient of a product (M84): what `Math.round(a * b / d)` means. The
+  // product needs 64 bits, and the rounding needs the remainder, so neither can be
+  // had from MUL and DIV. The rounding mode m (ROUNDING below) comes from the stack
+  // like MULFP's shift, so it ends up in the masked constant pool and not in the
+  // code. Appended at the end so every existing opcode keeps its canonical slot index
+  // (the layout permutation depends on slot order).
+  MULDIV: 44, // [a b d m] -> round_m(a*b / d)   (i64 intermediate; traps on d==0)
 };
 
-export const NUM_OPS = 44;
+export const NUM_OPS = 45;
+
+// MULDIV's rounding modes, by the name of the Math function that rounds this way.
+export const ROUNDING = {
+  __proto__: null,
+  trunc: 0, // toward zero
+  floor: 1, // down
+  ceil: 2, //  up
+  round: 3, // to nearest, a half up: 2.5 -> 3, but -2.5 -> -2
+};
 
 // Draw-command tags: the convention shared by the compiler's draw intrinsics
 // and the runtime canvas driver. The VM itself is agnostic to these.
@@ -98,10 +114,11 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
-// v9: ISQRT integer square root (M47); v8 = FUSE superoperator skeleton (M45);
+// v10: MULDIV rounded quotient (M84);
+// v9 = ISQRT integer square root (M47); v8 = FUSE superoperator skeleton (M45);
 // v7 = MULFP/DIVFP fixed-point ops; v6 = OVER/SWAP stack shuffles;
 // v5 = bitwise ops; v4 = call frames; v3 = digest
-export const VERSION = 9;
+export const VERSION = 10;
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust

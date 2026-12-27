@@ -36,6 +36,7 @@ const STACK_EFFECT = {
   MULFP: -2,
   DIVFP: -2,
   FUSE: -2,
+  MULDIV: -3,
 };
 
 function stackEffect(ins) {

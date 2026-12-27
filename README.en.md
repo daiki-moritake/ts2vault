@@ -128,9 +128,11 @@ prints a **made-up number** like a de-obfuscation cost in money or hours. Detail
   rewrite instructions.
 - **Key rotation** — the decryption key can be rotated per session/build, so
   analyzing one blob does not carry over to other sessions.
-- **A type-safe input language** — `.ts2` is a real TypeScript subset. Anything
-  outside the subset becomes a compile error with line/column and a caret. In VS Code,
-  [two small files](docs/language.en.md#editor-completion-setup) give you completion.
+- **A type-safe input language** — `.ts2` is a real TypeScript subset. `Math.max(a, b)` and
+  `Math.round(a * b / c)` are written as in TypeScript, and give the same number as long as
+  it fits in an `i32`. Anything outside the subset becomes a compile error with line/column
+  and a caret. In VS Code, [two small files](docs/language.en.md#editor-completion-setup)
+  give you completion.
 - **Obfuscation measured & proven** — strength is not argued in prose: the project
   counts what the obfuscation adds to a default build and guards it in CI (①),
   surfaces what was applied (②), and checks that it did not break the logic, by proof
@@ -196,7 +198,7 @@ Anything outside the subset (floats, strings, undeclared variables, …) is a **
 names the line and the column:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 12:25)
+ts2vault: only integer literals are allowed (no floats); write `* 0.5` as `* 5 / 10`, inside Math.round() (line 12:25)
 
 12 |   score = grade(guess * 0.5);
                              ^
@@ -244,12 +246,12 @@ docs/                   documentation
 **Stable and tested, but pre-1.0 (not yet on npm).** 300+ compiler + 60+ Rust VM
 tests pass, and CI differential-fuzzes the reference implementation against the
 VM on every run. The browser tests of the packages run in Chromium, Firefox and WebKit
-(the engine of Safari). The bytecode is currently at **v9**. It is usable in
+(the engine of Safari). The bytecode is currently at **v10**. It is usable in
 production, but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
 <details>
-<summary>Implemented milestones (M1–M82)</summary>
+<summary>Implemented milestones (M1–M84)</summary>
 
 VM, layered obfuscation, tamper detection, key rotation, the `.ts2` language,
 CI with differential fuzzing, distribution, type definitions, DX. M36 resolves a
@@ -270,7 +272,8 @@ without Vite (M65), more recipes (M66), CI on GitHub-hosted runners and automati
 releases (M68–M71, M82), a more robust runtime and compiler (M72, M73), protection claims
 that match what a default build really ships (M74), a quickstart that CI runs and
 checks (M75), denser obfuscation by default (M76), and fixes for problems found in real
-apps (M77, M78).
+apps (M77, M78). Since the release: presets for the strength of the protection (M83), and
+more of TypeScript's own notation, such as `Math.*` (M84, bytecode v10).
 
 </details>
 

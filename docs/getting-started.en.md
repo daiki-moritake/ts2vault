@@ -25,15 +25,16 @@ let total: i32; // output: the price after the discount
 
 export function tick(): void {
   total = subtotal;
-  if (subtotal >= THRESHOLD) total -= (subtotal * PERCENT_OFF) / 100;
+  if (subtotal >= THRESHOLD) total -= Math.floor(subtotal * PERCENT_OFF / 100);
 }
 ```
 
 - **Put a value you want to hide in a `const`.** A state slot is not a secret, because the app's JS
   can read and write it.
 - **Every value is a 32-bit integer (`i32`).** There are no decimals, strings or objects. Count money
-  in its smallest unit, such as yen or cents, and write percentages as `/ 100` like above (a division
-  drops the remainder).
+  in its smallest unit, such as yen or cents, and write a percentage as `Math.floor(x * 8 / 100)`, or
+  with `Math.round()` to round to the nearest. The product may exceed 32 bits before it is divided
+  ([details](language.en.md#math)).
 - **You can hide the formula and its constants, not the result.** Somebody who tries many amounts and
   compares the results can work out where the discount starts. Decide what a customer really pays on
   a server.
@@ -48,7 +49,7 @@ Anything outside the subset stops the build, and the message gives the **line an
 at the spot with `^`. If you write the discount above as `subtotal * 0.08`, for example, you get:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 10:50)
+ts2vault: only integer literals are allowed (no floats); write `* 0.08` as `* 8 / 100`, inside Math.round() (line 10:50)
 
 10 |   if (subtotal >= THRESHOLD) total -= subtotal * 0.08;
                                                       ^

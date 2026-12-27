@@ -14,7 +14,7 @@
 // the real gate, and docs/language.md says what the language is. TypeScript also
 // has no way to accept a few things that `.ts2` does: the result of a comparison
 // or of `!` used as a number (`x = a > b`, `x = !a`), a character literal
-// (`'A'`), and a length on a `const` table (`const K: i32[3] = [...]`).
+// (`'A'`), and a size in the type of a `const` table (`const K: i32[3] = [...]`).
 
 /**
  * A 32-bit signed integer, the only value type in ts2vault. There are no floats,
@@ -26,10 +26,13 @@ declare type i32 = number;
 /**
  * State arrays. `let board: i32[9];` reads to TypeScript as "the type of
  * property 9 of i32", so numbers get an index signature here. That makes the
- * declaration, `board[i]`, `grid[r][c]` and `for (const x of board)` valid.
+ * declaration, `board[i]`, `grid[r][c]`, `board.length` and
+ * `for (const x of board)` valid.
  */
 interface Number {
   [index: number]: i32;
+  /** The declared size of a state array, a constant. */
+  readonly length: i32;
   [Symbol.iterator](): Iterator<i32>;
 }
 

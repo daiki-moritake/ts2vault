@@ -2,7 +2,7 @@
 
 **STATUS (2026-12-24): shipped.** The GO part (the pure-arithmetic superoperator
 `FUSE`) was implemented and turned on by default across M45-A…E; the bytecode is
-now **v9** (M45 took it v7→v8, M47's `ISQRT` v8→v9). The prose below is the
+now **v10** (M45 took it v7→v8, M47's `ISQRT` v8→v9, M84's `MULDIV` v9→v10). The prose below is the
 pre-implementation evaluation; the §7 implementation log records the final shape
 of each step (statements in the body like "VERSION 7", "VM stays v8", or "`h_fuse`
 is a stub" describe the state before the work landed).

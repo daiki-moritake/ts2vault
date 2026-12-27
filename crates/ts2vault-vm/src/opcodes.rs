@@ -100,10 +100,17 @@ pub enum Op {
     // every existing opcode keeps its canonical slot index (the layout
     // permutation depends on slot order).
     Isqrt, // [.. x] -> [.. floor(sqrt(x))]   (x < 0 -> 0; total, no trap)
+    // Rounded quotient of a product (M84): what `Math.round(a * b / d)` means. The
+    // product needs 64 bits, and the rounding needs the remainder, so neither can be
+    // had from Mul and Div. The rounding mode comes from the stack like MulFP's shift,
+    // so it ends up in the masked constant pool and not in the code. Appended at the
+    // end so every existing opcode keeps its canonical slot index (the layout
+    // permutation depends on slot order).
+    MulDiv, // [.. a b d m] -> [.. round_m(a*b / d)]   (i64 intermediate; traps on d==0)
 }
 
 /// Number of logical opcodes. Keep in sync with `Op`.
-pub const NUM_OPS: usize = 44;
+pub const NUM_OPS: usize = 45;
 
 /// All logical opcodes in canonical slot order (index == `Op as u8`).
 // rustfmt::skip keeps this as a hand-aligned table (opcodes grouped by role,
@@ -122,14 +129,16 @@ pub const LOGICAL: [Op; NUM_OPS] = [
     Op::MulFP, Op::DivFP,
     Op::Fuse,
     Op::Isqrt,
+    Op::MulDiv,
 ];
 
 /// Magic header bytes: "B2V\0"
 pub const MAGIC: [u8; 4] = [0x42, 0x32, 0x56, 0x00];
-// v9: Isqrt integer square root (M47); v8 = Fuse superoperator skeleton (M45);
+// v10: MulDiv rounded quotient (M84);
+// v9 = Isqrt integer square root (M47); v8 = Fuse superoperator skeleton (M45);
 // v7 = MulFP/DivFP fixed-point ops; v6 = OVER/SWAP stack shuffles;
 // v5 = bitwise ops; v4 = call frames; v3 = digest
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 
 /// Tamper-detection digest over a module's integrity-relevant bytes, keyed by
 /// `layout_seed` so it varies per build. Mirrored byte-for-byte in the JS

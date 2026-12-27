@@ -7,7 +7,7 @@ of each layer, see [security.en.md](security.en.md) (obfuscation / defense),
 [bytecode.en.md](bytecode.en.md) (VM spec), and [language.en.md](language.en.md)
 (`.ts2`).
 
-The bytecode is currently at **v9** (M45's `FUSE` took it v7→v8, M47's `ISQRT` v8→v9). Many milestones add obfuscation or language
+The bytecode is currently at **v10** (M45's `FUSE` took it v7→v8, M47's `ISQRT` v8→v9, M84's `MULDIV` v9→v10). Many milestones add obfuscation or language
 features without changing the VM or the bytecode format (compiler- or
 runtime-only).
 
@@ -98,6 +98,8 @@ runtime-only).
 | M80 | The weekly check of the obfuscated VM also searches its memory for decrypted code |
 | M81 | The browser tests of the packages (loading, workers, CSP, drawing) also run in Firefox and WebKit |
 | M82 | Automatic releases: once a new version is merged into main and CI has passed, CI creates the tag and the GitHub Release with the three tarballs and the changelog. `npm run release:prepare` prepares it ([releasing.en.md](releasing.en.md)) |
+| M83 | Presets for the strength of the protection, `profile` (`none`, `light`, `balanced`, `max`), and `overrides` to change it per file. A build that names none gets `balanced`, which is as strong as before |
+| M84 | More of TypeScript's own notation: [`Math.*`](language.en.md#math) such as `Math.max` and `Math.round(a * b / c)`, `x ** 2` for a runtime value, and the `.length` of an array. Rounding that would not give TypeScript's number is a build error that says what to write. A dedicated opcode, `MULDIV`, rounds the divisions. → bytecode **v10** |
 
 ## Public prep & ecosystem (in parallel with M40 onward)
 

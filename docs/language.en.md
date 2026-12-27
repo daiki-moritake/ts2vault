@@ -89,8 +89,8 @@ const PACKED: i32 = (1 << 4) | 2;   // earlier consts and min/max are usable too
 - `const NAME: i32 = <const-expr>;`. The initializer must be a **constant expression foldable at
   compile time** (integer literals, earlier-declared consts, `+ - * / % & | ^ << >> >>>`, `**`,
   comparisons, logical ops, `min`/`max`, `abs`/`sign`/`clamp`, `min3`/`max3`, `avg`, `mulfp`/`divfp`,
-  `tofp`/`fromfp`/`lerp`, `isqrt`). Runtime values (state, locals, arrays, function calls) are not
-  allowed.
+  `tofp`/`fromfp`/`lerp`, `isqrt`, [`Math.*`](#math), the `.length` of an array). Runtime values (state,
+  locals, array elements, function calls) are not allowed.
 - **Consumes no runtime slot**: the value is inlined at each reference. Naming a magic number
   costs nothing.
 - No reassignment. A constant expression containing `/0` or `%0` is a compile error.
@@ -110,8 +110,8 @@ enum State { Idle, Active, Done }      // 0, 1, 2
 - `enum Name { A, B = <const-expr>, C }`. Each member is a **compile-time i32 constant** and, like
   `const`, consumes no runtime slot. It auto-increments as in TS (unspecified = previous + 1,
   first = 0).
-- Reference it as `Name.Member` (the **only property access allowed** in this subset). It folds
-  like a const or literal as a value.
+- Reference it as `Name.Member`. It folds like a const or literal as a value. The only other uses of
+  `.` are the `.length` of an array and [`Math.*`](#math).
 - An explicit initializer is a constant expression (earlier members, consts and enums declared
   above, literals, operators). String members and runtime computation are not allowed. You cannot assign to or
   mutate the enum name itself.
@@ -130,6 +130,7 @@ const WEIGHT: i32[] = [FP, FP * 2, MASK & 7];  // each element may be a const-ex
   least one element is required.
 - Read it as `KEY[i]`, **written as ordinary TS**. This is the point of a `const` array: a lookup
   table that used to be a `keyAt(i)` `switch` function now reads like the TypeScript you'd write.
+  `KEY.length` is the number of elements, a constant too.
 - **Consumes no runtime slot.** Reads are expanded at compile time:
   - A **constant index** (`KEY[3]`) folds directly to that element's value. Out of range is a
     build error.
@@ -164,6 +165,10 @@ let grid: i32[8][8];    // multi-dimensional array, laid out contiguously row-ma
 - 1-D is `board[i]`; multi-dimensional is `grid[r][c]`, with dynamic indices. The index's
   **dimension count must match the declaration** (a partial index like `grid[r]` is not allowed).
   Multi-dimensional indices are converted to the row-major flat offset `base + r*C + c`.
+- **`board.length` is the declared number of elements**, a compile-time constant. Of a multi-dimensional
+  array, `grid.length` is the number of rows and `grid[0].length` the number of elements in a row. It
+  also works where a constant is required, as in `hash(buf, buf.length)`. (`for (const v of grid)` visits
+  every element, and a two-dimensional array has `grid.length * grid[0].length` of them.)
 - **Bounds checks**: each index is checked **per dimension** against `0 <= index < that dimension's
   length`. A **constant index** (literal, const, enum) is checked at compile time; out of range is
   a build error. A **runtime index** that is out of range or negative traps with `bad-global`. An
@@ -289,7 +294,7 @@ that points at the construct responsible.
 | Statement | Example |
 | --- | --- |
 | Assignment | `x = x - 1;` (the target may be parenthesized: `(x) = 0;`) |
-| Compound assignment | `x += 1;` `score *= 2;` (`+= -= *= /= %= &= \|= ^= <<= >>= >>>=`) |
+| Compound assignment | `x += 1;` `score *= 2;` (`+= -= *= /= %= **= &= \|= ^= <<= >>= >>>=`; the right side of `**=` is a constant) |
 | Increment/decrement | `i++;` `++i;` `i--;` `a[k]--;` (**statement only**) |
 | Array-element assignment | `board[i] = 5;` `grid[r][c] += 1;` (as in TS, the **index is evaluated first and exactly once**; its bounds check runs first even when the value can trap) |
 | Local declaration | `let t: i32 = a + b;` (**initializer required**; block-scoped as in TS, below) |
@@ -383,12 +388,14 @@ switch (state) {
 
 ## Expressions
 
-- Arithmetic: `+ - * / %` (integer division; `/0` traps with `div-by-zero`). Results wrap around at
-  32 bits, so `*` is TypeScript's `Math.imul`, not its `*` ([below](#unsigned-numbers)).
-- **Exponentiation `**` (constant expression only)**: only when **both operands are constant**,
-  like `2 ** 10`, it folds at compile time into 32-bit wrapping integer power (no VM instruction
-  added). **Runtime `**` is unsupported** (`x ** 2` is a compile error → use repeated multiplication
-  or a loop). Negative exponents are not allowed.
+- Arithmetic: `+ - * / %`. `/` drops the fraction, so `-7 / 2` is -3. To round in another way, write the
+  division inside `Math.floor()` or a similar function ([below](#math)). `/0` traps with `div-by-zero`.
+  Results wrap around at 32 bits, so `*` is TypeScript's `Math.imul`, not its `*`
+  ([below](#unsigned-numbers)).
+- **Exponentiation `**`**: `x ** 3`, `x **= 2`, `2 ** 10`. **The exponent must be a constant of 0 or
+  more**: a literal, a top-level `const` or an enum member, but not a `const` inside a function. (For
+  `2 ** n` with `n` from 0 to 30, write `1 << n`.) It wraps around at 32 bits like `*`, and expands to
+  multiplications such as `x * x` (no VM instruction added).
 - **Bitwise ops**: `& | ^ << >> >>>`. `>>` is arithmetic shift (sign-preserving), `>>>` is logical
   shift (zero fill). The shift amount is masked with `& 31` (same as JS). For bit packing, flags,
   fixed-point `>>8`, and so on. `x >>> 0` is a build error ([below](#unsigned-numbers)).
@@ -405,6 +412,8 @@ switch (state) {
   trap, and to a jump kept inside the expression otherwise (when it includes a function call, a
   runtime-valued `/` `%`, or an array read). Both add no VM instruction, and the observed behavior
   matches TS.
+- The `Math.*` functions with an integer result, such as `Math.max(a, b)` and `Math.round(a / b)`
+  ([below](#math)).
 - Built-ins: `min(a, b)` `max(a, b)`, `abs(x)` `sign(x)` `clamp(x, lo, hi)`, `min3(a,b,c)`
   `max3(a,b,c)`. All are **pure macros** that desugar into existing IR with no VM instruction or
   call frame (`abs`→`max(x,-x)`, `sign`→`(x>0)-(x<0)`, `clamp`→`min(max(x,lo),hi)`,
@@ -431,7 +440,7 @@ switch (state) {
     them.
   - None can be redefined; all fold as constants. **Note:** these names are now built-ins, so a
     user function of the same name is rejected (`'lerp' is a built-in and cannot be redefined`).
-- Integer square root `isqrt(x)` (M47) — `floor(sqrt(x))`, with `x < 0` giving `0` (a branch-free
+- Integer square root `isqrt(x)` (M47) — `Math.floor(Math.sqrt(x))`, with `x < 0` giving `0` (a branch-free
   sign mask). A total function that **never traps** over the whole domain. Its argument is evaluated
   exactly once, so a **function call is allowed**. It const-folds and cannot be redefined. Unlike the
   M46 helpers it cannot lower to existing IR (the bit-by-bit method has no finite expression-tree
@@ -462,6 +471,55 @@ switch (state) {
   **char literals `'A'`**, **enum members `E.M`**, parentheses, and const/state/local identifiers.
 - `++`/`--` are **not allowed in expressions** (statement only; `y = x++;` is an error).
 
+### `Math`
+
+The `Math.*` functions in the table below are written as in TypeScript. For the same integers they return
+the same number, as long as it fits in an i32. Rounding that would give another number is a build error.
+
+```ts
+const TAX_BPS: i32 = 880;   // 8.8% (1 is 0.01%)
+
+function withTax(cents: i32): i32 {
+  return cents + Math.round(cents * TAX_BPS / 10000);
+}
+
+function average(): i32 {
+  let sum: i32 = 0;
+  for (const v of board) sum += v;
+  return Math.floor(sum / board.length);
+}
+```
+
+| Form | Note |
+| --- | --- |
+| `Math.max(a, b, c)`, `Math.min(a, b, c)` | any number of arguments, but at least one |
+| `Math.abs(x)`, `Math.sign(x)`, `Math.imul(a, b)` | `Math.imul` is what `*` does here |
+| `Math.floor(a / b)`, `Math.ceil(a / b)`, `Math.round(a / b)`, `Math.trunc(a / b)` | also `a * b / c` |
+| `Math.floor(Math.sqrt(x))` | the same as `isqrt(x)`: 0 for a negative `x` |
+| `Math.pow(x, 3)` | the same as `x ** 3`; the exponent is a constant of 0 or more |
+
+- **Write the division to round directly inside the rounding function.** `-7 / 2` alone is -3, but
+  `Math.floor(-7 / 2)` is -4, as in TypeScript. An i32 variable cannot hold a fraction, so after
+  `const q = a / b;` there is nothing left for `Math.round(q)` to round. That is a build error. In the
+  functions that do not round, as in `Math.max(a / b, c)`, the `/` drops its fraction first, as it does
+  anywhere else.
+- **Divide once, as the last step.** Write `Math.round(a / b * 100)` as `Math.round(a * 100 / b)`, and
+  `Math.round(a / 100 / 12)` as `Math.round(a / (100 * 12))`. As they stand, the `/` on the way would
+  drop its fraction, so they are build errors.
+- **The one product that is divided may exceed an i32.** It is computed in 64 bits, so `withTax` above is
+  right for every amount whose result fits in an i32. In TypeScript, a product of 2^52 (about 4.5
+  quadrillion) or more can bring a rounding error, which it does not here. Everything else wraps around
+  at 32 bits as usual: the sum in `(a * b + c) / d`, the `a * b` in `a * b * c / d`, and the final result.
+- **Multiply by a ratio instead of a decimal.** Write `Math.round(x * 1.1)` as `Math.round(x * 11 / 10)`.
+- A literal that does not fit in an i32, such as `0xffffffff` or `-3000000000`, is a build error as an
+  argument, because the function would see another number. `Math.imul` takes it.
+- What is not listed here, such as `Math.random()`, `Math.sin()` and `Math.PI`, is a build error, which
+  says what to write instead.
+- Every argument is evaluated exactly once, left to right, so a function call is allowed in any of them.
+  All of this also works in constant expressions.
+- If you declare a variable, a function or an enum named `Math`, the name means that one, as in
+  TypeScript.
+
 ### Unsigned numbers
 
 TypeScript code writes `x >>> 0` to read a number as unsigned. An `i32` is always signed, so it would
@@ -472,12 +530,12 @@ compiler does not look into variables: `x >>> n` with `n = 0` compiles and keeps
 `n` is a `const` declared inside a function. What to write instead depends on what the number is for:
 
 - **Only its bits matter**, as in most hash functions: leave `>>> 0` out. `^ & | ~ << >> >>>`, `+ -`
-  and `Math.imul` (written `*` here) give the same 32 bits either way. So does `==`, provided that in
+  and `Math.imul` (as does `*` here) give the same 32 bits either way. So does `==`, provided that in
   TypeScript both sides are unsigned or both are signed.
 
   **A plain `*` in TypeScript is different**: it rounds a product beyond 2^53 and loses the low bits,
   which `*` here keeps. `h * 31` gives the same bits, but `(h * 16777619) >>> 0` and
-  `(s * 1103515245 + 12345) >>> 0` do not. If the two must agree, use `Math.imul` in TypeScript.
+  `(s * 1103515245 + 12345) >>> 0` do not. If the two must agree, write `Math.imul` in both.
 - **It must not be negative**, as with a random number or an index: clear the sign bit.
   `(x & 0x7fffffff) % n` is always from 0 to `n - 1`. For a negative `x` it can differ from what
   `(x >>> 0) % n` gives in TypeScript.
@@ -551,15 +609,15 @@ would put the protected constants into the wasm in plaintext, breaking obfuscati
 destructuring, spread, optional chaining `?.` (also on an index or a call), type arguments
 (`f<i32>(x)`, `i32<number>`), decorators, `declare`, `import`/`export` (except `tick`'s `export`).
 
-**Formatting constraints of the subset**: `++`/`--` as an expression (statement only), **runtime
-`**`** (constant expression only; `x ** 2` is not allowed), `x >>> 0` (see
-[Unsigned numbers](#unsigned-numbers)), `??` (nullish), the comma expression as
+**Formatting constraints of the subset**: `++`/`--` as an expression (statement only), an exponent that
+is not a constant (`2 ** n`), rounding without a division inside (`Math.round(x)`; see [`Math`](#math)),
+`x >>> 0` (see [Unsigned numbers](#unsigned-numbers)), `??` (nullish), the comma expression as
 a value (`x = (a, b)`; it is allowed in statement position and in `for` init/update), implicit
 fall-through of a non-empty `case` (empty cases are allowed), `var`, references within a TDZ /
 re-declaration in the same block, an initializer on state (top-level `let`), a function other than
 `tick()` with the return type omitted, calling an undefined function, default/optional/variadic
-parameters, type assertions to anything but `i32`, member access other than enum members (`a.b`),
-labeling anything other than a loop.
+parameters, type assertions to anything but `i32`, member access (`a.b`) other than enum members, the
+`.length` of an array and `Math.*`, labeling anything other than a loop.
 
 ## Error diagnostics
 
@@ -567,7 +625,7 @@ Anything outside the subset throws a `CompileError` whose message carries the **
 and a **caret excerpt** of the offending line:
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 13:25)
+ts2vault: only integer literals are allowed (no floats); write `* 0.5` as `* 5 / 10`, inside Math.round() (line 13:25)
 
 13 |   score = grade(guess * 0.5);
                              ^

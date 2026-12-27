@@ -102,6 +102,20 @@ test("built-ins and bitwise ops compute correctly (Clamp & bits)", async ({ page
   expect(s.slots.hiByte).toBe(130);
 });
 
+test("the Price example gives the amounts that JavaScript gives", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Price" }).click();
+  await compileRun(page);
+  await expect(page.locator("#status")).toContainText(/compiled/i);
+  const s = await pgState(page);
+  const subtotal = 3 * 1250 + 2 * 899 + 1 * 19999;
+  const tax = Math.round((subtotal * 880) / 10000);
+  expect(s.slots.subtotal).toBe(subtotal);
+  expect(s.slots.tax).toBe(tax);
+  expect(s.slots.total).toBe(subtotal + tax);
+  expect(s.slots.average).toBe(Math.round(subtotal / 6));
+});
+
 test("fixed-point helpers (tofp/fromfp/lerp/avg) compute correctly", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Fixed-point helpers" }).click();

@@ -41,10 +41,10 @@
       },
       "pricing-rules": {
         "growth": 2.33,
-        "p5": 2.03,
-        "p95": 2.69,
-        "bytes": 13851,
-        "bytesWithout": 6000
+        "p5": 2,
+        "p95": 2.62,
+        "bytes": 13662,
+        "bytesWithout": 5936
       },
       "quiz-grading": {
         "growth": 1.79,

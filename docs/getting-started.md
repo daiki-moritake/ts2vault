@@ -25,14 +25,16 @@ let total: i32; // 出力: 値引き後の金額
 
 export function tick(): void {
   total = subtotal;
-  if (subtotal >= THRESHOLD) total -= (subtotal * PERCENT_OFF) / 100;
+  if (subtotal >= THRESHOLD) total -= Math.floor(subtotal * PERCENT_OFF / 100);
 }
 ```
 
 - **隠したい値は `const` に書きます。** 状態スロットの値は、アプリの JS から読み書きできるので
   秘密にはなりません。
 - **値は 32 ビット整数（`i32`）だけです。** 小数・文字列・オブジェクトはありません。金額は円や
-  セントなどの最小単位で、割合は上のように `/ 100` で扱います（割り算の端数は切り捨て）。
+  セントなどの最小単位で扱い、割合は `Math.floor(x * 8 / 100)` のように書きます。四捨五入なら
+  `Math.round()` です。割る前の積は 32 ビットを超えてもかまいません
+  （[詳しく](language.md#math)）。
 - **隠せるのは式と定数で、計算結果は隠せません。** 金額をいくつも入れて結果を比べれば、値引きの
   始まる金額は推測できます。請求額の確定はサーバーで行ってください。
 
@@ -45,7 +47,7 @@ export function tick(): void {
 値引きを `subtotal * 0.08` と書くと、次のようになります。
 
 ```text
-ts2vault: only integer literals are allowed (no floats) (line 10:50)
+ts2vault: only integer literals are allowed (no floats); write `* 0.08` as `* 8 / 100`, inside Math.round() (line 10:50)
 
 10 |   if (subtotal >= THRESHOLD) total -= subtotal * 0.08;
                                                       ^
