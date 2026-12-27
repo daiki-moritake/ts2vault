@@ -431,7 +431,8 @@ test("buildStart errors clearly when the VM wasm is missing", async () => {
   assert.match(msg, /no\/such\/ts2vault_vm\.wasm/);
 });
 
-test("rotateSeed varies seeds per compile and writes a manifest", async () => {
+test("rotateSeed varies seeds per compile and writes a manifest", async (t) => {
+  t.mock.method(Math, "random", () => assert.fail("Math.random() is no source of seeds"));
   await withTmp(async (dir) => {
     const src = join(dir, "game.ts2");
     await writeFile(src, SRC);
@@ -447,10 +448,10 @@ test("rotateSeed varies seeds per compile and writes a manifest", async () => {
     await plugin.buildEnd.call({});
     const man = JSON.parse(await readFile(manifest, "utf8"));
     assert.equal(man.modules.length, 2);
-    for (const m of man.modules) {
-      assert.ok(Number.isInteger(m.seed));
-      assert.ok(Number.isInteger(m.layoutSeed));
-      assert.ok(Number.isInteger(m.flattenSeed));
+    const [x, y] = man.modules;
+    for (const name of ["seed", "layoutSeed", "flattenSeed", "hashSeed"]) {
+      assert.ok(Number.isInteger(x[name]) && Number.isInteger(y[name]), name);
+      assert.notEqual(x[name], y[name], name);
     }
   });
 });

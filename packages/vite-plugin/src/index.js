@@ -24,10 +24,10 @@
 //               fails if that does not work (see vm.js).
 //   wasmPath    Explicit override for where to find the wasm, regardless of the
 //               `wasm` mode's default location. Useful for custom build dirs.
-//   rotateSeed  If true, pick fresh random seeds PER BUILD (crypto + layout +
-//               flatten + hash) so two builds of the same source are different
-//               blobs, and a manifest of the seeds is written (see `manifest`).
-//               If false (default), the compiler still randomizes per invocation.
+//   rotateSeed  If true, write a manifest of the seeds of the build (see `manifest`),
+//               so that the same bytes can be built again. The seeds (crypto + layout +
+//               flatten + hash) are random for every build either way, so two builds of
+//               the same source are different blobs. Default: false.
 //   manifest    Path to write a JSON seed ledger to when rotateSeed is on.
 //               Default: "ts2vault-build-manifest.json" in the project root. It
 //               is private build output: the seeds in it help an analyst.
@@ -129,10 +129,6 @@ const NAME = "vite-plugin-ts2vault";
 // and the report are about the whole app. So the instance of a worker adds to the
 // lists of the one that builds the page, found by the page's config.
 const listsOf = new WeakMap();
-
-function rnd() {
-  return (Math.random() * 0xffffffff) >>> 0;
-}
 
 /**
  * @param {{
@@ -455,22 +451,13 @@ export default function ts2vault(opts = {}) {
       this.addWatchFile?.(file);
       const source = await readFile(file, "utf8");
 
-      // Per-build seed selection. When rotateSeed is on we choose the seeds here
-      // (and record them) so the whole build uses a known, logged set; otherwise
-      // we let the compiler randomize (still different every build). It has to be
-      // EVERY seed compile() would otherwise draw: with one missing, the ledger
-      // cannot reproduce the module.
-      const seeds = rotateSeed
-        ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd(), hashSeed: rnd() }
-        : {};
-
       // M83: resolve this file's protection profile + dials (base profile or a
       // matching override). The resolved concrete dials are recorded in the ledger
       // so a build is reproducible, and passed to compile() alongside the profile
       // name (the dials win in compile(), so the two always agree).
       const { name: profileName, resolved } = shapeFor(file);
       const shape = { profile: profileName, ...resolved };
-      const compileOpts = { ...seeds, ...shape, keyB: resolvedKeyB, nonce: resolvedNonce };
+      const compileOpts = { ...shape, keyB: resolvedKeyB, nonce: resolvedNonce };
       let compiled;
       try {
         compiled = compile(source, compileOpts);
@@ -485,6 +472,9 @@ export default function ts2vault(opts = {}) {
       const {
         module,
         seed,
+        layoutSeed,
+        flattenSeed,
+        hashSeed,
         nonce: usedNonce,
         globals,
         globalIndex,
@@ -514,10 +504,14 @@ export default function ts2vault(opts = {}) {
       const outSrcMap = (wantSrcMap ?? !isBuild) ? emitSrcMap(srcMap, source, isBuild) : [];
 
       if (rotateSeed) {
-        // Named like compile()'s options, so that an entry can be passed to it.
+        // Named like compile()'s options, so that an entry can be passed to it. It has to
+        // be EVERY seed compile() drew: with one missing, the module cannot be reproduced.
         lists.ledger.push({
           source: file,
-          ...seeds,
+          seed,
+          layoutSeed,
+          flattenSeed,
+          hashSeed,
           ...shape,
           nonce: usedNonce >>> 0,
           // Not the key itself: together with `seed`, which is in the bundle, it
