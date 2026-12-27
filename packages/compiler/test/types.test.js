@@ -27,10 +27,28 @@ const PKG_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DTS = join(PKG_ROOT, "types", "index.d.ts");
 
 const CONSUMER = `
-import { compile, CompileError, serializeArtifact, deserializeArtifact } from "@ts2vault/compiler";
-import type { CompileResult, CompileOptions, PortableArtifact, ArtifactLogic } from "@ts2vault/compiler";
+import {
+  compile, CompileError, serializeArtifact, deserializeArtifact,
+  PROFILES, PROFILE_NAMES, DEFAULT_PROFILE, resolveProfile,
+} from "@ts2vault/compiler";
+import type {
+  CompileResult, CompileOptions, PortableArtifact, ArtifactLogic,
+  ProtectionProfile, ProfileShape,
+} from "@ts2vault/compiler";
 
 const opts: CompileOptions = { seed: 1, flatten: false, flattenChunk: 3, nonce: 0 };
+// M83: protection profiles are part of the typed public surface.
+const profiled: CompileOptions = { profile: "max", fuseRate: 0.25 };
+const pnames: ProtectionProfile[] = PROFILE_NAMES;
+const def: ProtectionProfile = DEFAULT_PROFILE;
+const shape: ProfileShape = resolveProfile("light", { fuse: false });
+const maxShape: ProfileShape = PROFILES.max;
+const flat: boolean = shape.flatten;
+const depth: number = maxShape.splitDepth;
+console.log(profiled, pnames.length, def, flat, depth);
+// @ts-expect-error a profile must be one of the known preset names
+const badProfile: CompileOptions = { profile: "ultra" };
+console.log(badProfile);
 const reproducible: CompileOptions = { seed: 1, layoutSeed: 2, flattenSeed: 3, hashSeed: 4 };
 const tuned: CompileOptions = {
   weave: true, weaveRate: 0.1, splitDepth: 0, fuse: false, fuseRate: 0.5, srcMap: false,

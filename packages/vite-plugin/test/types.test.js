@@ -28,14 +28,21 @@ import { defineConfig, type Plugin } from "vite";
 const opts: Ts2VaultOptions = {
   wasm: "plain", wasmPath: "./vm.wasm", rotateSeed: true,
   manifest: "seeds.json", flatten: false, srcMap: true, keyB: 1234, nonce: 7,
-  weaveRate: 1 / 64, fuseRate: 1 / 8,
+  weave: true, weaveRate: 1 / 64, fuse: true, fuseRate: 1 / 8, splitDepth: 1,
+  profile: "max",
+  overrides: [
+    { include: "**/secret/**", profile: "max", fuseRate: 0.9 },
+    { include: /\\.hot\\.ts2$/, exclude: "**/vendor/**", profile: "light" },
+    { exclude: "**/debug/**", flatten: false },
+  ],
 };
 const p: Plugin = ts2vault(opts);
 const p2: Plugin = ts2vault(); // all options optional
 const p3: Plugin = ts2vault({ wasm: "/abs/path/to.wasm" }); // string path mode
+const p4: Plugin = ts2vault({ profile: "none" }); // build-wide profile only
 
 export default defineConfig({ plugins: [ts2vault(), ts2vault({ wasm: "obfuscated" })] });
-console.log(p.name, p2.name, p3.name);
+console.log(p.name, p2.name, p3.name, p4.name);
 
 // --- these MUST be rejected --------------------------------------------------
 // @ts-expect-error wasm mode must be a string
@@ -46,6 +53,12 @@ ts2vault({ rotateSeed: "yes" });
 ts2vault({ srcMap: "inline" });
 // @ts-expect-error unknown option is rejected
 ts2vault({ bogusOption: true });
+// @ts-expect-error profile must be one of the known preset names
+ts2vault({ profile: "ultra" });
+// @ts-expect-error an override's profile must be a known preset name
+ts2vault({ overrides: [{ include: "**/x", profile: "heavy" }] });
+// @ts-expect-error overrides must be an array
+ts2vault({ overrides: { include: "**/x" } });
 `;
 
 function tsconfig() {

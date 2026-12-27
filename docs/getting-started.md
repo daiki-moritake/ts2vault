@@ -92,6 +92,8 @@ export default defineConfig({
 | `report` | `false` | `true` なら、適用した難読化の集計（保護レポート）を出力する |
 | `reportFile` | `ts2vault-protection-report.json` | 保護レポートの出力先 |
 | `srcMap` | 開発時は `true`、本番ビルドは `false` | trap が起きた `.ts2` の行を引く表を出力するかどうか。本番でも `true` にする前に、[security.md の 7](security.md#7-限界正直に) を読んでください（解析の手がかりになります） |
+| `profile` | `"balanced"` | 保護の強さのプリセット。`"none"`（暗号化と命令並べ替えのみ）・`"light"`（軽め・速い）・`"balanced"`（既定。プリセットを指定しないビルドと同じバイト列）・`"max"`（重め）。下の各ダイヤルはこれを上書きします |
+| `overrides` | `[]` | ファイルごとに別のプリセット／ダイヤルを当てる配列。各要素は `{ include?, exclude?, profile?, ...ダイヤル }` で、`include`／`exclude` は Vite の `createFilter` パターン（glob か正規表現）で `.ts2` の絶対パスに照合します。**最初に一致した**要素が勝ちます。たとえば機密コアだけ `"max"`、残りは `"light"` にできます（正直な「役割別 VM」） |
 | `flatten` | `true` | `false` なら制御フローの平坦化をやめる（デバッグ用。保護は弱くなる） |
 | `weaveRate`・`fuseRate` | `1/16`・`1/2` | ダミー命令の割合と、演算を融合する割合。下げるとモジュールが小さく、`tick()` が速くなるが、難読化は薄くなる（[実測](design/deobf-cost-metric.md#2-量は何で決まり何を代償にするか)） |
 | `wasm` | `"plain"` | `"obfuscated"` で、難読化ビルドした VM を使う（Docker が必要。→ [tools/README.md](../tools/README.md)） |

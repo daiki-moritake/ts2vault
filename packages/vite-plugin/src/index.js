@@ -31,12 +31,20 @@
 //   manifest    Path to write a JSON seed ledger to when rotateSeed is on.
 //               Default: "ts2vault-build-manifest.json" in the project root. It
 //               is private build output: the seeds in it help an analyst.
-//   flatten     Passed through to the compiler (default true). false emits
-//               straight-line bytecode for debugging.
-//   weaveRate, fuseRate
-//               Passed through to the compiler (default 1/16 and 1/2): how densely
-//               dummy ops and handler fusion are applied. Lower means a smaller and
-//               faster module with less obfuscation in it.
+//   profile     Build-wide protection-STRENGTH preset: "none" | "light" |
+//               "balanced" (default) | "max". Expands to the obfuscation dials
+//               below. A strength dial on the one VM, not a different VM/cipher.
+//   overrides   Per-file profile selection: an array of
+//               { include?, exclude?, profile?, ...dials } where include/exclude
+//               are Vite createFilter patterns (glob/RegExp) matched on the .ts2
+//               path; the first match wins. Lets a sensitive core be "max" while
+//               the rest stays "light" — the honest "role-based VM".
+//   flatten     Passed through to the compiler. Overrides the profile's choice.
+//               false emits straight-line bytecode for debugging.
+//   weave, weaveRate, fuse, fuseRate, splitDepth
+//               Passed through to the compiler; each overrides the profile's
+//               value. Lower rates / shallower split mean a smaller and faster
+//               module with less obfuscation in it.
 //   srcMap      Whether the module carries the table that turns a trap into a
 //               .ts2 line. Default: in dev only. The table tells the code that
 //               came from the source apart from the decoys, so a production
@@ -44,7 +52,8 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve, isAbsolute, basename, posix, relative } from "node:path";
-import { compile, parseU32, DEFAULT_KEY_B } from "./compiler.js";
+import { createFilter } from "vite";
+import { compile, parseU32, DEFAULT_KEY_B, resolveProfile, PROFILE_NAMES } from "./compiler.js";
 import { selectVm, opens } from "./vm.js";
 
 // Match the `vault` query flag anywhere in the id's query string. Vite reorders
@@ -131,9 +140,18 @@ function rnd() {
  *   wasmPath?: string,
  *   rotateSeed?: boolean,
  *   manifest?: string,
+ *   profile?: "none"|"light"|"balanced"|"max",
+ *   overrides?: Array<{ include?: string|RegExp|Array<string|RegExp>,
+ *     exclude?: string|RegExp|Array<string|RegExp>,
+ *     profile?: "none"|"light"|"balanced"|"max",
+ *     flatten?: boolean, weave?: boolean, weaveRate?: number,
+ *     fuse?: boolean, fuseRate?: number, splitDepth?: number }>,
  *   flatten?: boolean,
+ *   weave?: boolean,
  *   weaveRate?: number,
+ *   fuse?: boolean,
  *   fuseRate?: number,
+ *   splitDepth?: number,
  *   srcMap?: boolean,
  *   keyB?: number|string,
  *   nonce?: number|string,
@@ -141,6 +159,17 @@ function rnd() {
  *   report?: boolean,
  *   reportFile?: string,
  * }} [opts]
+ *   `profile` (M83, default "balanced") is the build-wide protection-STRENGTH
+ *   preset — "none" | "light" | "balanced" | "max" — expanding to the obfuscation
+ *   dials (flatten/weave/fuse/split). It is a strength dial on the one VM, not a
+ *   different VM or cipher (docs/security.md §10). `overrides` applies a different
+ *   profile (or dials) to .ts2 files matched by path, so a sensitive core can get
+ *   `max` while the rest stays light: each entry is
+ *   `{ include?, exclude?, profile?, ...dials }`, include/exclude are Vite
+ *   createFilter patterns (glob or RegExp) matched against the absolute .ts2 path,
+ *   and the FIRST matching override wins. An unknown profile or a malformed
+ *   override fails the build. Any individual dial (flatten/weave/weaveRate/fuse/
+ *   fuseRate/splitDepth), build-wide or per-override, still wins over the profile.
  *   `keyB` is the split-key secret (M7-A) that must match the value baked into
  *   the VM wasm (its build.rs `TS2VAULT_KEY_B`). Resolution order: this option,
  *   else `process.env.TS2VAULT_KEY_B` (decimal or 0x-hex), else the compiler's
@@ -183,9 +212,14 @@ export default function ts2vault(opts = {}) {
     wasmPath,
     rotateSeed = false,
     manifest = "ts2vault-build-manifest.json",
-    flatten = true,
+    profile,
+    overrides = [],
+    flatten,
+    weave,
     weaveRate,
+    fuse,
     fuseRate,
+    splitDepth,
     srcMap: wantSrcMap,
     keyB,
     nonce,
@@ -193,6 +227,66 @@ export default function ts2vault(opts = {}) {
     report = false,
     reportFile = "ts2vault-protection-report.json",
   } = opts;
+
+  // M83: resolve the protection shape per .ts2 file. `profile` (default
+  // "balanced") is the build-wide baseline; `overrides` lets a file match a
+  // heavier or lighter profile by path (the honest "role-based VM": a strength
+  // dial per role, on the one VM). Each override is
+  //   { include, exclude, profile?, flatten?, weave?, weaveRate?, fuse?, fuseRate?, splitDepth? }
+  // where include/exclude are Vite createFilter patterns (glob or RegExp) matched
+  // against the absolute .ts2 path. The FIRST override whose filter matches wins;
+  // its explicit dials override its (or the base) profile. Validate everything up
+  // front so a typo in a profile name or a malformed override fails the build
+  // immediately, not silently.
+  if (profile !== undefined && !PROFILE_NAMES.includes(profile)) {
+    throw new Error(
+      `[ts2vault] unknown { profile }: ${JSON.stringify(profile)}; expected one of ${PROFILE_NAMES.join(", ")}`,
+    );
+  }
+  if (!Array.isArray(overrides)) {
+    throw new Error(
+      "[ts2vault] { overrides } must be an array of { include/exclude, profile, ... }",
+    );
+  }
+  const compiledOverrides = overrides.map((ov, i) => {
+    if (!ov || typeof ov !== "object") {
+      throw new Error(`[ts2vault] overrides[${i}] must be an object`);
+    }
+    if (ov.include === undefined && ov.exclude === undefined) {
+      throw new Error(
+        `[ts2vault] overrides[${i}] needs an { include } or { exclude } pattern (glob or RegExp)`,
+      );
+    }
+    if (ov.profile !== undefined && !PROFILE_NAMES.includes(ov.profile)) {
+      throw new Error(
+        `[ts2vault] overrides[${i}].profile is ${JSON.stringify(ov.profile)}; expected one of ${PROFILE_NAMES.join(", ")}`,
+      );
+    }
+    // createFilter(include, exclude): with include undefined it matches everything
+    // not excluded; so require include when there is no exclude (checked above).
+    return { filter: createFilter(ov.include, ov.exclude), ov };
+  });
+
+  // Resolve the obfuscation dials for one .ts2 file: the first matching override's
+  // profile (else the build-wide `profile`), then that override's explicit dials,
+  // then the build-wide explicit dials (so a top-level `fuseRate` still applies
+  // unless an override sets its own). resolveProfile() lives in the compiler, so
+  // the plugin and compile() agree on exactly what a profile means.
+  const shapeFor = (file) => {
+    const hit = compiledOverrides.find(({ filter }) => filter(file));
+    const name = hit?.ov.profile ?? profile; // may be undefined -> compiler default
+    const dials = {};
+    for (const dial of ["flatten", "weave", "weaveRate", "fuse", "fuseRate", "splitDepth"]) {
+      // build-wide explicit dial first, then the override's own (override wins)
+      const buildWide = { flatten, weave, weaveRate, fuse, fuseRate, splitDepth }[dial];
+      if (buildWide !== undefined) dials[dial] = buildWide;
+      if (hit && hit.ov[dial] !== undefined) dials[dial] = hit.ov[dial];
+    }
+    // Resolve here too, so the ledger/report records the concrete shape; compile()
+    // resolves again from (profile + dials), landing on the same values.
+    const resolved = resolveProfile(name, dials);
+    return { name: name ?? "balanced", resolved };
+  };
 
   // Resolve keyB and nonce once: explicit option > env > default. An invalid
   // value stops the build here. Going on with a mangled key would ship modules
@@ -370,7 +464,12 @@ export default function ts2vault(opts = {}) {
         ? { seed: rnd(), layoutSeed: rnd(), flattenSeed: rnd(), hashSeed: rnd() }
         : {};
 
-      const shape = { flatten, weaveRate, fuseRate };
+      // M83: resolve this file's protection profile + dials (base profile or a
+      // matching override). The resolved concrete dials are recorded in the ledger
+      // so a build is reproducible, and passed to compile() alongside the profile
+      // name (the dials win in compile(), so the two always agree).
+      const { name: profileName, resolved } = shapeFor(file);
+      const shape = { profile: profileName, ...resolved };
       const compileOpts = { ...seeds, ...shape, keyB: resolvedKeyB, nonce: resolvedNonce };
       let compiled;
       try {
@@ -590,6 +689,7 @@ export function formatReport(file, r) {
   const lines = [
     // With flattening on, realOps includes the dispatcher and the decoy arms.
     `[ts2vault] ${name} — protection report (${r.realOps} VM ops${r.flattenEnabled ? ", dispatcher and decoys included" : ""})`,
+    row("profile", r.profile),
     row("control-flow flattening", on(r.flattenEnabled)),
     row("MBA substitutions", String(r.mbaRewrites)),
     row("handler fusion (FUSE)", String(r.fuseEmitted) + (r.fuseEnabled ? "" : " (disabled)")),

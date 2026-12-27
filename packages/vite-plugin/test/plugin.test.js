@@ -539,6 +539,7 @@ test("M24: the published package includes the VM wasm (npm pack contents)", asyn
 
 test("M54: formatReport renders the applied obfuscation with the dynamic-tracing caveat", () => {
   const r = {
+    profile: "balanced",
     realOps: 146,
     fuseEmitted: 7,
     mbaRewrites: 89,
@@ -558,6 +559,7 @@ test("M54: formatReport renders the applied obfuscation with the dynamic-tracing
   };
   const out = formatReport("/x/game.ts2", r);
   assert.match(out, /game\.ts2 — protection report \(146 VM ops, dispatcher and decoys included\)/);
+  assert.match(out, /profile\s+: balanced/);
   assert.match(out, /MBA substitutions\s+: 89/);
   assert.match(out, /handler fusion \(FUSE\)\s+: 7/);
   assert.match(out, /plaintext immediates surviving: 0/);
@@ -631,4 +633,167 @@ test("M54: report:true writes ts2vault-protection-report.json and keeps module b
     assert.ok(withReport, "module blob still present with report:true");
     assert.ok(noReport.length > 40 && withReport[1].length > 40, "both are real modules");
   });
+});
+
+// --- M83: protection profiles + per-file overrides ---------------------------
+
+// Build several .ts2 files through ONE plugin instance with rotateSeed on, then
+// return the seed ledger keyed by source path. The ledger records each file's
+// resolved shape (profile name + concrete dials), so it is the cleanest window
+// onto what shapeFor() decided per file — no stderr scraping needed.
+async function ledgerFor(opts, files) {
+  return withTmp(async (dir) => {
+    const manifest = join(dir, "manifest.json");
+    const plugin = ts2vault({
+      wasmPath: WASM,
+      allowDefaultKeyB: true,
+      rotateSeed: true,
+      manifest,
+      ...opts,
+    });
+    plugin.configResolved({ root: dir, command: "build" });
+    const ctx = {
+      emitFile: () => "REF",
+      warn: () => {},
+      error: (m) => {
+        throw new Error(typeof m === "string" ? m : m.message);
+      },
+    };
+    await plugin.buildStart.call(ctx);
+    const paths = {};
+    for (const [name, src] of Object.entries(files)) {
+      const p = join(dir, name);
+      await writeFile(p, src);
+      paths[name] = p;
+      await plugin.load.call(ctx, p + "?import&vault");
+    }
+    await plugin.buildEnd.call(ctx);
+    const man = JSON.parse(await readFile(manifest, "utf8"));
+    const byName = {};
+    for (const [name, p] of Object.entries(paths)) {
+      byName[name] = man.modules.find((m) => m.source === p);
+    }
+    return byName;
+  });
+}
+
+test("M83: an overrides entry applies a heavier profile to the files whose path matches", async () => {
+  // Build-wide "light"; the secret core matches an override that lifts it to "max".
+  const led = await ledgerFor(
+    { profile: "light", overrides: [{ include: "**/secret.ts2", profile: "max" }] },
+    { "secret.ts2": SRC, "ui.ts2": SRC },
+  );
+  assert.equal(led["secret.ts2"].profile, "max", "the matched file uses the override's profile");
+  assert.equal(led["ui.ts2"].profile, "light", "an unmatched file uses the build-wide profile");
+  // The resolved dials follow the profile: max splits deeper than light.
+  assert.ok(
+    led["secret.ts2"].splitDepth > led["ui.ts2"].splitDepth,
+    "max resolves a deeper split than light",
+  );
+});
+
+test("M83: the FIRST matching override wins", async () => {
+  const led = await ledgerFor(
+    {
+      profile: "none",
+      overrides: [
+        { include: "**/*.ts2", profile: "light" }, // matches everything first
+        { include: "**/secret.ts2", profile: "max" }, // never reached
+      ],
+    },
+    { "secret.ts2": SRC },
+  );
+  assert.equal(led["secret.ts2"].profile, "light", "first matching override wins, not a later one");
+});
+
+test("M83: with no profile and no matching override, a file falls back to the default (balanced)", async () => {
+  const led = await ledgerFor(
+    { overrides: [{ include: "**/secret.ts2", profile: "max" }] },
+    { "secret.ts2": SRC, "plain.ts2": SRC },
+  );
+  assert.equal(led["secret.ts2"].profile, "max");
+  assert.equal(led["plain.ts2"].profile, "balanced", "default profile when nothing names one");
+});
+
+test("M83: an explicit dial on an override wins over its profile; build-wide dials apply otherwise", async () => {
+  const led = await ledgerFor(
+    {
+      profile: "max",
+      splitDepth: 1, // build-wide dial override
+      overrides: [{ include: "**/core.ts2", profile: "max", fuse: false }],
+    },
+    { "core.ts2": SRC, "rest.ts2": SRC },
+  );
+  // core: max profile, but fuse forced off by the override's own dial.
+  assert.equal(led["core.ts2"].profile, "max");
+  assert.equal(led["core.ts2"].fuse, false, "override's explicit fuse:false wins over max");
+  // Both files get the build-wide splitDepth:1 (neither override set its own).
+  assert.equal(
+    led["core.ts2"].splitDepth,
+    1,
+    "build-wide splitDepth applies to the override file too",
+  );
+  assert.equal(
+    led["rest.ts2"].splitDepth,
+    1,
+    "build-wide splitDepth applies to the non-override file",
+  );
+});
+
+test("M83: report:true prints the resolved profile name per module", async () => {
+  await withTmp(async (dir) => {
+    const src = join(dir, "secret.ts2");
+    await writeFile(src, SRC);
+    const plugin = ts2vault({
+      wasmPath: WASM,
+      allowDefaultKeyB: true,
+      report: true,
+      reportFile: join(dir, "r.json"),
+      profile: "light",
+      overrides: [{ include: "**/secret.ts2", profile: "max" }],
+    });
+    plugin.configResolved({ root: dir, command: "build" });
+    const ctx = {
+      emitFile: () => "REF",
+      warn: () => {},
+      error: (m) => {
+        throw new Error(typeof m === "string" ? m : m.message);
+      },
+    };
+    const errs = [];
+    const orig = console.error;
+    console.error = (m) => errs.push(String(m));
+    try {
+      await plugin.buildStart.call(ctx);
+      await plugin.load.call(ctx, src + "?import&vault");
+      await plugin.buildEnd.call(ctx);
+    } finally {
+      console.error = orig;
+    }
+    const report = errs.find((e) => e.includes("protection report"));
+    assert.ok(report, "a protection report was printed");
+    assert.match(report, /profile\s+: max/, "the override's profile is shown in the report");
+    // The JSON report also carries the profile.
+    const parsed = JSON.parse(await readFile(join(dir, "r.json"), "utf8"));
+    assert.equal(parsed.modules[0].profile, "max");
+  });
+});
+
+test("M83: an unknown build-wide profile fails the build with a clear message", () => {
+  assert.throws(
+    () => ts2vault({ profile: "ultra" }),
+    /unknown \{ profile \}.*ultra.*none.*light.*balanced.*max/is,
+  );
+});
+
+test("M83: a malformed override fails the build", () => {
+  assert.throws(() => ts2vault({ overrides: {} }), /overrides.*must be an array/i);
+  assert.throws(
+    () => ts2vault({ overrides: [{ profile: "max" }] }),
+    /needs an \{ include \} or \{ exclude \} pattern/i,
+  );
+  assert.throws(
+    () => ts2vault({ overrides: [{ include: "**/x", profile: "heavy" }] }),
+    /overrides\[0\]\.profile.*heavy.*none.*light.*balanced.*max/is,
+  );
 });

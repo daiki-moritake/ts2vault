@@ -20,14 +20,25 @@ import { Assembler, CodeTooLarge, DEFAULT_SPLIT_DEPTH, MAX_CODE_BYTES } from "./
 import { stackNeed, codeByFunction, STACK_CAP, STACK_RESERVE } from "./limits.js";
 import { xorInPlace, keySchedule3, DEFAULT_KEY_B } from "./crypto.js";
 import { VERSION } from "./opcodes.js";
+import { resolveProfile, DEFAULT_PROFILE } from "./profiles.js";
 
 /**
  * @param {string} source  ts2vault logic source
  * @param {{ seed?: number, layoutSeed?: number, flattenSeed?: number,
- *           hashSeed?: number, keyB?: number, nonce?: number, flatten?: boolean,
+ *           hashSeed?: number, keyB?: number, nonce?: number,
+ *           profile?: "none"|"light"|"balanced"|"max", flatten?: boolean,
  *           flattenChunk?: number, weave?: boolean, weaveRate?: number,
  *           splitDepth?: number, fuse?: boolean, fuseRate?: number,
  *           srcMap?: boolean }} [opts]
+ *   `profile` (M83, default "balanced") is a named protection-STRENGTH preset
+ *   that expands to the obfuscation dials below: "none" (encryption + opcode
+ *   permutation only — no flatten/weave/fuse/split), "light" (flatten on, sparse
+ *   weave/fuse, shallow split — cheap, for hot code), "balanced" (the historical
+ *   default; a build naming no profile is byte-identical to one from before
+ *   profiles existed), "max" (heavy flatten/weave/fuse/split — for a rarely-run
+ *   sensitive core). Any individual dial passed explicitly WINS over the profile,
+ *   so the per-dial API below is unchanged. It is a strength dial on the one VM,
+ *   not a different VM or cipher (see docs/security.md §10).
  *   `seed` drives at-rest encryption (this is `seedA`, which rides in the
  *   bundle); `layoutSeed` drives the per-build opcode permutation; `flattenSeed`
  *   drives control-flow flattening; `hashSeed` (M43-B) keys the hash() finalizer
@@ -107,27 +118,41 @@ export function compile(source, opts = {}) {
   const keyB = opts.keyB !== undefined ? opts.keyB >>> 0 : DEFAULT_KEY_B;
   const nonce = opts.nonce !== undefined ? opts.nonce >>> 0 : 0;
 
-  const asmOpts = {};
-  if (opts.weave !== undefined) asmOpts.weave = opts.weave;
-  if (opts.weaveRate !== undefined) asmOpts.weaveRate = opts.weaveRate;
-  if (opts.splitDepth !== undefined) asmOpts.splitDepth = opts.splitDepth;
-  if (opts.fuse !== undefined) asmOpts.fuse = opts.fuse;
-  if (opts.fuseRate !== undefined) asmOpts.fuseRate = opts.fuseRate;
-  const asm = new Assembler(program.globals.length, layoutSeed, asmOpts);
+  // M83: resolve the protection profile into the concrete obfuscation dials.
+  // `profile` (default "balanced") picks a baseline; any dial passed explicitly
+  // (flatten/weave/weaveRate/fuse/fuseRate/splitDepth) still wins over it, so the
+  // old per-dial API keeps working unchanged. "balanced" reproduces the historical
+  // defaults exactly, so a build that names no profile is byte-identical to before.
+  const shape = resolveProfile(opts.profile, {
+    flatten: opts.flatten,
+    weave: opts.weave,
+    weaveRate: opts.weaveRate,
+    fuse: opts.fuse,
+    fuseRate: opts.fuseRate,
+    splitDepth: opts.splitDepth,
+  });
+  const asm = new Assembler(program.globals.length, layoutSeed, {
+    weave: shape.weave,
+    weaveRate: shape.weaveRate,
+    splitDepth: shape.splitDepth,
+    fuse: shape.fuse,
+    fuseRate: shape.fuseRate,
+  });
   let plaintext;
   try {
     const linear = generate(program);
     checkStack(program, linear, asm.splitDepth);
     // Control-flow flattening on by default: scrambles the program into a
     // dispatcher loop so the bytecode's structure isn't readable linearly.
-    const instrs =
-      opts.flatten === false
-        ? linear
-        : flatten(
-            program,
-            flattenSeed,
-            opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {},
-          );
+    // `shape.flatten` comes from the resolved profile (an explicit `flatten`
+    // option still overrides it, via resolveProfile above).
+    const instrs = !shape.flatten
+      ? linear
+      : flatten(
+          program,
+          flattenSeed,
+          opts.flattenChunk !== undefined ? { chunk: opts.flattenChunk } : {},
+        );
     plaintext = asm.assemble(instrs);
   } catch (e) {
     if (e instanceof CodeTooLarge || isStackOverflow(e)) throw oversize(e, source);
@@ -137,11 +162,15 @@ export function compile(source, opts = {}) {
 
   // M54: protection report. The assembler counted what each obfuscation pass did
   // (a side channel; never in the module bytes). compile() adds the facts it owns
-  // — flattening (decided here) and the split-key at-rest encryption — so a build
-  // tool can show "what protection was applied" with the dynamic-tracing caveat.
+  // — the resolved profile, flattening (decided here) and the split-key at-rest
+  // encryption — so a build tool can show "what protection was applied" with the
+  // dynamic-tracing caveat. `profile` is the name as resolved (default when none
+  // was named); an explicit dial override can still make the shape differ from the
+  // named profile's baseline, which is why the per-pass counts are also reported.
   const report = {
     ...asm.report,
-    flattenEnabled: opts.flatten !== false,
+    profile: opts.profile === undefined ? DEFAULT_PROFILE : opts.profile,
+    flattenEnabled: shape.flatten,
     encryption: "split-key (seedA in bundle + seedB in wasm)",
     bytecodeVersion: VERSION,
   };
@@ -224,3 +253,9 @@ export { serializeArtifact, deserializeArtifact, ARTIFACT_FORMAT } from "./artif
 // goes stale when a new opcode bumps it. See src/opcodes.js. (Imported at the top
 // for compile()'s report; re-exported here as part of the public API.)
 export { VERSION };
+
+// M83: protection profiles — named strength presets for compile()'s `profile`
+// option, and the resolver that expands a name (+ explicit dial overrides) into
+// the concrete dials. Re-exported so a build tool (the Vite plugin, the CLI) can
+// list the profile names and resolve them the same way compile() does.
+export { PROFILES, PROFILE_NAMES, DEFAULT_PROFILE, resolveProfile } from "./profiles.js";
