@@ -257,6 +257,12 @@ VM on every run. The browser tests of the packages run in Chromium, Firefox and 
 production, but the public API may change before 1.0. See
 [docs/ROADMAP.en.md](docs/ROADMAP.en.md).
 
+The code and the documents are written together with AI (Claude). The reference
+implementation behind the checks is separate code from the compiler, but not the work of a
+different person or team. To show that the check can find a mistake, every `npm run certify`
+also compares a VM whose results were altered on purpose, and has to reject it (CI's tests run
+this too).
+
 <details>
 <summary>Implemented milestones (M1–M85)</summary>
 
