@@ -7,10 +7,10 @@
 no install. Write `.ts2`, compile and run it live, and inspect the obfuscated
 bytecode (Japanese / English toggle; locally, `npm run playground`).
 
-**A client-side logic-protection toolchain that mechanically proves its
+**A client-side logic-protection toolchain that mechanically checks its
 obfuscation did not break your logic.** It seals the integer logic you want to
 protect inside an encrypted custom bytecode + a homegrown wasm VM, and uses an
-independent implementation and an SMT solver to check that the result did not
+independent implementation and an SMT solver to verify the result did not
 change — failing CI if it ever does. It also measures how much obfuscation it added.
 
 Write the logic you want to protect in a subset of TypeScript (`.ts2`). At build
