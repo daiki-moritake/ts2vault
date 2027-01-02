@@ -2,6 +2,12 @@
 
 日本語: **[f64-floats.md](f64-floats.md)**
 
+> **Decided (§3).** The **S2 (a separate stack)** this note preferred in §3 is **adopted** for the
+> `"use vault"` design (protecting existing TS as it is) too. S3 (an f64 as two i32 words on the
+> existing stack) was reconsidered, but S2 wins: value handling is clear and it avoids the
+> 2-slot-accounting bug source (a higher implementation cost is acceptable). How it was decided is in
+> [use-vault.en.md](use-vault.en.md) §3.
+>
 > **Status: proposal (not implemented).** This is a decision document for a
 > GO/NO-GO call, not a finalized spec. If we decide to build it, this note is the
 > starting point; if we decide not to, it's the record of *why we stay i32-only*.
