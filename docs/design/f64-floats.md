@@ -5,6 +5,11 @@ English: **[f64-floats.en.md](f64-floats.en.md)**
 > **ステータス: 提案（未実装）。** これは GO/NO-GO を判断するための設計文書であり、
 > 仕様の確定ではない。実装に進むと決めたらこのメモが出発点になり、進めないと決めたら
 > 「なぜ i32 のみに留めるか」の記録になる。
+>
+> **改定あり（§3）。** 本メモは §3 で **S2（別スタック）**を推したが、`"use vault"`（既存 TS を
+> そのまま保護）の文脈では **S3（f64 を i32 2 語で既存スタックに載せる）**に改める。i32 用の
+> マスク定数・digest・CALL/RET 機構をそのまま再利用できるため。判断の差分は
+> [use-vault.md](use-vault.md) §3。
 
 関連: [language.md](../language.md)（現状の型）・[bytecode.md](../bytecode.md)（命令仕様）・
 [security.md](../security.md)（難読化＝核心）・[architecture.md](../architecture.md)。

@@ -2,6 +2,11 @@
 
 日本語: **[f64-floats.md](f64-floats.md)**
 
+> **Revised (§3).** This note preferred **S2 (a separate stack)** in §3, but in the context of
+> `"use vault"` (protecting existing TS as it is) we change that to **S3 (an f64 as two i32 words on
+> the existing stack)**, because it reuses the i32 masking, digest and CALL/RET machinery unchanged.
+> The difference is in [use-vault.en.md](use-vault.en.md) §3.
+>
 > **Status: proposal (not implemented).** This is a decision document for a
 > GO/NO-GO call, not a finalized spec. If we decide to build it, this note is the
 > starting point; if we decide not to, it's the record of *why we stay i32-only*.
