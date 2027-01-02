@@ -3,6 +3,9 @@
 [![CI](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml/badge.svg)](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+**Protect the skill and the work of the people who make things.** ts2vault protects the logic
+you came up with, and keeps it correct while it does.
+
 🎮 **[Try it in your browser (playground)](https://daiki-moritake.github.io/ts2vault/)** —
 no install. Write `.ts2`, compile and run it live, and inspect the obfuscated
 bytecode (Japanese / English toggle; locally, `npm run playground`).
@@ -226,7 +229,7 @@ ts2vault: only integer literals are allowed (no floats); write `* 0.5` as `* 5 /
 | [bytecode.en.md](docs/bytecode.en.md)               | Custom bytecode / VM specification                                |
 | [architecture.en.md](docs/architecture.en.md)       | Internal structure (roles, pipeline, boundary)                    |
 | [ci.en.md](docs/ci.en.md)                           | CI & headless execution (commands, env vars, fork CI)             |
-| [ROADMAP.en.md](docs/ROADMAP.en.md)                 | Implementation history (milestones)                               |
+| [ROADMAP.en.md](docs/ROADMAP.en.md)                 | What comes next, and the implementation history (milestones)      |
 | [CHANGELOG.en.md](CHANGELOG.en.md)                  | Per-release changes (Keep a Changelog)                            |
 | [design/](docs/design/)                             | Design notes (GO/NO-GO evaluations, rejection rationale)          |
 

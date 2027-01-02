@@ -2,6 +2,23 @@
 
 日本語: **[concepts.md](concepts.md)**
 
+## What we believe
+
+**Protect the skill and the work of the people who make things.**
+
+Somebody spent time thinking up your logic, trying it and fixing it. ts2vault is a tool that
+protects that logic **and keeps it correct**. That protection must not change a result matters to
+us as much as how strong the protection is.
+
+Three rules follow from this:
+
+- **Never change a result silently.** Code that cannot give the same result is a build error that
+  says what to write instead.
+- **Claim only what it does.** Protection makes analysis take more work; it does not make it
+  impossible. The docs state the limits too ([security.en.md](security.en.md)).
+- **Do not make more work for the people it protects.** Today you have to rewrite the part you want
+  to protect. Reducing that is our first priority ([what comes next](ROADMAP.en.md#what-comes-next)).
+
 ## The problem
 
 Putting an app's logic on the client (the browser) is fast and avoids server

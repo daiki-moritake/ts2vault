@@ -2,14 +2,39 @@
 
 日本語: **[ROADMAP.md](ROADMAP.md)**
 
-The list of ts2vault implementation milestones. All are implemented. For details
-of each layer, see [security.en.md](security.en.md) (obfuscation / defense),
+[What comes next](#what-comes-next) for ts2vault, and the list of implementation milestones.
+Everything in the tables with an "M" is implemented. For details of each layer, see [security.en.md](security.en.md) (obfuscation / defense),
 [bytecode.en.md](bytecode.en.md) (VM spec), and [language.en.md](language.en.md)
 (`.ts2`).
 
 The bytecode is currently at **v10** (M45's `FUSE` took it v7→v8, M47's `ISQRT` v8→v9, M84's `MULDIV` v9→v10). Many milestones add obfuscation or language
 features without changing the VM or the bytecode format (compiler- or
 runtime-only).
+
+## What comes next
+
+The goal is [what we believe](concepts.en.md#what-we-believe): protect the skill and the work of the
+people who make things, and keep their logic correct. **Nothing in this section is implemented yet.**
+
+### First priority: use existing TypeScript as it is
+
+| Goal | Contents |
+| --- | --- |
+| No rewrite | Add one line to a function in an ordinary `.ts` file to protect it. Ordinary `number`s, with fractions, work, and the code that calls it does not change |
+| Easy to add to Vite | One install and one line in `vite.config`. A production build no longer needs Rust |
+| 10 seconds, 1 minute, 5 minutes | See what it does in 10 seconds, try it in the browser in 1 minute, have it in your own project in 5 minutes |
+
+### Later extensions
+
+These are ideas. Neither the design nor the time is decided.
+
+| Extension | Purpose |
+| --- | --- |
+| Watermark | Put the author's mark into protected logic, so that they can show it is theirs |
+| Fingerprint | Put a different mark into each copy handed out, so that a leak can be traced to its source |
+| Licence management | Let the protected logic itself check until when and where it may be used |
+| Tamper detection | Today's digest (checked at load and every 240 ticks) passes again once somebody recomputes it. Make that stronger |
+| Digital signature | Let whoever receives protected logic check that its author built it |
 
 ## Foundation (M1–M8)
 
