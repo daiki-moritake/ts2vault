@@ -92,9 +92,21 @@ export const OP = {
   // code. Appended at the end so every existing opcode keeps its canonical slot index
   // (the layout permutation depends on slot order).
   MULDIV: 44, // [a b d m] -> round_m(a*b / d)   (i64 intermediate; traps on d==0)
+  // f64 core, slice 1 (S2: a SEPARATE f64 operand stack alongside the i32 stack
+  // — see docs/design/use-vault.md §3). These three let an f64 be produced,
+  // combined and converted back to i32 entirely on the f64 stack within one
+  // tick, with NO change to frames/locals/globals (later slices). The VM
+  // implements them (crates/ts2vault-vm vm.rs h_i2f/h_f2i/h_f2); NO compiler
+  // pass emits them yet, so every shipped module is byte-identical — this entry
+  // exists only to keep NUM_OPS/VERSION/layout in lockstep with the Rust VM.
+  // Appended at the end so every existing opcode keeps its canonical slot index
+  // (the layout permutation depends on slot order).
+  I2F: 45, // i:[x] -> f:[x]        i32 -> f64
+  F2I: 46, // f:[x] -> i:[x]        f64 -> i32 (JS ToInt32: NaN/Inf -> 0, else trunc mod 2^32)
+  F2: 47, //  i:[k], f:[a b] -> f:[y]   binary f64 pool: 0=add 1=sub 2=mul 3=div (k & 3; div never traps)
 };
 
-export const NUM_OPS = 45;
+export const NUM_OPS = 48;
 
 // MULDIV's rounding modes, by the name of the Math function that rounds this way.
 export const ROUNDING = {
@@ -114,11 +126,12 @@ export const DRAW = {
 };
 
 export const MAGIC = [0x42, 0x32, 0x56, 0x00]; // "B2V\0"
+// v11: f64 core slice 1 — I2F/F2I/F2 on a separate f64 stack (S2);
 // v10: MULDIV rounded quotient (M84);
 // v9 = ISQRT integer square root (M47); v8 = FUSE superoperator skeleton (M45);
 // v7 = MULFP/DIVFP fixed-point ops; v6 = OVER/SWAP stack shuffles;
 // v5 = bitwise ops; v4 = call frames; v3 = digest
-export const VERSION = 10;
+export const VERSION = 11;
 
 /**
  * Tamper-detection digest, keyed by `seed` (the layout seed). MUST match Rust

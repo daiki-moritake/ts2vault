@@ -1964,15 +1964,19 @@ test("M46: every helper takes a function call in any argument but a constant shi
 
 // --- M47: isqrt dedicated opcode -------------------------------------------
 
-test("M47, M84: a new opcode is appended, and gets its own byte in every layout", () => {
+test("M47, M84, f64 slice 1: a new opcode is appended, and gets its own byte in every layout", () => {
   // The JS constants must be in lockstep with the Rust Op enum, or a real module would
   // mis-decode every byte after the first unknown one. An appended opcode takes the next
   // slot, so the earlier ones keep theirs, and it bumps the wire VERSION.
   assert.equal(OP.FUSE, 42);
   assert.equal(OP.ISQRT, 43);
   assert.equal(OP.MULDIV, 44);
-  assert.equal(NUM_OPS, 45);
-  assert.equal(VERSION, 10);
+  // f64 core slice 1 (S2): the three f64 opcodes append after MULDIV.
+  assert.equal(OP.I2F, 45);
+  assert.equal(OP.F2I, 46);
+  assert.equal(OP.F2, 47);
+  assert.equal(NUM_OPS, 48);
+  assert.equal(VERSION, 11);
 
   // Each gets a real, distinct physical byte under the per-build layout for every seed
   // (the layout is a permutation over all NUM_OPS slots).
@@ -1981,7 +1985,7 @@ test("M47, M84: a new opcode is appended, and gets its own byte in every layout"
     assert.equal(phys.length, NUM_OPS, `layout covers all ${NUM_OPS} slots`);
     const seen = new Set(phys);
     assert.equal(seen.size, NUM_OPS, `seed ${seed}: layout bytes are distinct`);
-    for (const slot of [OP.ISQRT, OP.MULDIV])
+    for (const slot of [OP.ISQRT, OP.MULDIV, OP.I2F, OP.F2I, OP.F2])
       assert.equal(phys.indexOf(phys[slot]), slot, `seed ${seed}: the byte of slot ${slot}`);
   }
 });

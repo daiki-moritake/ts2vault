@@ -232,6 +232,13 @@ pub struct Vm {
     module: Module,
     globals: Vec<i32>,
     stack: Vec<i32>,
+    /// The f64 operand stack (S2: f64 values live here, separate from the i32
+    /// `stack` — see docs/design/use-vault.md §3). One f64 per entry. In slice 1
+    /// it only holds transient values within a tick (I2F pushes, F2/F2I consume);
+    /// f64 locals/globals/frames come in later slices. Capacity is fixed up front
+    /// for the same reason `stack` is: a regrown buffer would leave a smaller copy
+    /// (with its values) on the heap. Wiped at tick end like `stack`.
+    fstack: Vec<f64>,
     /// Draw commands appended by EMIT during a tick; read by the host after.
     /// Each command is `[tag, arg0, arg1, ...]`; the VM is agnostic to meaning.
     draw: Vec<i32>,
@@ -294,6 +301,7 @@ impl Vm {
             h_fuse,
             h_isqrt,
             h_muldiv,
+            h_i2f, h_f2i, h_f2,
         ];
         let mut handlers: [Handler; op::NUM_OPS] = [h_halt; op::NUM_OPS];
         for slot in 0..op::NUM_OPS {
@@ -306,6 +314,7 @@ impl Vm {
             // All of it at once: a stack that grew would leave its old, smaller
             // self on the heap with the values in it.
             stack: Vec::with_capacity(STACK_CAP),
+            fstack: Vec::with_capacity(STACK_CAP),
             draw: Vec::new(),
             fp: 0,
             call_stack: Vec::with_capacity(16),
@@ -331,6 +340,25 @@ impl Vm {
     #[inline]
     fn pop(&mut self) -> Result<i32, Trap> {
         self.stack.pop().ok_or(Trap::StackUnderflow)
+    }
+
+    // --- f64 stack helpers (S2), mirroring push/pop with the same cap/underflow
+    // semantics so the f64 stack cannot overflow the reserved capacity or be
+    // popped empty. The same `StackOverflow`/`StackUnderflow` traps are reused
+    // (no new trap code — the cause is the same kind of event).
+
+    #[inline]
+    fn fpush(&mut self, v: f64) -> Result<(), Trap> {
+        if self.fstack.len() >= STACK_CAP {
+            return Err(Trap::StackOverflow);
+        }
+        self.fstack.push(v);
+        Ok(())
+    }
+
+    #[inline]
+    fn fpop(&mut self) -> Result<f64, Trap> {
+        self.fstack.pop().ok_or(Trap::StackUnderflow)
     }
 
     /// The draw-command buffer produced by the most recent tick.
@@ -389,6 +417,12 @@ impl Vm {
             // an i32 initializes it. Volatile for the reason given in `wipe`.
             unsafe { core::ptr::write_volatile(slot.as_mut_ptr(), 0) };
         }
+        // The f64 stack held unmasked intermediates too; wipe it the same way.
+        self.fstack.clear();
+        for slot in self.fstack.spare_capacity_mut() {
+            // SAFETY: as above; writing an f64 initializes the slot.
+            unsafe { core::ptr::write_volatile(slot.as_mut_ptr(), 0.0) };
+        }
     }
 
     /// One tick over the code in `self.code_scratch`, already unmasked by `tick`,
@@ -413,6 +447,7 @@ impl Vm {
         let mut pc: usize = 0;
         let mut steps: u32 = 0;
         self.stack.clear();
+        self.fstack.clear();
         self.draw.clear();
         self.fp = 0;
         self.call_stack.clear();
@@ -938,6 +973,66 @@ fn h_muldiv(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
         _ => 0,
     };
     vm.push(q.wrapping_add(step) as i32)?;
+    Ok(Cont::Go)
+}
+
+// --- f64 core, slice 1 (S2) ---------------------------------------------
+// The f64 stack is separate from the i32 stack. I2F and F2I cross the two;
+// F2 stays on the f64 stack but reads its selector off the i32 stack (like
+// FUSE/MULDIV read their key/mode off the stack, so the operation kind is not
+// a readable bytecode operand).
+
+// i32 -> f64. Every i32 is exactly representable as an f64, so this is lossless.
+fn h_i2f(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let x = vm.pop()?;
+    vm.fpush(x as f64)?;
+    Ok(Cont::Go)
+}
+
+// f64 -> i32 with JavaScript's `ToInt32` (what `x | 0` means for a double):
+// NaN and ±Infinity become 0; a finite value is truncated toward zero and then
+// taken modulo 2^32 into the signed range. Rust's `x as i32` cannot be used: it
+// saturates (clamping instead of wrapping) for out-of-range magnitudes, which
+// is NOT what TypeScript does. We reduce mod 2^32 in f64 first, where the value
+// is integer-valued and exact, then reinterpret the low 32 bits as signed.
+fn h_f2i(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let x = vm.fpop()?;
+    let i = to_int32(x);
+    vm.push(i)?;
+    Ok(Cont::Go)
+}
+
+// JavaScript ToInt32. Kept as a free fn (not a method) so the translation
+// oracle in the tests can call the exact same reduction.
+#[inline]
+fn to_int32(x: f64) -> i32 {
+    if !x.is_finite() {
+        return 0; // NaN, +Inf, -Inf
+    }
+    // trunc() then reduce into [0, 2^32): both steps are exact on an f64 whose
+    // integer part fits the mantissa, and rem_euclid keeps a nonnegative result
+    // so the `as u32` below never saturates.
+    let m = x.trunc().rem_euclid(4_294_967_296.0); // 2^32
+    m as u32 as i32
+}
+
+// Binary f64 pool, selector `k` popped from the i32 stack (k & 3):
+//   0 = add   1 = sub   2 = mul   3 = div
+// Division never traps: IEEE 754 gives ±Infinity or NaN for a zero divisor,
+// which is exactly what TypeScript's `/` yields on doubles (unlike the i32 Div,
+// which traps). wasm's f64 +-*/ are correctly rounded and platform-independent,
+// so every result is bit-identical across engines.
+fn h_f2(vm: &mut Vm, _pc: &mut usize) -> Result<Cont, Trap> {
+    let k = vm.pop()? & 3;
+    let b = vm.fpop()?;
+    let a = vm.fpop()?;
+    let y = match k {
+        0 => a + b,
+        1 => a - b,
+        2 => a * b,
+        _ => a / b, // k == 3; never traps
+    };
+    vm.fpush(y)?;
     Ok(Cont::Go)
 }
 
@@ -2126,6 +2221,195 @@ mod tests {
                 Trap::StackUnderflow,
                 "{pushed} pushed"
             );
+        }
+    }
+
+    // --- f64 core, slice 1 (S2): I2F / F2I / F2 on a separate f64 stack ------
+
+    // Drive the f64 handlers directly (no full tick, so the f64 stack is not
+    // wiped) and return the single f64 left on it. `ks` are the selectors for
+    // the F2 ops; the kernel is: push each input i32, I2F it, then run the F2
+    // ops folding left to right. With one input and no ops, returns I2F(inputs[0]).
+    fn run_f2_chain(inputs: &[i32], ks: &[i32]) -> f64 {
+        let l = OpLayout::derive(TEST_SEED);
+        let m = Module::parse(&module_bytes(0, vec![b(&l, Op::Halt)])).unwrap();
+        let mut vm = Vm::new(m);
+        let mut pc = 0usize;
+        for &x in inputs {
+            vm.push(x).unwrap();
+            h_i2f(&mut vm, &mut pc).unwrap();
+        }
+        for &k in ks {
+            vm.push(k).unwrap();
+            h_f2(&mut vm, &mut pc).unwrap();
+        }
+        assert_eq!(vm.fstack.len(), 1, "one f64 should remain");
+        vm.fstack[0]
+    }
+
+    #[test]
+    fn f64_round_trips_integer_values_through_i2f_f2i() {
+        // Every i32 is exactly an f64, and ToInt32 of that f64 is the i32 back.
+        let l = OpLayout::derive(TEST_SEED);
+        for x in [
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            255,
+            -256,
+            7,
+            -7,
+            123_456,
+            i32::MAX,
+            i32::MIN,
+        ] {
+            let mut code = Vec::new();
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, x);
+            code.push(b(&l, Op::I2F));
+            code.push(b(&l, Op::F2I));
+            code.push(b(&l, Op::StoreG));
+            emit_u16(&mut code, 0);
+            code.push(b(&l, Op::Halt));
+            let mut vm = Vm::new(Module::parse(&module_bytes(1, code)).unwrap());
+            vm.tick().unwrap();
+            assert_eq!(vm.get_global(0), x, "I2F then F2I of {x}");
+        }
+    }
+
+    #[test]
+    fn f64_binary_pool_is_bit_exact_over_a_grid() {
+        // 0=add 1=sub 2=mul 3=div, selected by (k & 3). wasm f64 +-*/ is
+        // correctly rounded, so the handler must equal native f64 to the bit,
+        // including fractional results the i32 path could never produce.
+        let grid = [0, 1, -1, 2, -2, 3, 5, -5, 10, 100, -100, 7, -7, 1_000_000];
+        let ops: [(i32, fn(f64, f64) -> f64); 4] = [
+            (0, |a, b| a + b),
+            (1, |a, b| a - b),
+            (2, |a, b| a * b),
+            (3, |a, b| a / b),
+        ];
+        for &a in &grid {
+            for &bb in &grid {
+                for (k, f) in ops {
+                    if k == 3 && bb == 0 {
+                        continue; // zero divisor checked separately (IEEE, no trap)
+                    }
+                    let got = run_f2_chain(&[a, bb], &[k]);
+                    let want = f(a as f64, bb as f64);
+                    assert_eq!(got.to_bits(), want.to_bits(), "f2 k={k} a={a} b={bb}");
+                }
+            }
+        }
+        // A genuinely fractional chain: 1/3 then *3 is NOT exactly 1 in f64.
+        let third = run_f2_chain(&[1, 3], &[3]);
+        assert_eq!(third.to_bits(), (1.0_f64 / 3.0).to_bits());
+        let back = run_f2_chain(&[1, 3, 3], &[3, 2]); // (1/3)*3
+        assert_eq!(back.to_bits(), (1.0_f64 / 3.0 * 3.0).to_bits());
+    }
+
+    #[test]
+    fn f64_selector_uses_only_low_two_bits_and_never_panics() {
+        // k is masked (& 3), so any i32 selector is valid and in range.
+        for k in [0, 1, 2, 3, 4, 7, -1, -4, i32::MAX, i32::MIN] {
+            let got = run_f2_chain(&[7, 2], &[k]);
+            let want: f64 = match (k & 3) as u8 {
+                0 => 9.0,
+                1 => 5.0,
+                2 => 14.0,
+                _ => 3.5,
+            };
+            assert_eq!(got.to_bits(), want.to_bits(), "k={k}");
+        }
+    }
+
+    #[test]
+    fn f64_division_by_zero_is_ieee_and_never_traps() {
+        // Unlike the i32 Div (which traps DivByZero), f64 div yields ±Inf / NaN,
+        // exactly as TypeScript's `/` does on doubles.
+        assert_eq!(run_f2_chain(&[1, 0], &[3]), f64::INFINITY);
+        assert_eq!(run_f2_chain(&[-1, 0], &[3]), f64::NEG_INFINITY);
+        assert!(run_f2_chain(&[0, 0], &[3]).is_nan());
+    }
+
+    #[test]
+    fn f2i_matches_javascript_toint32() {
+        // JS ToInt32: NaN/±Inf -> 0; otherwise truncate toward zero then take
+        // the low 32 bits (wrapping, NOT saturating like Rust's `as i32`).
+        assert_eq!(to_int32(f64::NAN), 0);
+        assert_eq!(to_int32(f64::INFINITY), 0);
+        assert_eq!(to_int32(f64::NEG_INFINITY), 0);
+        assert_eq!(to_int32(0.0), 0);
+        assert_eq!(to_int32(-0.0), 0);
+        assert_eq!(to_int32(3.9), 3); // toward zero
+        assert_eq!(to_int32(-3.9), -3);
+        assert_eq!(to_int32(2.5), 2);
+        assert_eq!(to_int32(-2.5), -2);
+        // Wrapping, not saturating: 2^31 wraps to i32::MIN; 2^32 wraps to 0.
+        assert_eq!(to_int32(2_147_483_648.0), i32::MIN); // 2^31
+        assert_eq!(to_int32(4_294_967_296.0), 0); // 2^32
+        assert_eq!(to_int32(4_294_967_297.0), 1); // 2^32 + 1
+        assert_eq!(to_int32(-2_147_483_649.0), i32::MAX); // -(2^31)-1
+                                                          // Far out of range: `as i32` would saturate to i32::MAX; ToInt32 reduces
+                                                          // mod 2^32. 1e21 is an exact f64 but not a multiple of 2^32, so it maps
+                                                          // to a specific value — verified against Node: `1e21 | 0 === -559939584`.
+        assert_eq!(to_int32(1e21), -559_939_584);
+        // Exactly the i32 edges.
+        assert_eq!(to_int32(i32::MAX as f64), i32::MAX);
+        assert_eq!(to_int32(i32::MIN as f64), i32::MIN);
+    }
+
+    #[test]
+    fn f64_ops_underflow_on_a_short_f64_stack() {
+        // F2 needs two f64s + an i32 key; F2I needs one f64. With fewer they must
+        // trap (StackUnderflow), not panic. Exercised through a real tick so the
+        // decode path is covered too.
+        let l = OpLayout::derive(TEST_SEED);
+        // F2I with an empty f64 stack.
+        let mut code = vec![b(&l, Op::F2I), b(&l, Op::Halt)];
+        let mut vm = Vm::new(Module::parse(&module_bytes(0, code)).unwrap());
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
+        // F2 with only one f64 on the stack (plus its key).
+        code = Vec::new();
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 5);
+        code.push(b(&l, Op::I2F)); // one f64
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 0); // key
+        code.push(b(&l, Op::F2)); // needs two f64s
+        code.push(b(&l, Op::Halt));
+        vm = Vm::new(Module::parse(&module_bytes(0, code)).unwrap());
+        assert_eq!(vm.tick().unwrap_err(), Trap::StackUnderflow);
+    }
+
+    #[test]
+    fn f64_stack_is_wiped_after_a_tick() {
+        // The f64 stack holds unmasked intermediates; after a tick it must be
+        // empty and its spare capacity zeroed, like the i32 stack.
+        let l = OpLayout::derive(TEST_SEED);
+        let mut code = Vec::new();
+        for x in [6, 4] {
+            code.push(b(&l, Op::PushI));
+            emit_i32(&mut code, x);
+            code.push(b(&l, Op::I2F));
+        }
+        code.push(b(&l, Op::PushI));
+        emit_i32(&mut code, 0); // add
+        code.push(b(&l, Op::F2));
+        code.push(b(&l, Op::F2I));
+        code.push(b(&l, Op::StoreG));
+        emit_u16(&mut code, 0);
+        code.push(b(&l, Op::Halt));
+        let mut vm = Vm::new(Module::parse(&module_bytes(1, code)).unwrap());
+        vm.tick().unwrap();
+        assert_eq!(vm.get_global(0), 10);
+        assert!(vm.fstack.is_empty(), "f64 stack cleared");
+        assert!(vm.fstack.capacity() >= STACK_CAP, "f64 stack never regrown");
+        for slot in vm.fstack.spare_capacity_mut() {
+            // SAFETY: wipe_working_memory wrote every one of them.
+            assert_eq!(unsafe { slot.assume_init() }, 0.0, "f64 operand wiped");
         }
     }
 
