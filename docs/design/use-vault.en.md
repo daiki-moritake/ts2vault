@@ -89,64 +89,70 @@ ship "protected" code that was never compiled.
 
 "As it is" needs fractions. TS's `number` is an IEEE754 double. The earlier note
 [f64-floats.en.md] compared three options and preferred **S2 (a separate f64 stack alongside the
-i32 stack)**. This note **changes that to S3 (carry an f64 as two i32 words on the existing i32
-stack)**, because of how it fits `"use vault"`.
+i32 stack)**. This note also **adopts S2**. (S3 — carry an f64 as two i32 words on the existing i32
+stack — was reconsidered, but the user decided on S2: even at a higher implementation cost, S2 keeps
+value handling clear and avoids the 2-slot-accounting bug source.)
 
-| | S2: separate stack | S3: two i32 words (this note's choice) |
+| | S2: separate stack (adopted) | S3: two i32 words (rejected) |
 | --- | --- | --- |
-| Reusing obfuscation machinery | needs **new** masked constants, digest and CALL/RET for f64 | reuses the i32 masking, const splitting, MBA, digest and CALL/RET **unchanged** |
-| Stack-depth accounting (operands) | count two stacks separately | one stack; add each new f64 op's net effect (`I2F`=+1, `F2I`=−1, `F1`=0, `F2`=−3, `FCMP`=−4) to `STACK_EFFECT` in [limits.js] |
-| Verification surface | implement a second stack in the reference interpreter | add "an f64 is 2 words" to the existing i32 stack model (but see 3-1 below) |
-| Weakness | frame management becomes two systems | **the frame/locals slot layout becomes 2-wide** (see 3-1). Static typing does NOT remove this |
+| Value handling | an f64 is **one entry** on the f64 stack; counting is straightforward | an f64 is **two slots**; locals/params/state slot allocation must be reworked to be 2-wide |
+| Obfuscation machinery | **new** masked constants, digest and CALL/RET for f64 (high cost) | reuses the existing i32 machinery unchanged |
+| Stack accounting | count the i32 stack and the f64 stack separately | one stack, but an f64 counts as 2 (type-dependent, a bug source) |
+| Verification | implement a second stack in the reference interpreter | add "an f64 is 2 words" to the i32 stack model |
 
 `.ts2` (and a `"use vault"` function) is **statically typed with required annotations**, so which
-value is an f64 is fixed at compile time. No runtime type tag (S1) is needed. The deciding point is
-that **S3 reuses the i32 obfuscation machinery (masked constants, digest, CALL/RET) where S2 would
-need new machinery** — the constant mask ([M27]) and the digest both keep working unchanged if an f64
-is treated as "two i32 words".
+value is an f64 is fixed at compile time (no runtime type tag, S1, is needed). In S2 the f64 opcodes
+touch only the f64 stack, and **one f64 value fits in one entry**, so there is no 2-slot frame/slot
+allocation to get wrong. The cost instead is building the obfuscation machinery (masking, digest,
+CALL/RET) a second time for f64, and the user chose S2 knowing this.
 
-### 3-1. S3's real cost: the frame layout becomes 2-wide (as the earlier memo warned)
+### 3-1. S2's cost: build f64's containers and obfuscation machinery anew
 
-The operand-stack depth accounting is covered by adding to `STACK_EFFECT` (table above). But the
-weakness the earlier [f64-floats.en.md] §3 flagged for S3 — "type-dependent accounting is a bug
-source" — is **not the operand-depth problem but the frame/locals layout problem**, and static typing
-does not remove it. Put this in §6 step 2's scope before implementing:
+S2 keeps value handling clear at the price of providing **a second set** of the machinery built for
+i32, this time for f64. Put this in §6 step 2's scope before implementing:
 
-- **Locals and params become two slots.** Today a local is one slot per variable ([frontend-ts.js]
-  `scope.count++`) and `LOADL`/`STOREL` move **one i32** with a single u16 index ([vm.rs]
-  `h_loadl`/`h_storel`). An f64 local takes two slots and needs two `LOADL`/`STOREL` per access, with
-  the compiler guaranteeing they stay adjacent and move as a pair.
-- **`CALL`'s `nargs`/`nlocals` are u8.** An f64 param counts as 2 toward `nargs`, an f64 local as 2
-  toward `nlocals` ([vm.rs] `h_call` reserves `nlocals` zero words and sets `new_fp = len − nargs`).
-  The compiler can emit those, but the effective param/local budget halves and every `LOADL` offset
-  must be recomputed in a 2-slots-per-f64 layout.
-- **f64 state slots, params and returns are the same** (see 3-2).
+- **New f64 stack, f64 locals and f64 globals (state slots)** ([vm.rs] has `stack` and `globals` both
+  `Vec<i32>` today). The f64 `FLOADL`/`FSTOREL`/`FLOADG`/`FSTOREG` touch the f64 containers one entry
+  at a time. Which container an access touches is fixed at compile time by the type ([frontend-ts.js]
+  carries the annotations).
+- **Masking the f64 constant pool** (the f64 counterpart of [M27]'s i32 constant mask). An f64
+  constant such as `3.14` is masked while resident and made transparent only at the moment of use,
+  like i32 constants.
+- **Extending the digest (tamper detection) to the f64 region** (today it seals the i32 byte range).
+- **A two-system CALL/RET.** Manage separate i32-frame and f64-frame bases (fp), passing f64
+  arguments/locals/returns through the f64 containers.
+- **A second stack in the differential fuzzer** ([fuzz/reference.js]), including NaN/−0/Inf equality.
 
-So S3 makes "append opcodes" cheap but the frame-layout rework for **functions holding f64 in
-locals/params/state** is not cheap. The earlier memo warned this was S3's core weakness.
+In short, S2 avoids the "2-slot accounting" trouble at the price of **duplicating obfuscation, tamper
+detection and the calling convention for f64**. To make ts2vault's value (obfuscation) apply to f64
+values with the same strength, this is not skipped.
 
-### 3-2. `number` state slots and the boundary (missing from the first draft)
+### 3-2. `number` state slots and the boundary
 
-To use f64 in **state slots, parameters and return values**, the JS↔wasm boundary — not just the
-operand stack — becomes 2-wide. Today the boundary is i32: the runtime views slots as an
-`Int32Array` and `setSlot` does `v | 0` ([runtime]); the VM's `globals` is a `Vec<i32>`. One `number`
-slot needs **two i32 slots + a Float64 reinterpretation** (`DataView`) on both sides. `"use vault"`
-passes arguments/returns through state slots (§4), so this is mandatory. The differential fuzzer's
-state comparison (i32 `!==`) and nudge generator must also become 2-word- and NaN/−0-aware.
+To use f64 in **state slots, parameters and return values**, the JS↔wasm boundary must also carry
+f64. Today the boundary is i32: the runtime views slots as an `Int32Array` and `setSlot` does `v | 0`
+([runtime]); the VM's `globals` is a `Vec<i32>`. In S2 the f64 state slots live in **a separate f64
+global region** and the boundary carries them with a `Float64Array` (or `DataView`). i32 slots and
+f64 slots are distinguished by a name map on the host side. `"use vault"` passes arguments/returns
+through state slots (§4), so this is mandatory. The differential fuzzer's state comparison and nudge
+generation also widen to f64 (NaN/−0-aware).
 
 ### 3-3. New opcodes (append-only, VERSION 10→11)
 
 As since [M40] (`MULFP`), we **append** and bump VERSION and `NUM_OPS`. Existing modules contain no
 f64 opcode, so they are unaffected. The selector `k` (which unary/binary op) is **taken from the
-stack, like FUSE**, so the opcode does not reveal which operation it is.
+stack, like FUSE** (the i32 stack), so the opcode does not reveal which operation it is.
+
+Below, `i:[..]` is the i32 stack and `f:[..]` is the f64 stack (new in S2). An f64 value is one entry
+on the f64 stack. Only the type-boundary opcodes (`I2F`/`F2I`/`FCMP`) cross the two stacks.
 
 | Opcode (proposed) | Stack effect | Meaning |
 | --- | --- | --- |
-| `I2F` | `[.. i] -> [.. lo hi]` | i32 → f64 (1 word → 2 words) |
-| `F2I` | `[.. lo hi] -> [.. i]` | f64 → i32 (JS `ToInt32` = `x \| 0`; NaN/Inf → 0) |
-| `F1` | `[.. lo hi k] -> [.. lo hi]` | unary pool: neg, abs, floor, ceil, trunc, round, sqrt, sign (`k` selects) |
-| `F2` | `[.. alo ahi blo bhi k] -> [.. lo hi]` | binary pool: add, sub, mul, div, rem, min, max |
-| `FCMP` | `[.. alo ahi blo bhi k] -> [.. i]` | comparison → i32 0/1 (eq, ne, lt, le, gt, ge; a type-boundary op) |
+| `I2F` | `i:[.. x] → f:[.. x]` | i32 → f64 (pop one i32, push one f64) |
+| `F2I` | `f:[.. x] → i:[.. x]` | f64 → i32 (JS `ToInt32` = `trunc(x)` mod 2³²; NaN/Inf → 0) |
+| `F1` | `i:[.. k]→[..]`, `f:[.. x] → f:[.. y]` | unary pool: neg, abs, floor, ceil, trunc, round, sqrt, sign (selected by the i32 `k`) |
+| `F2` | `i:[.. k]→[..]`, `f:[.. a b] → f:[.. y]` | binary pool: add, sub, mul, div, rem, min, max |
+| `FCMP` | `i:[.. k]→[.. r]`, `f:[.. a b]→[..]` | comparison → 0/1 on the i32 stack (eq, ne, lt, le, gt, ge; a type-boundary op) |
 
 - `0/0` and `1/0` do **not trap**; they return IEEE754 `NaN` / `Infinity` (unlike `DIVFP`), to give
   TS's value.
@@ -171,10 +177,42 @@ the bit patterns of `-0`, NaN and `Infinity` are as expected. So add/sub/mul/div
 conversion, `sqrt`, `floor`/`ceil`/`trunc`/`round`, and `abs`/`sign`/`min`/`max` should be made
 **bit-identical between the VM and the differential oracle**.
 
-By contrast **`Math.pow` / `**`, `sin`/`cos`/`tan`, `exp`/`log` are implementation-defined** (the
-last ulp can differ between engines). Those violate "never change a result silently", so they are a
-**build error for now** (with the fix shown). A future `host import` that "calls the browser's Math
-directly" could be added, but that is a computation outside the protection — decided separately.
+By contrast **`Math.pow` / `**`, `sin`/`cos`/`tan`, `exp`/`log` are implementation-defined**. The
+ECMAScript spec lets them be "an approximation" and does **not require correct rounding (agreement to
+the last bit)**. So the last ulp can differ across V8, SpiderMonkey and JavaScriptCore — even between
+two builds of V8 or two OSes (one measurement found 543 `sin` and 627 `cos` disagreements between two
+V8 builds). Using plain `Math` directly would break both "the same result in every environment" and
+"bit-identical with the differential oracle".
+
+### 3-5. Transcendentals get their own deterministic implementation too (this is ts2vault's selling point)
+
+`sin`/`cos`/`tan`/`exp`/`log`/`pow` are **a build error for now** to hold shipping, and we solve them
+head-on with **our own deterministic implementation**. The technique is established: **give the VM an
+fdlibm-style port written with only `+ − × ÷ sqrt`**. Those five operations are correctly rounded per
+IEEE754 and bit-identical in every environment (wasm gives the same guarantee), so a transcendental
+built only from them is **bit-identical across every browser, OS and server** (V8/JavaScriptCore/
+SpiderMonkey agreement over hundreds of thousands of points has been reported).
+
+- `sin`/`cos`/`tan`/`exp`/`log`: implement the fdlibm-style polynomial approximations as VM opcodes
+  (`+−×÷sqrt` only).
+- `x ** n` (integer power): repeated squaring. Already implemented ([codegen.js] `emitPower`).
+- `Math.pow(x, y)` (fractional power): reduce to `exp(y * log(x))` (deterministic, via our own
+  `exp`/`log` above).
+
+**The implementation cost is high, but that is what becomes this library's selling point.** A generic
+obfuscator does not guarantee "the computed result is unchanged". ts2vault brings a **deterministic,
+bit-identical-in-every-environment implementation** even for transcendentals, and can verify with the
+differential fuzzer and SMT that it "did not break" — spending the cost here is the differentiation.
+The easy road of calling plain `Math` via a host import is unverifiable and out of protection scope,
+so we do not take it.
+
+**The honest line (important):** the reference is "**the value of ts2vault's own deterministic
+implementation**", and we do **not** aim to match plain `Math.sin(x)` to the last bit — chasing it is
+impossible in principle because the other implementation is environment-dependent. So after protection
+the value is not "*exactly the same as the browser's* `Math.sin`" but "*ts2vault's* deterministic
+`sin`". For this reason a transcendental inside a `"use vault"` function may differ in the last bit
+between plain-TS execution (no plugin) and protected execution — this one point is the exception to
+"never change a result silently", and it is noted at build time.
 
 ---
 
@@ -237,14 +275,19 @@ it as it is" within promises we can keep.
 ## 6. How to proceed (split into small PRs)
 
 1. **This note** (design, made reviewable). ← this
-2. **The f64 core** (§3; appending opcodes is light, the frame rework is the body):
+2. **The f64 core** (§3; appending opcodes is light, building f64's containers and obfuscation
+   machinery is the body):
    - Add `I2F`/`F2I`/`F1`/`F2`/`FCMP` append-only to the Rust VM and JS (VERSION 11). Update
-     `STACK_EFFECT`, the `canonical` handler table, and `OP`/`NUM_OPS`/`LOGICAL` in lockstep (§3-1).
-   - **Make f64 locals/params/state slots 2-wide** (§3-1/§3-2): two slots per variable, paired
-     `LOADL`/`STOREL`, `nargs`/`nlocals` counted as 2, the boundary (`Int32Array`↔`DataView`), and the
-     fuzzer's state comparison and nudge made 2-word- and NaN/−0-aware. This is f64's real cost.
+     `STACK_EFFECT` ([limits.js]), the `canonical` handler table ([vm.rs]), and
+     `OP`/`NUM_OPS`/`LOGICAL` in lockstep (§3-1).
+   - **Build a new f64 stack/locals/globals** (§3-1/§3-2): a second set of containers alongside the
+     i32 ones, masking for the f64 constant pool (the [M27] counterpart), an f64 extension of the
+     digest, a two-system CALL/RET, and the boundary's I2F/F2I (`Int32Array`↔`Float64Array`/
+     `DataView`). Model **a second stack** in the differential fuzzer ([fuzz/reference.js]) and make
+     the state comparison and nudge NaN/−0/Inf-aware. This is f64's real cost.
    - f64 types/expressions/folding in [frontend-ts.js]/[codegen.js], and an f64 model in the
-     differential fuzzer. `**` and transcendental functions are a build error. One recipe.
+     differential fuzzer. `**` and transcendental functions get **their own deterministic
+     implementation** (§3-5; this is the selling point). One recipe.
 3. **The `"use vault"` transform** (§4; a new subsystem, larger than f64):
    - A new `transform` hook in the plugin (extract the function + referenced decls from the host
      module's AST and splice the replacement body back, without breaking .tsx/JSX/imports).
@@ -269,4 +312,5 @@ not reduced by step 2.
 [frontend-ts.js]: ../../packages/compiler/src/frontend-ts.js
 [codegen.js]: ../../packages/compiler/src/codegen.js
 [limits.js]: ../../packages/compiler/src/limits.js
+[fuzz/reference.js]: ../../packages/compiler/fuzz/reference.js
 [runtime]: ../../packages/runtime/src/index.js
