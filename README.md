@@ -3,6 +3,9 @@
 [![CI](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml/badge.svg)](https://github.com/daiki-moritake/ts2vault/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+**創り手の技術と努力を守る。** 開発者が生み出した独自のロジックを、その正しさを保ったまま
+保護します。
+
 🎮 **[ブラウザで試す（プレイグラウンド）](https://daiki-moritake.github.io/ts2vault/)** —
 インストール不要。`.ts2` を書いてその場でコンパイル＆実行し、暗号化バイトコードの姿も
 確認できます（日本語 / English 切替あり。ローカルでは `npm run playground`）。
@@ -214,7 +217,7 @@ ts2vault: only integer literals are allowed (no floats); write `* 0.5` as `* 5 /
 | [bytecode.md](docs/bytecode.md)               | 独自バイトコード／VM 仕様                              |
 | [architecture.md](docs/architecture.md)       | 内部構成（役割分担・パイプライン・境界）               |
 | [ci.md](docs/ci.md)                           | CI・ヘッドレス実行（コマンド・環境変数・fork CI）      |
-| [ROADMAP.md](docs/ROADMAP.md)                 | 実装履歴（マイルストーン）                             |
+| [ROADMAP.md](docs/ROADMAP.md)                 | これからの予定と、実装履歴（マイルストーン）           |
 | [CHANGELOG.md](CHANGELOG.md)                  | リリースごとの変更（Keep a Changelog）                 |
 | [design/](docs/design/)                       | 設計メモ（機能拡張の GO/NO-GO 評価・却下理由の記録）    |
 
